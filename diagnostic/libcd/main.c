@@ -7,7 +7,7 @@
 #include "../../libcd_plan.h"
 #include "../guarded_commit.h"
 #include "report.h"
-#include "../../../crash2-mmce/launcher/core.h"
+#include "../../launcher/core.h"
 
 extern const uint8_t p3_game_text[], p3_game_text_end[];
 extern const uint32_t p3_stubs[], p3_stubs_end[];

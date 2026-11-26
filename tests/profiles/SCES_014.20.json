@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "id": "SCES_014.20",
+  "title": "Crash Bandicoot 3 - Warped (PAL)",
+  "executable_sha256": "69d1699f2792867055929bc6ff11ebdfe18a5d09c7974f0bf33f285578c738c3",
+  "load_address": "0x80010000",
+  "entry_point": "0x80048b5c",
+  "load_size": "0x51000",
+  "region": {
+    "start": "0x800458b4",
+    "end": "0x800481a4"
+  },
+  "functions": {
+    "0x800458b4": "cd_init",
+    "0x80045a90": "cd_debug",
+    "0x80045b80": "cd_control",
+    "0x80045cb8": "cd_control_f",
+    "0x80045b10": "cd_sync",
+    "0x80045fac": "cd_data_sync",
+    "0x80045fcc": "cd_lba_to_pos",
+    "0x80047fa4": "cd_read",
+    "0x800480a8": "cd_read_sync"
+  },
+  "callsites": {
+    "0x800124b4": "cd_lba_to_pos",
+    "0x800124c4": "cd_control",
+    "0x8001250c": "cd_read",
+    "0x80013014": "cd_sync",
+    "0x80013048": "cd_lba_to_pos",
+    "0x80013054": "cd_control_f",
+    "0x80013080": "cd_read_sync",
+    "0x80013098": "cd_data_sync",
+    "0x80013150": "cd_lba_to_pos",
+    "0x8001315c": "cd_control_f",
+    "0x8001316c": "cd_sync",
+    "0x80013184": "cd_sync",
+    "0x8001319c": "cd_read",
+    "0x80013494": "cd_sync",
+    "0x800155c8": "cd_init",
+    "0x800155d0": "cd_debug",
+    "0x80015740": "cd_control",
+    "0x800323bc": "cd_lba_to_pos",
+    "0x800323cc": "cd_control",
+    "0x800323dc": "cd_read",
+    "0x800323e8": "cd_read_sync"
+  },
+  "known_inactive_pointers": {
+    "0x80010a50": "0x80046508",
+    "0x80010a54": "0x800464bc",
+    "0x80010a58": "0x800463bc",
+    "0x80010a5c": "0x8004658c",
+    "0x80010a60": "0x80046610"
+  },
+  "capabilities": [
+    "2048-byte data sectors",
+    "blocking reads",
+    "Setloc and SeekL",
+    "persistent pre-opened MFS1 handle"
+  ],
+  "limitations": [
+    "No native overlay coverage",
+    "No XA/CDDA",
+    "No callback-driven reads",
+    "SIO0 must be available to foreground caller",
+    "Spyro demo executable is a separate program and is not patched by this profile"
+  ],
+  "validation": "Custom MMCE Redux interpreter executed automatic in-level demo; no optical image; FD2. Physical hardware/manual playthrough untested."
+}

@@ -147,9 +147,9 @@ def main():
     elif a.subdir:  # the host menu's request: slot 1 (sd-card2), CUE path on that card
         path = '%s/%s' % (a.subdir, cue_file)
         (out / 'request.lua').write_text('return { slot = 1, cue = %s }\n' % json.dumps(path))
-    template = ROOT / 'crash2-mmce/redux-current'
+    template = ROOT / 'patcher_v2/bench/redux-template'   # Redux settings + UI shaders
     profile = json.loads((template / 'pcsx.json').read_text())
-    for name in ('ordinary-card1.mcd', 'ordinary-card2.mcd', 'offscreen.frag', 'offscreen.vert',
+    for name in ('offscreen.frag', 'offscreen.vert',
                  'offscreen.lua', 'output.frag', 'output.vert', 'output.lua'):
         shutil.copyfile(template / name, out / name)
     redux = ROOT / 'pcsx-redux/pcsx-redux'

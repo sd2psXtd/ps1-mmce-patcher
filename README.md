@@ -16,27 +16,28 @@ results and open work, and `STATUS.md`/`HANDOFF.md` for the history.
 | Path | Content |
 |---|---|
 | `launcher/` | The PS-X EXE that mounts the image, analyses, places, patches and starts the game |
-| `payload/` | The resident (libcd replacement, MMCE transport, stream/IRQ support), built with LLVM LTO |
+| `payload/` | The resident: libcd replacement (`payload/libcd/`, from the Crash 2 proof of concept), MMCE transport, stream/IRQ support; built with LLVM LTO |
 | `libcd_detect.c`, `families/` | Generic libcd function detection from hashed signature tables |
 | `libcd_layout.c`, `libcd_plan.c`, `plan.c`, `payload_reloc.c` | Call-site layout, patch plans, resident relocation |
 | `crt0.c`, `idle_detect.c` | Start-up code analysis (heap/stack), VSync wait detection |
 | `diagnostic/` | Guarded commit of a validated plan; the libcd diagnostic harness |
 | `tests/`, `test.sh` | Host tests (sanitizers), placement and layout tools |
-| `tools/`, `bench/` | Investigation tooling, MiSTer/Redux bench scripts |
+| `common/` | Code shared by launcher and payload |
+| `tests/profiles/` | Hand-verified libcd addresses of four games (addresses only, no game data) |
+| `tools/`, `bench/` | Investigation tooling, MiSTer/Redux bench scripts, Redux settings template |
 
 ## Dependencies
 
-Checked out beside this directory: `crash2-mmce` (PoC hooks, transport and
-launcher core), `ps1-mmce` (MMCE client library) and, for tests and Redux runs,
-`pcsx-redux` with its MMCE device. Builds need LLVM/Clang with the MIPS
+Checked out beside this directory: `ps1-mmce` (MMCE client library) and, for
+tests and Redux runs, `pcsx-redux` with its MMCE device. Builds need LLVM/Clang with the MIPS
 target and Python 3.
 
 ```sh
 patcher_v2/test.sh          # from the workspace root
 ```
 
-Optional game-based checks run when `PV2_TEST_EXE` names a known boot EXE
-(see `test.sh`) or `PV2_CORPUS` a directory of boot EXEs.
+Optional game-based checks run when `PV2_TEST_EXE`, `PV2_PROFILE_DIR` or
+`PV2_CORPUS` point at boot EXEs outside the repository (see `test.sh`).
 
 ## No game or SDK data
 

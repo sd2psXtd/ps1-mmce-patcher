@@ -61,7 +61,7 @@ def verify(build_dir):
     acc, _, _ = scan_functions(text, base, function_signatures(DEFAULT_SIGS, {'LIBCD.LIB'}), rules)
     profile = None
     sha = hashlib.sha256(exe).hexdigest()
-    for p in (ROOT / 'crash2-mmce/profiles').glob('*.json'):
+    for p in (ROOT / 'patcher_v2/tests/profiles').glob('*.json'):
         prof = json.loads(p.read_text())
         if prof['executable_sha256'] == sha:
             profile = {check_profiles.API[f]: int(a, 16) for a, f in prof['functions'].items()}

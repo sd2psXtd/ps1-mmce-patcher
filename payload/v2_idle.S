@@ -1,4 +1,4 @@
-/* patcher_v2 copy of crash2-mmce/idle_poll.S: calls cd_idle_poll on every
+/* From the Crash 2 proof of concept's idle_poll.S: calls cd_idle_poll on every
  * pass while IRQs are enabled (not only while a CdRead is pending), so the
  * C side also serves streams and keeps its VBlank anchor fresh.
  * Called from the SDK VSync foreground wait, replacing lw v0,16(sp); nop.

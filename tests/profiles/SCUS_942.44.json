@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "id": "SCUS_942.44",
+  "title": "Crash Bandicoot - Warped (USA) (Beta) (1998-07-16)",
+  "executable_sha256": "33df3707db0b6f6f81b691f1f4ec0bb1bada2f4f147a7008916dc86afa130e20",
+  "load_address": "0x80010000",
+  "entry_point": "0x8004a1ec",
+  "load_size": "0x52800",
+  "region": {
+    "start": "0x80046f44",
+    "end": "0x80049834"
+  },
+  "functions": {
+    "0x80046f44": "cd_init",
+    "0x80047120": "cd_debug",
+    "0x80047210": "cd_control",
+    "0x80047348": "cd_control_f",
+    "0x800471a0": "cd_sync",
+    "0x8004763c": "cd_data_sync",
+    "0x8004765c": "cd_lba_to_pos",
+    "0x80049634": "cd_read",
+    "0x80049738": "cd_read_sync"
+  },
+  "callsites": {
+    "0x80012244": "cd_lba_to_pos",
+    "0x80012254": "cd_control",
+    "0x80012288": "cd_read",
+    "0x80012c54": "cd_sync",
+    "0x80012c88": "cd_lba_to_pos",
+    "0x80012c94": "cd_control_f",
+    "0x80012cc0": "cd_read_sync",
+    "0x80012cd8": "cd_data_sync",
+    "0x80012d90": "cd_lba_to_pos",
+    "0x80012d9c": "cd_control_f",
+    "0x80012dac": "cd_sync",
+    "0x80012dc4": "cd_sync",
+    "0x80012ddc": "cd_read",
+    "0x800130c0": "cd_sync",
+    "0x800151b4": "cd_init",
+    "0x800151bc": "cd_debug",
+    "0x8001531c": "cd_control",
+    "0x800315b8": "cd_lba_to_pos",
+    "0x800315c8": "cd_control",
+    "0x800315d8": "cd_read",
+    "0x800315e4": "cd_read_sync"
+  },
+  "known_inactive_pointers": {
+    "0x800108d0": "0x80047b98",
+    "0x800108d4": "0x80047b4c",
+    "0x800108d8": "0x80047a4c",
+    "0x800108dc": "0x80047c1c",
+    "0x800108e0": "0x80047ca0"
+  },
+  "validation": "Experimental: custom MMCE Redux/OpenBIOS interpreter reached Universal screen, then invalid writes/ReservedInstruction PC0x68. Original unpatched optical baseline reproduces same failure. Menu/gameplay and hardware unverified.",
+  "limitations": [
+    "No native overlay coverage",
+    "No XA/CDDA",
+    "No callback-driven reads",
+    "Physical SIO/PAD arbitration and timing unverified"
+  ],
+  "evidence": "survey/warped-beta/REPORT.md",
+  "capabilities": [
+    "2048-byte data sectors",
+    "blocking reads",
+    "persistent pre-opened MFS1 handle"
+  ]
+}

@@ -1,6 +1,6 @@
 """The guest libcd detector (C) must agree exactly with tools/libcd_scan.py.
 
-Always checks the hand-verified crash2-mmce profiles. Set PV2_CORPUS to a
+Checks the hand-verified tests/profiles whose EXE is available (PV2_TEST_EXE). Set PV2_CORPUS to a
 directory produced by tools/boot_exe.py to compare the whole corpus."""
 import ctypes, json, os, pathlib, subprocess, sys, tempfile, unittest
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -62,7 +62,7 @@ class LibcdDetectTests(unittest.TestCase):
         return self.guest(base, text)
 
     def test_profiles_agree(self):
-        for prof in sorted((ROOT / 'crash2-mmce/profiles').glob('*.json')):
+        for prof in sorted((check_profiles.PROFILES).glob('*.json')):
             p = json.loads(prof.read_text())
             exe = check_profiles.find_exe(p['executable_sha256'])
             if not exe:
@@ -74,7 +74,7 @@ class LibcdDetectTests(unittest.TestCase):
                     self.assertEqual(got[name][1], int(addr, 16), (p['id'], f))
 
     def test_mutated_body_is_rejected(self):
-        profile = ROOT / 'crash2-mmce/profiles/SCES_009.67.json'
+        profile = check_profiles.PROFILES / 'SCES_009.67.json'
         exe = check_profiles.find_exe(json.loads(profile.read_text())['executable_sha256']) if profile.exists() else None
         if not exe:
             self.skipTest('Crash Bandicoot 2 boot EXE not available')

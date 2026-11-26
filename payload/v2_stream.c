@@ -1,4 +1,4 @@
-/* Fork of crash2-mmce/sdk_stream.c (image-backed libcd streaming: CdlReadN /
+/* Fork of the Crash 2 proof of concept's sdk_stream.c (image-backed libcd streaming: CdlReadN /
  * CdlReadS, CdReady, CdGetSector, ready/data callbacks), unchanged except:
  *   - cd_stream_busy() tells the VSync idle hook (mmce_pipe.c) that a stream
  *     has work (the PoC keeps that state private).
@@ -7,7 +7,7 @@
  * so 2340/2328-byte modes return real headers. */
 #include "sdk_stream.h"
 #include "hooks.h"
-#include "transport/mmce_transport.h"
+#include "mmce_transport.h"
 #include <limits.h>
 
 extern volatile uint32_t read_remaining;

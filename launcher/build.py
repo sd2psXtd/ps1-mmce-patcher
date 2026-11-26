@@ -11,8 +11,6 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 HERE = pathlib.Path(__file__).resolve().parent
 PV2 = ROOT / 'patcher_v2'
-POC = ROOT / 'crash2-mmce'
-PL = POC / 'launcher'
 SDK = ROOT / 'ps1-mmce' / 'src'   # PS1 MMCE reference library (SIO, util, MMCE FS)
 LLVM = pathlib.Path(os.environ.get('LLVM_BIN', '/opt/homebrew/opt/llvm/bin'))
 LLD = os.environ.get('LLD', '~/.rustup/toolchains/stable-aarch64-apple-darwin/lib/rustlib/'
@@ -32,11 +30,11 @@ def main():
     flags = ['--target=mipsel-none-elf', '-march=mips1', '-mno-check-zero-division', '-mabi=32', '-msoft-float',
              '-mno-abicalls', '-fno-pic', '-fno-pie', '-G0', '-Oz', '-ffreestanding', '-fno-builtin',
              '-ffunction-sections', '-fdata-sections', '-fno-stack-protector', '-Wall', '-Wextra', '-Werror',
-             '-DMC_LINK_LOADER', '-I' + str(PL), '-I' + str(SDK),
+             '-DMC_LINK_LOADER', '-I' + str(HERE), '-I' + str(SDK),
              '-I' + str(PV2), '-I' + str(PV2 / 'payload/build'), '-DPV2_PAYLOAD_EXTERNAL'] + os.environ.get('PV2_LAUNCHER_DEFINES', '').split()
-    sources = [PL / 'start.S', HERE / 'main.c', PL / 'calibration.c', PL / 'core.c', PL / 'sha256.c',
-               PL / 'screen.c', SDK / 'sio/sio.c', SDK / 'sio/transport.c', SDK / 'util/time.c',
-               SDK / 'mmce/mmce_fs.c', SDK / 'mmce/mmce.c', POC / 'transport/memory.c',
+    sources = [HERE / 'start.S', HERE / 'main.c', HERE / 'calibration.c', HERE / 'core.c', HERE / 'sha256.c',
+               HERE / 'screen.c', SDK / 'sio/sio.c', SDK / 'sio/transport.c', SDK / 'util/time.c',
+               SDK / 'mmce/mmce_fs.c', SDK / 'mmce/mmce.c', PV2 / 'common/memory.c',
                PV2 / 'libcd_detect.c', PV2 / 'libcd_layout.c', PV2 / 'crt0.c', PV2 / 'idle_detect.c', PV2 / 'plan.c', PV2 / 'payload_reloc.c',
                PV2 / 'diagnostic/guarded_commit.c', HERE / 'memcpy.c', HERE / 'mmce_disc.c', HERE / 'hi_copy.S']
     objs = []
@@ -47,7 +45,7 @@ def main():
     elf = out / 'PV2-MMCE-LAUNCHER.elf'
     run(LLD, '-m', 'elf32ltsmip', '-T', HERE / 'loader.ld', '--gc-sections', '-Map=' + str(out / 'loader.map'),
         *objs, '-o', elf)
-    run(sys.executable, POC / 'verify_isa.py', elf)
+    run(sys.executable, PV2 / 'tools/verify_isa.py', elf)
     raw = out / 'loader.bin'
     run(LLVM / 'llvm-objcopy', '-O', 'binary', elf, raw)
     body = raw.read_bytes()

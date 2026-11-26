@@ -18,7 +18,7 @@ from boot_exe import exe_text  # noqa: E402
 from libcd_scan import DEFAULT_SIGS, function_signatures, scan_functions  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-# Mirrors crash2-mmce/sdk_modules.py BASE_HOOKS (cd_debug/pos_to_lba optional).
+# Mirrors the Crash 2 proof of concept's BASE_HOOKS (cd_debug/pos_to_lba optional).
 CORE = ['CdInit', 'CdControl', 'CdControlF', 'CdSync', 'CdDataSync', 'CdIntToPos',
         'CdRead', 'CdReadSync']
 INTERNAL = ['CD_sync', 'CD_ready', 'CD_cw', 'CD_init', 'CD_getsector', 'CD_datasync']

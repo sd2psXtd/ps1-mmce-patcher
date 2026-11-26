@@ -1,0 +1,26 @@
+#ifndef MMCE_DISC_SERVICES_H
+#define MMCE_DISC_SERVICES_H
+#include <stdint.h>
+
+#define CD_DISC_MAGIC UINT32_C(0x3144434d)
+#define CD_DISC_TRACKS 99
+/* Track positions are absolute disc LBAs, excluding the initial 150 frames.
+ * The loader supplies TOC geometry from the CUE, never from a game title. */
+struct cd_disc_config {
+    uint32_t magic, count, lead_out, data_sectors;
+    uint8_t region[4];
+    uint32_t track_lba[CD_DISC_TRACKS];
+    uint32_t scratch, scratch_capacity;
+};
+extern volatile struct cd_disc_config cd_disc_config;
+struct cd_file { uint8_t pos[4]; uint32_t size; char name[16]; };
+struct cd_file *cd_search_file(struct cd_file *, const char *);
+int cd_get_toc(uint8_t *positions);
+int cd_disk_ready(int mode);
+int cd_mix(const uint8_t *volumes);
+extern volatile uint8_t cd_disc_mix[4];
+int cd_disc_control(uint8_t, const uint8_t *, uint8_t *);
+int cd_disc_location(int lba, uint8_t out[8]);
+int cd_disc_id(uint8_t out[8]);
+void cd_disc_reset(void);
+#endif

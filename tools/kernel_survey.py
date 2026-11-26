@@ -63,9 +63,9 @@ def run(a):
     entry = struct.unpack_from('<I', exe, 0x10)[0]
     pal = b'Europe' in pathlib.Path(a.archive).name.encode()
     (out / 'survey_cfg.lua').write_text('return { entry = 0x%08x, frames = %d }\n' % (entry, int(a.seconds * (50 if pal else 60))))
-    template = ROOT / 'crash2-mmce/redux-current'
+    template = ROOT / 'patcher_v2/bench/redux-template'   # Redux settings + UI shaders
     profile = json.loads((template / 'pcsx.json').read_text())
-    for name in ('ordinary-card1.mcd', 'ordinary-card2.mcd', 'offscreen.frag', 'offscreen.vert',
+    for name in ('offscreen.frag', 'offscreen.vert',
                  'offscreen.lua', 'output.frag', 'output.vert', 'output.lua'):
         shutil.copyfile(template / name, out / name)
     emu = profile['emulator']

@@ -1,6 +1,6 @@
 /* Generic MMCE launcher (patcher v2).
  *
- * Adapted from crash2-mmce/launcher/main.c: same MMCE boot, calibration,
+ * Adapted from the Crash 2 proof-of-concept launcher: same MMCE boot, calibration,
  * CUE/ISO/SYSTEM.CNF handling and hand-off. Instead of a per-SHA target
  * table, the PS1 itself detects Psy-Q libcd in the loaded original EXE,
  * decides the hook set and resident location, relocates the shared MMCE

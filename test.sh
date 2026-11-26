@@ -3,8 +3,10 @@ set -eu
 cd "$(dirname "$0")/.."
 work=$(mktemp -d "${TMPDIR:-/tmp}/patcher-v2-test.XXXXXX")
 trap 'rm -rf "$work"' EXIT HUP INT TERM
-# Optional game-based checks: PV2_TEST_EXE = Crash Bandicoot 2 (PAL) boot EXE
-# SCES_009.67 (not part of the repository; no game data is committed).
+# Optional game-based checks (no game data is part of the repository):
+#   PV2_TEST_EXE    Crash Bandicoot 2 (PAL) boot EXE, SCES_009.67
+#   PV2_PROFILE_DIR boot EXEs of tests/profiles (any file names; matched by SHA-256)
+#   PV2_CORPUS      a directory of boot EXEs for the corpus-wide detector comparison
 EXE=${PV2_TEST_EXE:-}
 # libcd guest tables must be reproducible from the signatures and call rules.
 cp patcher_v2/families/libcd_tables.inc "$work/libcd_tables.before"

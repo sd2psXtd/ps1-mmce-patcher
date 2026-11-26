@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Build the relocatable MMCE resident payload for the generic launcher.
 
-Reuses the PoC's proven implementation (crash2-mmce/hooks.c, transport,
-sdk_services.c) unchanged, with the same LTO pipeline as crash2-mmce/build.py.
+The libcd replacement (libcd/: hooks.c, sdk_services.c, disc_services.c,
+packet_worker.c) runs over this project's MMCE transport (mmce_pipe.c), with
+the MMCE definitions of the ps1-mmce library.
 The payload is linked twice at different bases with --emit-relocs; the
 extracted relocation table must transform image A into image B exactly.
 
@@ -22,7 +23,10 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-POC = ROOT / 'crash2-mmce'
+HERE = pathlib.Path(__file__).resolve().parent
+LIBCD = HERE / 'libcd'                       # libcd replacement (from the Crash 2 PoC)
+COMMON = HERE.parent / 'common'
+SDK = ROOT / 'ps1-mmce' / 'src'              # MMCE client library headers
 LLVM = pathlib.Path(os.environ.get('LLVM_BIN', '/opt/homebrew/opt/llvm/bin'))
 LLD = os.environ.get('LLD', '~/.rustup/toolchains/stable-aarch64-apple-darwin/lib/rustlib/'
                             'aarch64-apple-darwin/bin/gcc-ld/ld.lld')
@@ -84,15 +88,14 @@ def compile_lto(out, poll_bytes, state, disc, stream=False):
              '-fno-builtin', '-ffunction-sections', '-fdata-sections', '-fno-stack-protector',
              '-Wall', '-Wextra', '-Werror', '-DMC_LINK_LOADER', '-flto', '-DMMCE_EXTRA_SDK',
              *os.environ.get('PV2_PAYLOAD_DEFINES', '').split(),
-             '-DMMCE_READ_POLL_BYTES=%d' % poll_bytes, '-I' + str(POC / 'transport/vendor')]
-    # Transport: patcher_v2/payload/mmce_pipe.c (pipeline-with-ACK only)
-    # replaces transport/mmce_transport.c, read_at.c and vendor mmce_fs.c.
-    sources = ['hooks.c', 'transport/memory.c', 'sdk_services.c']
+             '-DMMCE_READ_POLL_BYTES=%d' % poll_bytes, '-I' + str(SDK), '-I' + str(HERE), '-I' + str(LIBCD)]
+    # Transport: mmce_pipe.c (pipeline-with-ACK only).
+    sources = [LIBCD / 'hooks.c', COMMON / 'memory.c', LIBCD / 'sdk_services.c']
     renames = ['-D%s=poc_%s' % (n, n) for n in IDLE_RENAMES]
     names = list(CORE_HOOKS)
     if disc:
         flags.append('-DMMCE_DISC_SERVICES')
-        sources.append('disc_services.c')
+        sources.append(LIBCD / 'disc_services.c')
         names += DISC_HOOKS
     if state:
         renames += ['-D%s=poc_%s' % (n, n) for n in RENAMES + (['cd_search_file'] if disc else [])]
@@ -101,32 +104,31 @@ def compile_lto(out, poll_bytes, state, disc, stream=False):
     config = CONFIG[:13] if disc else CONFIG[:12]
     if stream:
         flags += ['-DMMCE_STREAM', '-DMMCE_PACKET_WORKER', '-DMMCE_BIOS_IRQ_WORKER']
-        sources.append('packet_worker.c')
+        sources.append(LIBCD / 'packet_worker.c')
         renames.append('-Dmmce_baud=pv2_worker_baud')   # mmce_pipe.c alias of pv2_session.baud
 
         hooks.update(STREAM_HOOKS)
         config = CONFIG
     objs = []
     for name in sources:
-        obj = out / (pathlib.Path(name).stem + '.o')
+        obj = out / (name.stem + '.o')
         # packet_worker.c's install/attach are wrapped by mmce_pipe.c (which also
         # claims the libetc VSyncCallbacks slot): renamed where defined only.
         own = ['-Dcd_worker_install=poc_cd_worker_install', '-Dcd_worker_attach=poc_cd_worker_attach'] \
-            if name == 'packet_worker.c' else []
-        run(LLVM / 'clang', *flags, *renames, *own, '-I' + str(POC), '-c', POC / name, '-o', obj)
+            if name.name == 'packet_worker.c' else []
+        run(LLVM / 'clang', *flags, *renames, *own, '-c', name, '-o', obj)
         objs.append(obj)
     obj = out / 'mmce_pipe.o'
-    run(LLVM / 'clang', *flags, '-I' + str(POC / 'transport'), '-I' + str(POC), '-c',
-        pathlib.Path(__file__).parent / 'mmce_pipe.c',
+    run(LLVM / 'clang', *flags, '-c', HERE / 'mmce_pipe.c',
         '-o', obj)
     objs.append(obj)
     if disc:
         obj = out / 'v2_disc.o'
-        run(LLVM / 'clang', *flags, '-I' + str(POC), '-c', pathlib.Path(__file__).parent / 'v2_disc.c', '-o', obj)
+        run(LLVM / 'clang', *flags, '-c', HERE / 'v2_disc.c', '-o', obj)
         objs.append(obj)
     if stream:
         obj = out / 'v2_stream.o'
-        run(LLVM / 'clang', *flags, '-I' + str(POC), '-c', pathlib.Path(__file__).parent / 'v2_stream.c', '-o', obj)
+        run(LLVM / 'clang', *flags, '-c', HERE / 'v2_stream.c', '-o', obj)
         objs.append(obj)
     if state:
         obj = out / 'v2_sdk.o'
@@ -134,7 +136,7 @@ def compile_lto(out, poll_bytes, state, disc, stream=False):
         objs.append(obj)
     # idle_poll.S thunk (not LTO): it references read_remaining and cd_idle_poll.
     asm = [('idle', pathlib.Path(__file__).parent / 'v2_idle.S')] + \
-        ([('worker', POC / 'packet_worker.S'), ('irq', pathlib.Path(__file__).parent / 'v2_irq.S')] if stream else [])
+        ([('worker', LIBCD / 'packet_worker.S'), ('irq', pathlib.Path(__file__).parent / 'v2_irq.S')] if stream else [])
     # asm (not LTO) references: idle thunk -> cd_idle_poll; worker stubs -> mmce_game_gp
     public = sorted((set(hooks.values()) | set(config) | {'read_remaining', 'cd_idle_poll'} |
                      ({'mmce_game_gp', 'pv2_irq_tick', 'pv2_irq'} | set(READ_HOOKS) if stream else set())) -
@@ -268,7 +270,7 @@ def build_variant(out, poll_bytes, name, state, disc, stream):
     sections = chunked.input_sections(obj)
     elf_a = chunked.link(LLD, obj, public, sections, chunked.layout(sections, LINK_A, False), out / 'payload-a.elf')
     elf_b = chunked.link(LLD, obj, public, sections, chunked.layout(sections, LINK_B, True), out / 'payload-b.elf')
-    run(sys.executable, POC / 'verify_isa.py', out / 'payload-a.elf')
+    run(sys.executable, HERE.parent / 'tools/verify_isa.py', out / 'payload-a.elf')
     idx_a, ch_a = chunked.chunk_map(elf_a, len(sections))
     idx_b, ch_b = chunked.chunk_map(elf_b, len(sections))
     if set(ch_a) != set(ch_b):
@@ -379,10 +381,10 @@ def main():
     (out / 'payload_blob.h').write_text('\n'.join(head + body + tail) + '\n')
     (out / 'payload.json').write_text(json.dumps(dict(variants=metas, sources={
         str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest()
-        for p in [POC / 'hooks.c', POC / 'sdk_services.c', POC / 'disc_services.c',
+        for p in [LIBCD / 'hooks.c', LIBCD / 'sdk_services.c', LIBCD / 'disc_services.c',
                   pathlib.Path(__file__).parent / 'v2_sdk.c', pathlib.Path(__file__).parent / 'mmce_pipe.c',
                   pathlib.Path(__file__).parent / 'v2_disc.c',
-                  POC / 'transport/memory.c']}), indent=1) + '\n')
+                  COMMON / 'memory.c']}), indent=1) + '\n')
 
 
 if __name__ == '__main__':

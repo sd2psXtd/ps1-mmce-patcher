@@ -3,9 +3,9 @@
  * Patcher v2 resident MMCE read transport: pipeline-with-ACK only.
  *
  * A specialised copy of exactly the path the resident hooks use, derived from
- *   crash2-mmce/transport/mmce_transport.c   (SIO ownership, pipelined block)
- *   crash2-mmce/transport/read_at.c          (cursor / pending request)
- *   crash2-mmce/transport/vendor/mmce/mmce_fs.c (MFS1 framing, read-at step,
+ *   PoC transport/mmce_transport.c   (SIO ownership, pipelined block)
+ *   PoC transport/read_at.c          (cursor / pending request)
+ *   PoC vendor mmce_fs.c (MFS1 framing, read-at step,
  *                                                abort step; FIXED_BLOCK_BUS)
  * Removed: per-byte-ACK and no-ACK payload modes, the serial receive
  * fallback, buffered/sink read framing, timing statistics, the packet worker
@@ -13,12 +13,23 @@
  * positions, footers) still check ACK per byte, exactly as before; payload
  * bytes use the RX-paced two-byte pipeline with block-end ACK settling.
  *
- * Interface (crash2-mmce/transport/mmce_transport.h): crash_mmce_read_step,
+ * Interface (mmce_transport.h): crash_mmce_read_step,
  * crash_mmce_prefetch, crash_mmce_cancel_read, mmce_baud, mmce_ack.
  */
 #include "mmce_transport.h"
 #include "mmce/mmce_fs.h"
 #include "hooks.h"
+
+/* State of one cooperative exact read (read_at_step): each step returns 1 at
+ * a storage BUSY boundary, 0 only for an exact completed read, or an error.
+ * No SIO selection survives a return. phase 2 = the cursor is already at
+ * offset. */
+typedef struct {
+    uint8_t *data;
+    uint32_t offset, requested, total;
+    uint16_t sequence, idle_polls;
+    uint8_t handle, phase, prepare_only;
+} mmce_fs_read_state_t;
 
 #define R8(a) (*(volatile uint8_t *)(uintptr_t)(a))
 #define R16(a) (*(volatile uint16_t *)(uintptr_t)(a))
@@ -826,7 +837,7 @@ int pv2_load_exec(const char *name, uint32_t stack_base, uint32_t stack_offset) 
     return bios_a0(0x51, (uint32_t)(uintptr_t)name, stack_base, stack_offset);
 }
 
-/* ---- VSync idle pumping (crash2-mmce idle_poll.S thunk) ----
+/* ---- VSync idle pumping (v2_idle.S thunk) ----
  * The launcher hooks the Psy-Q VSync foreground wait (idle_detect.c) with
  * cd_idle_poll_thunk, which calls cd_idle_poll on every pass of the wait
  * loop while a read is pending and IRQs are on. Transfers then use the time

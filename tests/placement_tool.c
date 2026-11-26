@@ -21,7 +21,7 @@ int main(int argc, char **argv) {
     if (size > len - 2048) size = (uint32_t)(len - 2048);
     uint32_t bss, bss_size;
     memcpy(&bss, file + 0x28, 4); memcpy(&bss_size, file + 0x2c, 4);
-    /* Same layout limits as crash2-mmce/launcher/core.c exe_header_parse. */
+    /* Same layout limits as launcher/core.c exe_header_parse. */
     if (base < 0x80010000u || base >= 0x801c0000u || size > 0x801c0000u - base ||
         (bss_size && (bss < 0x80010000u || bss >= 0x801c0000u || bss_size > 0x801c0000u - bss))) {
         printf("{\"mode\":-1}\n"); return 0;

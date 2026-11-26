@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "id": "SCES_009.67",
+  "title": "Crash Bandicoot 2 - Cortex Strikes Back (PAL EDC)",
+  "executable_sha256": "9f9fb3a8f72aa9fe3a71fdf7fc8f52eeb440f8f031381f72b97cc0905814ff39",
+  "load_address": "0x80010000",
+  "entry_point": "0x80049dc4",
+  "load_size": "0x4f800",
+  "region": {
+    "start": "0x80046b1c",
+    "end": "0x8004940c"
+  },
+  "functions": {
+    "0x80046b1c": "cd_init",
+    "0x80046cf8": "cd_debug",
+    "0x80046de8": "cd_control",
+    "0x80046f20": "cd_control_f",
+    "0x80046d78": "cd_sync",
+    "0x80047214": "cd_data_sync",
+    "0x80047234": "cd_lba_to_pos",
+    "0x8004920c": "cd_read",
+    "0x80049310": "cd_read_sync"
+  },
+  "callsites": {
+    "0x80012480": "cd_lba_to_pos",
+    "0x80012490": "cd_control",
+    "0x800124c4": "cd_read",
+    "0x80012f3c": "cd_sync",
+    "0x80012f6c": "cd_lba_to_pos",
+    "0x80012f78": "cd_control_f",
+    "0x80012fa8": "cd_read_sync",
+    "0x80012fc0": "cd_data_sync",
+    "0x80013080": "cd_lba_to_pos",
+    "0x8001308c": "cd_control_f",
+    "0x8001309c": "cd_sync",
+    "0x800130b4": "cd_sync",
+    "0x800130cc": "cd_read",
+    "0x800133f4": "cd_sync",
+    "0x80015788": "cd_init",
+    "0x80015790": "cd_debug",
+    "0x800158e0": "cd_control",
+    "0x800319a8": "cd_lba_to_pos",
+    "0x800319b8": "cd_control",
+    "0x800319c8": "cd_read",
+    "0x800319d4": "cd_read_sync"
+  },
+  "known_inactive_pointers": {
+    "0x80010b20": "0x80047770",
+    "0x80010b24": "0x80047724",
+    "0x80010b28": "0x80047624",
+    "0x80010b2c": "0x800477f4",
+    "0x80010b30": "0x80047878"
+  },
+  "capabilities": [
+    "2048-byte data sectors",
+    "blocking reads",
+    "Setloc and SeekL",
+    "persistent pre-opened MFS1 handle"
+  ],
+  "limitations": [
+    "No native overlay coverage",
+    "No XA/CDDA",
+    "No callback-driven reads",
+    "SIO0 must be available to foreground caller"
+  ],
+  "validation": "Custom MMCE Redux interpreter executed automatic in-level demo; no optical image; FD2. Physical hardware/manual playthrough untested."
+}

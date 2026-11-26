@@ -49,7 +49,7 @@ def main():
              '-Wall', '-Wextra', '-Werror', '-DP3_GAME_BASE=0x%08xu' % base]
     sources = [HERE / 'start.S', HERE / 'main.c', PV2 / 'libcd_detect.c', PV2 / 'libcd_plan.c',
                PV2 / 'plan.c', PV2 / 'diagnostic/guarded_commit.c', PV2 / 'diagnostic/freestanding.c',
-               ROOT / 'crash2-mmce/launcher/sha256.c']
+               PV2 / 'launcher/sha256.c']
     objs = []
     for i, src in enumerate(sources):
         obj = out / ('%d-%s.o' % (i, src.name))
@@ -59,7 +59,7 @@ def main():
     elf = out / 'p3-libcd.elf'
     run(LLD, '-m', 'elf32ltsmip', '-T', HERE / 'link.ld', '--defsym=P3_ORIGIN=0x%08x' % origin,
         '--gc-sections', '-Map=' + str(out / 'p3-libcd.map'), *objs, '-o', elf)
-    run(sys.executable, ROOT / 'crash2-mmce/verify_isa.py', elf)
+    run(sys.executable, PV2 / 'tools/verify_isa.py', elf)
     nm = subprocess.check_output([str(LLVM / 'llvm-nm'), '--defined-only', str(elf)], text=True)
     sym = {f[2]: int(f[0], 16) for f in (l.split() for l in nm.splitlines()) if len(f) == 3}
     for name in ('_start', 'p3_report', 'p3_stubs', 'p3_game_text', '__bss_end', '__stack_bottom'):
