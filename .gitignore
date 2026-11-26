@@ -1,0 +1,15 @@
+# Build outputs (payload/launcher/diagnostic builds can contain game code)
+build/
+__pycache__/
+.DS_Store
+.vscode/
+# Never commit game data, BIOS images or dumps
+*.bin
+*.BIN
+*.exe
+*.EXE
+*.cue
+*.iso
+*.mcd
+*.raw
+*.zip

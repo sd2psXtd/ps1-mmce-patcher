@@ -1,0 +1,70 @@
+#include "mmce_disc.h"
+#include "mmce/mmce.h"
+
+/* Library return + device result -> launcher convention. */
+static int status(int error, uint8_t result) {
+    if (error == MMCE_FS_UNSUPPORTED) return PV2_DISC_UNSUPPORTED;
+    if (error) return error < 0 ? error : -1;
+    return result ? 0x100 | result : 0;
+}
+
+int pv2_disc_open(const mc_link_t *bus, unsigned slot, const char *cue_path, uint8_t *handle) {
+    uint8_t result = MMCE_FS_RESULT_INTERNAL;
+    return status(mmce_fs_open_disc(bus, slot, cue_path, handle, &result), result);
+}
+
+int pv2_disc_close(const mc_link_t *bus, unsigned slot, uint8_t handle) {
+    uint8_t result = MMCE_FS_RESULT_INTERNAL;
+    return status(mmce_fs_close_disc(bus, slot, handle, &result), result);
+}
+
+int pv2_disc_toc(const mc_link_t *bus, unsigned slot, uint8_t handle, uint8_t track,
+                 uint8_t *a, uint8_t *b, uint32_t *lba) {
+    uint8_t result = MMCE_FS_RESULT_INTERNAL;
+    mmce_fs_toc_t toc;
+    int e = status(mmce_fs_get_toc(bus, slot, handle, track, &toc, &result), result);
+    if (e) return e;
+    *a = toc.first; *b = toc.last; *lba = toc.lba;
+    return 0;
+}
+
+int pv2_disc_read(const mc_link_t *bus, unsigned slot, uint8_t handle, uint32_t lba,
+                  uint32_t count, uint8_t *dst) {
+    uint8_t result = MMCE_FS_RESULT_INTERNAL;
+    uint32_t received = 0;
+    if (!count || count > 0xffffu) return -30;
+    int e = status(mmce_fs_read_sectors(bus, slot, handle, lba, (uint16_t)count, MMCE_FS_SECTOR_DATA,
+                                        dst, &received, &result), result);
+    if (e) return e;
+    return received == count * 2048u ? 0 : 0x100 | MMCE_FS_RESULT_EOF;
+}
+
+int pv2_disc_reader_read(void *ctx, uint32_t at, void *dst, uint32_t length) {
+    static uint8_t sector[2048];
+    const struct pv2_disc_reader *d = ctx;
+    uint8_t *out = dst;
+    while (length) {
+        uint32_t lba = at / 2048u, within = at % 2048u;
+        if (!within && length >= 2048u) {
+            uint32_t n = length / 2048u;
+            if (n > 448u) n = 448u;
+            if (pv2_disc_read(d->bus, d->slot, d->handle, lba, n, out)) return -1;
+            out += n * 2048u; at += n * 2048u; length -= n * 2048u;
+        } else {
+            uint32_t n = 2048u - within;
+            if (n > length) n = length;
+            if (pv2_disc_read(d->bus, d->slot, d->handle, lba, 1, sector)) return -1;
+            for (uint32_t i = 0; i < n; ++i) out[i] = sector[within + i];
+            out += n; at += n; length -= n;
+        }
+    }
+    return 0;
+}
+
+int pv2_set_game_id(const mc_link_t *bus, unsigned slot, const char *id) {
+    return mmce_set_game_id(bus, slot, id) ? -1 : 0;
+}
+
+int pv2_ping(const mc_link_t *bus, unsigned slot) {
+    return mmce_control_command(bus, slot, MMCE_PING) ? -1 : 0;
+}

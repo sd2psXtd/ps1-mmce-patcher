@@ -1,0 +1,270 @@
+{
+ "CdControlB|d0b5ae73b884": [
+  [
+   20,
+   "cd_cw"
+  ],
+  [
+   36,
+   "CD_sync"
+  ]
+ ],
+ "CdControlF|e24f3dba87e8": [
+  [
+   16,
+   "cd_cw"
+  ]
+ ],
+ "CdControl|a8e0886cb706": [
+  [
+   12,
+   "cd_cw"
+  ]
+ ],
+ "CdDataSync|1ac555eb0893": [
+  [
+   8,
+   "CD_datasync"
+  ]
+ ],
+ "CdDataSync|4719c3c6807b": [
+  [
+   8,
+   "CD_datasync"
+  ]
+ ],
+ "CdFlush|1ac555eb0893": [
+  [
+   8,
+   "CD_flush"
+  ]
+ ],
+ "CdGetSector2|71bfcea9b115": [
+  [
+   8,
+   "CD_getsector2"
+  ]
+ ],
+ "CdGetSector|5097b1c15f69": [
+  [
+   8,
+   "CD_getsector"
+  ]
+ ],
+ "CdGetSector|71bfcea9b115": [
+  [
+   8,
+   "CD_getsector"
+  ]
+ ],
+ "CdGetToc|19c642ef53de": [
+  [
+   12,
+   "CdGetToc2"
+  ]
+ ],
+ "CdGetToc|7e6d98585214": [
+  [
+   12,
+   "CdGetToc2"
+  ]
+ ],
+ "CdGetToc|c79d8dda75bf": [
+  [
+   12,
+   "CdGetToc2"
+  ]
+ ],
+ "CdInitFileSystem|c861d7899ab4": [
+  [
+   8,
+   "_96_vec"
+  ],
+  [
+   24,
+   "CD_init"
+  ],
+  [
+   48,
+   "CdSyncCallback"
+  ],
+  [
+   72,
+   "CdReadyCallback"
+  ],
+  [
+   96,
+   "CdReadCallback"
+  ]
+ ],
+ "CdMix|1658a8e9c819": [
+  [
+   8,
+   "CD_vol"
+  ]
+ ],
+ "CdMix|5e50d9edaae7": [
+  [
+   8,
+   "CD_vol"
+  ]
+ ],
+ "CdMix|90893be32b0b": [
+  [
+   8,
+   "CD_vol"
+  ]
+ ],
+ "CdReadBreak|e4ea337ab954": [
+  [
+   24,
+   "CdSyncCallback"
+  ],
+  [
+   40,
+   "CdReadyCallback"
+  ],
+  [
+   56,
+   "CdControl"
+  ]
+ ],
+ "CdReadSync|1ac555eb0893": [
+  [
+   8,
+   "CD_readsync"
+  ]
+ ],
+ "CdReadSync|76468c5b00b8": [
+  [
+   8,
+   "CD_readsync"
+  ]
+ ],
+ "CdReady|1ac555eb0893": [
+  [
+   8,
+   "CD_ready"
+  ]
+ ],
+ "CdReady|76468c5b00b8": [
+  [
+   8,
+   "CD_ready"
+  ]
+ ],
+ "CdReset|76468c5b00b8": [
+  [
+   8,
+   "CD_init"
+  ]
+ ],
+ "CdSync|1ac555eb0893": [
+  [
+   8,
+   "CD_sync"
+  ]
+ ],
+ "CdSync|76468c5b00b8": [
+  [
+   8,
+   "CD_sync"
+  ]
+ ],
+ "StCdInterrupt2|1ac555eb0893": [
+  [
+   8,
+   "StCdInterrupt"
+  ]
+ ],
+ "StClearRing|71179271726b": [
+  [
+   48,
+   "init_ring_status"
+  ]
+ ],
+ "StGetBackloc|08f3c6bb25b7": [
+  [
+   36,
+   "CdPosToInt"
+  ],
+  [
+   48,
+   "CdIntToPos"
+  ]
+ ],
+ "StSetEmulate|9722ceb2eec6": [
+  [
+   40,
+   "StSetMask"
+  ]
+ ],
+ "StSetRing|6ebcf3dc3ccc": [
+  [
+   56,
+   "init_ring_status"
+  ]
+ ],
+ "StSetStream|5f3eb9af7810": [
+  [
+   32,
+   "StSetMask"
+  ]
+ ],
+ "StUnSetRing|0c24d6f6707c": [
+  [
+   68,
+   "CdReadyCallback"
+  ]
+ ],
+ "StUnSetRing|6fd45baffea5": [
+  [
+   24,
+   "CdReadyCallback"
+  ]
+ ],
+ "StUnSetRing|7a9bc49d92df": [
+  [
+   68,
+   "CdReadyCallback"
+  ]
+ ],
+ "StUnSetRing|8ebc6aed78d3": [
+  [
+   16,
+   "CdDataCallback"
+  ],
+  [
+   24,
+   "CdReadyCallback"
+  ]
+ ],
+ "_96_CdGetStatus|7d873274c540": [
+  [
+   24,
+   "CdControlB"
+  ]
+ ],
+ "_96_CdRead|a82b54676324": [
+  [
+   8,
+   "CdRead"
+  ],
+  [
+   20,
+   "CdReadSync"
+  ]
+ ],
+ "_96_CdSeekL|143a0e3d3f89": [
+  [
+   16,
+   "CdControlB"
+  ]
+ ],
+ "_96_CdStop|83602b5b7bd7": [
+  [
+   16,
+   "CdControlB"
+  ]
+ ]
+}

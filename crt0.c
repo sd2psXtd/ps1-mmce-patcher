@@ -1,0 +1,124 @@
+/* SPDX-License-Identifier: MIT */
+#include "crt0.h"
+
+#define MAX_STEPS 96u
+
+static uint32_t word_at(const uint8_t *text, uint32_t base, uint32_t size, uint32_t a, int *ok) {
+    if (a < base || a - base > size - 4u || (a & 3u)) { *ok = 0; return 0; }
+    const uint8_t *p = text + (a - base);
+    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+int pv2_crt0_analyse(const uint8_t *text, uint32_t base, uint32_t size, uint32_t entry, struct pv2_crt0 *out) {
+    uint32_t v[32] = {0}, known = 1u; /* bit r: v[r] is a known constant; $zero always */
+    int jal_seen = 0;
+    if (size < 4u) return -1;
+    for (uint32_t step = 0, pc = entry; step < MAX_STEPS; ++step, pc += 4u) {
+        int ok = 1;
+        uint32_t w = word_at(text, base, size, pc, &ok);
+        if (!ok) return -1;
+        uint32_t op = w >> 26, rs = (w >> 21) & 31u, rt = (w >> 16) & 31u, rd = (w >> 11) & 31u;
+        uint32_t imm = w & 0xffffu, simm = (uint32_t)(int32_t)(int16_t)imm;
+        int ks = (known >> rs) & 1u, kt = (known >> rt) & 1u;
+        uint32_t dst = 32u, value = 0;
+        int value_known = 0;
+        if (op == 0) {
+            uint32_t fn = w & 63u, sh = (w >> 6) & 31u;
+            if (fn == 8u || fn == 9u) return -1;            /* jr / jalr before InitHeap */
+            if (fn == 0x0c || fn == 0x0d) return -1;        /* syscall / break */
+            dst = rd;
+            switch (fn) {
+            case 0x00: value = v[rt] << sh; value_known = kt; break;            /* sll */
+            case 0x02: value = v[rt] >> sh; value_known = kt; break;            /* srl */
+            case 0x21: case 0x20: value = v[rs] + v[rt]; value_known = ks && kt; break; /* addu/add */
+            case 0x23: case 0x22: value = v[rs] - v[rt]; value_known = ks && kt; break; /* subu/sub */
+            case 0x25: value = v[rs] | v[rt]; value_known = ks && kt; break;    /* or */
+            case 0x24: value = v[rs] & v[rt]; value_known = ks && kt; break;    /* and */
+            case 0x2b: value = v[rs] < v[rt]; value_known = ks && kt; break;    /* sltu */
+            default: value_known = 0; break;
+            }
+        } else if (op == 2u) {
+            return -1;                                      /* j: not straight-line */
+        } else if (op == 3u) {
+            jal_seen = 1;                                   /* run the delay slot, then stop */
+        } else if (op >= 4u && op <= 7u) {
+            /* branches fall through (BSS clear loop); no register effect */
+        } else if (op == 1u) {
+            if (rt == 0x10 || rt == 0x11) return -1;        /* bltzal/bgezal */
+        } else if (op == 0x0f) { dst = rt; value = imm << 16; value_known = 1; }                 /* lui */
+        else if (op == 0x09 || op == 0x08) { dst = rt; value = v[rs] + simm; value_known = ks; } /* addiu */
+        else if (op == 0x0d) { dst = rt; value = v[rs] | imm; value_known = ks; }                /* ori */
+        else if (op == 0x0c) { dst = rt; value = v[rs] & imm; value_known = ks; }                /* andi */
+        else if (op == 0x0b) { dst = rt; value = v[rs] < simm; value_known = ks; }               /* sltiu */
+        else if (op == 0x0a) { dst = rt; value = (int32_t)v[rs] < (int32_t)simm; value_known = ks; } /* slti */
+        else if (op == 0x23) {                                                                   /* lw */
+            dst = rt;
+            if (ks) { int in = 1; value = word_at(text, base, size, v[rs] + simm, &in); value_known = in; }
+        } else if (op >= 0x20 && op <= 0x26) { dst = rt; value_known = 0; }                      /* other loads */
+        else if (op >= 0x28 && op <= 0x2e) { /* stores: memory not tracked (BSS is cleared) */ }
+        else if (op == 0x10 || op == 0x12) { dst = rt; value_known = 0; }                        /* cop moves */
+        else return -1;
+        if (dst && dst < 32u) {
+            v[dst] = value;
+            if (value_known) known |= 1u << dst; else known &= ~(1u << dst);
+        }
+        if (jal_seen && op != 3u) {
+            /* delay slot executed: $a0 = heap base, $a1 = heap size */
+            if (!((known >> 4) & 1u) || !((known >> 5) & 1u) || !((known >> 29) & 1u)) return -1;
+            uint32_t heap = v[4], len = v[5], sp = v[29];
+            if ((heap >> 29) != 4u || (sp >> 29) != 4u) return -1;                  /* KSEG0 */
+            if (heap > sp || len > sp - heap || sp > 0x80800000u || sp < 0x80010000u) return -1;
+            uint32_t reserve = sp - (heap + len);
+            /* A _ramsize of 8 MiB (dev-kit link) puts $sp in a mirror of the
+             * 2 MiB RAM, and the heap the game hands to InitHeap runs linearly
+             * past the end of physical RAM: as it fills, it overwrites the
+             * top of RAM (MediEvil: InitHeap(0x801d4fdc, 0x623020); Breath of
+             * Fire III). Nothing above the heap is reserved: no window. */
+            if (sp > 0x80200000u) return -1;
+            if (reserve > sp - 0x80010000u || sp - reserve <= heap) return -1;
+            out->heap_base = heap; out->heap_end = sp - reserve; out->sp = sp;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+static uint32_t high_ref_fold(uint32_t a) {
+    a = 0x80000000u | (a & 0x1fffffffu);                                /* KUSEG/KSEG1 -> KSEG0 */
+    if (a >= 0x80200000u && a < 0x80800000u) a = 0x80000000u | (a & 0x1fffffu);   /* mirrors */
+    return a;
+}
+
+uint32_t pv2_high_refs(const uint8_t *text, uint32_t size, uint32_t lo, uint32_t hi_end) {
+    uint32_t words = size / 4u, found = 0;
+    for (uint32_t i = 0; i < words; ++i) {
+        uint32_t w = (uint32_t)text[4u * i] | (uint32_t)text[4u * i + 1u] << 8 |
+                     (uint32_t)text[4u * i + 2u] << 16 | (uint32_t)text[4u * i + 3u] << 24;
+        if ((w >> 26) != 0x0fu) continue;                               /* lui */
+        uint32_t rt = (w >> 16) & 31u, hi = (w & 0xffffu) << 16;
+        int combined = 0;
+        for (uint32_t j = i + 1u; j < words && j <= i + 6u; ++j) {
+            uint32_t x = (uint32_t)text[4u * j] | (uint32_t)text[4u * j + 1u] << 8 |
+                         (uint32_t)text[4u * j + 2u] << 16 | (uint32_t)text[4u * j + 3u] << 24;
+            uint32_t op = x >> 26, rs = (x >> 21) & 31u, xt = (x >> 16) & 31u, a = 0;
+            int use = 0;
+            if (rs == rt && (op == 0x09u || (op >= 0x20u && op <= 0x2eu))) {  /* addiu, load, store */
+                a = hi + (uint32_t)(int32_t)(int16_t)(x & 0xffffu); use = 1;
+            } else if (rs == rt && op == 0x0du) { a = hi | (x & 0xffffu); use = 1; } /* ori */
+            if (use) {
+                combined = 1; a = high_ref_fold(a);
+                if (a >= lo && a < hi_end && (!found || a < found)) found = a;
+            }
+            /* the register is redefined (not by a store or branch): stop */
+            if (op == 0u) { if (((x >> 11) & 31u) == rt && (x & 63u) != 8u && (x & 63u) != 9u) break; }
+            else if (xt == rt && !(op >= 0x28u && op <= 0x2eu) && !(op >= 1u && op <= 7u)) break;
+        }
+        /* Never combined with an offset: the upper half itself is the address
+         * (an argument such as InitHeap(0x801f0000, n), or an indexed base). */
+        if (!combined && rt) {
+            uint32_t a = high_ref_fold(hi);
+            if (a >= lo && a < hi_end && (!found || a < found)) found = a;
+        }
+    }
+    return found;
+}

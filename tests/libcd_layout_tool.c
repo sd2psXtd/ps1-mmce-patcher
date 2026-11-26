@@ -1,0 +1,48 @@
+/* Host tool: detect libcd + hook-set/region layout for one PS-X EXE.
+ * Prints one JSON object. Same C as the guest. */
+#include "../libcd_layout.h"
+#include <stdio.h>
+#include <string.h>
+
+static const uint16_t supported[] = {   /* = 'stream' payload variant (superset) */
+    PV2_LIBCD_CdInit, PV2_LIBCD_CdSetDebug, PV2_LIBCD_CdControl, PV2_LIBCD_CdControlF,
+    PV2_LIBCD_CdControlB, PV2_LIBCD_CdSync, PV2_LIBCD_CdDataSync, PV2_LIBCD_CdIntToPos,
+    PV2_LIBCD_CdPosToInt, PV2_LIBCD_CdRead, PV2_LIBCD_CdReadSync, PV2_LIBCD_CdStatus,
+    PV2_LIBCD_CdSearchFile, PV2_LIBCD_CdGetToc, PV2_LIBCD_CdDiskReady, PV2_LIBCD_CdMix,
+    PV2_LIBCD_CdMode, PV2_LIBCD_CdLastCom, PV2_LIBCD_CdLastPos, PV2_LIBCD_CdFlush, PV2_LIBCD_CdReset,
+    PV2_LIBCD_CdSyncCallback, PV2_LIBCD_CdReadyCallback, PV2_LIBCD_CdDataCallback, PV2_LIBCD_CdComstr, PV2_LIBCD_CdIntstr,
+    PV2_LIBCD_CdReady, PV2_LIBCD_CdGetSector, PV2_LIBCD_CdGetSector2, PV2_LIBCD_CdReadCallback,
+    PV2_LIBCD_dma_execute, PV2_LIBCD_CdReadFile, PV2_LIBCD_CdGetDiskType, PV2_LIBCD_CdPlay
+};
+static struct pv2_libcd_workspace dws;
+static struct pv2_layout_workspace lws;
+static struct pv2_layout_result lay;
+
+int main(int argc, char **argv) {
+    static uint8_t file[4u << 20];
+    uint8_t hooked[PV2_LIBCD_NAMES] = {0};
+    FILE *f; size_t len; uint32_t base, size, i;
+    pv2_image image; struct pv2_libcd_result det;
+    if (argc != 2 || !(f = fopen(argv[1], "rb"))) return 2;
+    len = fread(file, 1, sizeof(file), f); fclose(f);
+    if (len < 2048 || memcmp(file, "PS-X EXE", 8)) return 2;
+    memcpy(&base, file + 0x18, 4); memcpy(&size, file + 0x1c, 4);
+    if (size > len - 2048) size = (uint32_t)(len - 2048);
+    size &= ~3u;
+    image.bytes = file + 2048; image.size = size; image.base = base;
+    for (i = 0; i < sizeof supported / sizeof supported[0]; ++i) hooked[supported[i]] = 1;
+    pv2_libcd_detect(&image, &dws, &det);
+    pv2_libcd_layout(&image, &dws, &det, hooked, &lws, &lay);
+    printf("{\"status\":%d,\"detail\":\"%s\",\"detail_pc\":\"%08x\",\"funcs\":%u,\"refs\":%u,"
+           "\"live\":%u,\"tables\":%u,\"dead\":[\"%08x\",\"%08x\"],\"dead_total\":%u,\"dead_ranges\":%u,\"calls\":[",
+           lay.status, lay.status && lay.detail_name < PV2_LIBCD_NAMES ? pv2_libcd_name_text[lay.detail_name] : "",
+           lay.detail_pc, lay.func_count, lay.ref_count, lay.live_count, lay.ignored_tables,
+           lay.dead_start, lay.dead_end, lay.dead_total, lay.dead_ranges);
+    for (i = 0; i < lay.call_count; ++i)
+        printf("%s[\"%08x\",\"%s\"]", i ? "," : "", lay.calls[i].pc, pv2_libcd_name_text[lay.calls[i].name]);
+    printf("],\"ranges\":[");
+    for (i = 0; i < lay.range_count; ++i)
+        printf("%s[\"%08x\",\"%08x\"]", i ? "," : "", lay.ranges[i].start, lay.ranges[i].end);
+    printf("]}\n");
+    return lay.status == PV2_LAYOUT_OK ? 0 : 1;
+}
