@@ -24,7 +24,7 @@ results and open work, and `STATUS.md`/`HANDOFF.md` for the history.
 | `tests/`, `test.sh` | Host tests (sanitizers), placement and layout tools |
 | `common/` | Code shared by launcher and payload |
 | `tests/profiles/` | Hand-verified libcd addresses of four games (addresses only, no game data) |
-| `tools/`, `bench/` | Investigation tooling, MiSTer/Redux bench scripts, Redux settings template |
+| `tools/`, `bench/` | Investigation tooling, MiSTer/Redux bench scripts, Redux settings template (`bench/TOOLS.md`) |
 
 ## Dependencies
 
