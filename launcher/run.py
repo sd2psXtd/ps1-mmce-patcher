@@ -167,6 +167,9 @@ def main():
                PIOConnected=False, AutoUpdate=False, MMCE1Enabled=True, MMCE2Enabled=True,
                MMCE1Root=str(out / 'sd-card1'), MMCE2Root=str(root),
                Mcd1=str(out / 'ordinary-card1.mcd'), Mcd2=str(out / 'ordinary-card2.mcd'))
+    # Slow-link test mode (local Redux build): extra CPU cycles per MMCE byte; ~380 models
+    # PSX_fpsxboot's SNAC port. 0 / unset = Redux's normal, fast link.
+    emu['MMCEByteCycles'] = int(os.environ.get('PV2_MMCE_BYTE_CYCLES', '0'), 0)
     emu['Debug'].update(Debug=True, GdbServer=False, WebServer=False, FirstChanceException=0)
     profile['SPU']['Mute'] = True
     (out / 'pcsx.json').write_text(json.dumps(profile, indent=2) + '\n')

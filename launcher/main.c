@@ -238,6 +238,9 @@ static uint32_t calibrate(struct file *image, struct cue_image layout_, struct e
     if (!result) {
         struct file mode = {image->bus, image->slot, mode_fd};
         if (close_file(&mode)) die("MMCE SPEED OPTION CLOSE FAILED");
+#if defined(PV2_TEST_RELOAD) && PV2_TEST_RELOAD != 0x88
+        die("REMOVE MMCE.SLOW FOR FIXED RELOAD TEST");
+#endif
         message("STANDARD MMCE SPEED REQUESTED");
         return 0x88;
     }
@@ -251,6 +254,9 @@ static uint32_t calibrate(struct file *image, struct cue_image layout_, struct e
     uint32_t best;
     if (calibrate_image(&disc.image, image->bus, image->slot, positions, &best)) die("MMCE CALIBRATION FAILED");
 #ifdef PV2_MIN_RELOAD   /* diagnostic: emulate the hardware's fastest reliable reload */
+#ifdef PV2_TEST_RELOAD
+#error Select either PV2_MIN_RELOAD or PV2_TEST_RELOAD
+#endif
     if (best < PV2_MIN_RELOAD) best = PV2_MIN_RELOAD;
 #endif
     hex_message("SAMPLED MMCE BAUD RELOAD ", best);

@@ -23,15 +23,16 @@ def run(*a, **k):
 
 def main():
     out = pathlib.Path(os.environ.get('PV2_LAUNCHER_OUT', HERE / 'build'))
-    out.mkdir(exist_ok=True)
-    run(sys.executable, PV2 / 'payload/build.py', '--out', PV2 / 'payload/build')
+    out.mkdir(parents=True, exist_ok=True)
+    payload_out = pathlib.Path(os.environ.get('PV2_PAYLOAD_OUT', PV2 / 'payload/build')).resolve()
+    run(sys.executable, PV2 / 'payload/build.py', '--out', payload_out)
     # payload bytes ship beside the launcher (card root), see main.c check_payload_file
-    (out / 'PV2PAYLD.BIN').write_bytes((PV2 / 'payload/build/PV2PAYLD.BIN').read_bytes())
+    (out / 'PV2PAYLD.BIN').write_bytes((payload_out / 'PV2PAYLD.BIN').read_bytes())
     flags = ['--target=mipsel-none-elf', '-march=mips1', '-mno-check-zero-division', '-mabi=32', '-msoft-float',
              '-mno-abicalls', '-fno-pic', '-fno-pie', '-G0', '-Oz', '-ffreestanding', '-fno-builtin',
              '-ffunction-sections', '-fdata-sections', '-fno-stack-protector', '-Wall', '-Wextra', '-Werror',
              '-DMC_LINK_LOADER', '-I' + str(HERE), '-I' + str(SDK),
-             '-I' + str(PV2), '-I' + str(PV2 / 'payload/build'), '-DPV2_PAYLOAD_EXTERNAL'] + os.environ.get('PV2_LAUNCHER_DEFINES', '').split()
+             '-I' + str(PV2), '-I' + str(payload_out), '-DPV2_PAYLOAD_EXTERNAL'] + os.environ.get('PV2_LAUNCHER_DEFINES', '').split()
     sources = [HERE / 'start.S', HERE / 'main.c', HERE / 'calibration.c', HERE / 'core.c', HERE / 'sha256.c',
                HERE / 'screen.c', SDK / 'sio/sio.c', SDK / 'sio/transport.c', SDK / 'util/time.c',
                SDK / 'mmce/mmce_fs.c', SDK / 'mmce/mmce.c', PV2 / 'common/memory.c',
@@ -59,7 +60,7 @@ def main():
     nm = subprocess.check_output([str(LLVM / 'llvm-nm'), '--defined-only', '--numeric-sort', str(elf)], text=True)
     (out / 'symbols.txt').write_text(nm)
     end = max(int(l.split()[0], 16) for l in nm.splitlines() if l.split()[2] in ('__bss_end',))
-    payload = json.loads((PV2 / 'payload/build/payload.json').read_text())
+    payload = json.loads((payload_out / 'payload.json').read_text())
     meta = dict(executable=str(exe), sha256=hashlib.sha256(h + body).hexdigest(), bytes=len(h + body),
                 image_end=hex(end),
                 payloads={k: dict(sha256=v['sha256'], size=v['size']) for k, v in payload['variants'].items()},
