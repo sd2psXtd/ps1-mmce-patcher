@@ -284,9 +284,11 @@ int cd_ready(int mode, uint8_t *result) {
 }
 int cd_get_sector(void *destination, int words) {
     if (!destination || words < 0 || (unsigned)words > (available - consumed) / 4) { DBG(++pv2_dbg_get_refused;) return 0; }
-    uint8_t *to = destination;
-    const uint8_t *from = (const uint8_t *)cd_stream_config.buffer + consumed;
-    for (unsigned i = 0; i < (unsigned)words * 4; ++i) to[i] = from[i];
+    /* Word copy, like the CD DMA it replaces: the DMA ignores the address's
+     * low two bits, and the stream buffer and `consumed` are word-aligned. */
+    uint32_t *to = (uint32_t *)((uintptr_t)destination & ~(uintptr_t)3);
+    const uint32_t *from = (const uint32_t *)((const uint8_t *)cd_stream_config.buffer + consumed);
+    for (unsigned i = 0; i < (unsigned)words; ++i) to[i] = from[i];
     consumed += (unsigned)words * 4;
     DBG(pv2_dbg_get_words += (unsigned)words;)
     if (data_callback) data_pending = 1;

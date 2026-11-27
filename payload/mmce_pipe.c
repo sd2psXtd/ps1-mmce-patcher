@@ -141,9 +141,13 @@ static int xfer(uint8_t tx, uint8_t *rx, int ack) {
     if (BAUD == 0x88) wait_us(3);
     return 0;
 }
+/* Releases of the bus by an MMCE transaction: the IRQ tick's pad quiet time
+ * applies only when one of its steps actually selected the card. */
+static uint32_t bus_releases __attribute__((unused));   /* read only by the IRQ tick (stream build) */
 static void deselect(void) {
     if (!owned) return;
     CTRL = 0; wait_us(DESEL_US);
+    ++bus_releases;
     ISTAT = ~UINT32_C(0x80); CTRL = 0x10;
     MODE = saved_mode; BAUD = saved_baud; CTRL = (uint16_t)(saved_ctrl & ~0x50u);
     uint32_t status = saved_status; owned = 0;
@@ -591,8 +595,11 @@ static int sector_submit(unsigned slot, uint8_t fd, uint32_t lba) {
     if (first != STATUS_BUSY) { close_transaction(); return MMCE_FS_REPLY; }
     return finish_transaction();
 }
-/* One POLL selection. 0 = progress or busy, <0 error. */
-static int sector_poll(unsigned slot) {
+/* One POLL selection. 0 = progress or busy, <0 error. Drains ready blocks
+ * until `stop` bytes of the sector are in (the step's budget), as the file
+ * path does (rx_stop): the device commits a block before its "available"
+ * byte, so deselecting there leaves the next block for the next POLL. */
+static int sector_poll(unsigned slot, uint32_t stop) {
     uint8_t status = 0;
     int error = begin_transaction(slot, FS_POLL);
     if (error) return error;
@@ -620,6 +627,7 @@ static int sector_poll(unsigned slot) {
             if (!error && sec_received == 2048u) { sec_active = 0; sec_done = 1; }
             return error;
         }
+        if (sec_received >= stop) { close_transaction(); return 0; }
         error = receive_byte(&status);
         if (error) break;
     }
@@ -642,7 +650,10 @@ int pv2_sector_step(unsigned slot, uint8_t fd, uint32_t offset, void *destinatio
         abort_pending = 0;
     }
     int same = lba == sec_lba && base == sec_base;
-    if (sec_done && same && within + length <= sec_received) return (int)length;
+    /* already in: a POLL drains whole blocks, so it can run ahead of the call
+     * (a prefetch never delivers: its bytes count when the reader takes them) */
+    if ((sec_done || sec_active) && same && within + length <= sec_received)
+        return prepare_only ? CRASH_MMCE_PENDING : (int)length;
     if (sec_active && !same) { crash_mmce_cancel_read(); return CRASH_MMCE_PENDING; }
     if (!sec_active) {
         int e = sector_submit(slot, fd, lba);
@@ -652,7 +663,7 @@ int pv2_sector_step(unsigned slot, uint8_t fd, uint32_t offset, void *destinatio
         if (prepare_only) return CRASH_MMCE_PENDING;
     }
     if (prepare_only) return CRASH_MMCE_PENDING;
-    int e = sector_poll(slot);
+    int e = sector_poll(slot, within + length);
     if (e == CRASH_MMCE_BUSY) return e;
     if (e < 0) { crash_mmce_cancel_read(); return e; }
     if (within + length <= sec_received) {
@@ -1448,7 +1459,7 @@ static void irq_steps(void) {
     uint16_t start = irq_plan.start;
     unsigned max_steps = irq_plan.max_steps;
     int fill = irq_plan.fill, clock = irq_plan.clock, background = irq_plan.background;
-    uint32_t limit = irq_plan.limit, empty = 0, steps0 = pv2_idle_stats.irq_steps;
+    uint32_t limit = irq_plan.limit, empty = 0, releases0 = bus_releases;
     /* per-step cost of the tick's own (poll-sized) steps: recent maximum,
      * decaying; independent of the idle hook's estimate */
     static uint16_t irq_est = 40u;
@@ -1483,8 +1494,10 @@ static void irq_steps(void) {
         }
     }
     mmce_irq_active = 0;
-    /* pad quiet time (above), only after a transfer actually ran */
-    if (pv2_idle_stats.irq_steps != steps0) {
+    /* pad quiet time (above), only after this tick selected the card: a step
+     * that only delivered a held callback or found nothing to do leaves the
+     * bus alone */
+    if (bus_releases != releases0) {
         if (clock) { uint16_t t = T1_COUNT; while ((uint16_t)(T1_COUNT - t) < PAD_QUIET_LINES) { } }
         else wait_us(PAD_QUIET_US);
     }
