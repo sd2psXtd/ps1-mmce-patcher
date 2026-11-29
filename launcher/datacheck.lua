@@ -22,6 +22,11 @@ local function word(a) return u32(tonumber(ffi.cast('uint32_t*', mem + bit.band(
 local function byte(a) return tonumber(ffi.cast('uint8_t*', mem + bit.band(a, 0x1fffff))[0]) end
 local function bcd(v) return bit.rshift(v, 4) * 10 + bit.band(v, 15) end
 local out = assert(io.open('data.log', 'w'))
+-- events.log: one line per sector the game received (frame since game entry,
+-- path, disc LBA) and per CdRead request, for bench/compare.py.
+local ev = assert(io.open('events.log', 'w'))
+local frame_no = 0
+local function event(kind, lba, n) ev:write(string.format('%d %s %d %d\n', frame_no, kind, lba, n or 1)) end
 local function dlog(s) out:write(s .. '\n'); out:flush() end
 
 local D = { ok = {}, fail = {}, skip = {}, moved = {}, late = {} }
@@ -120,6 +125,7 @@ local function judge(job)
   end
   if not found and job.hint and equal_at(job.hint, rawoff, got) then found = job.hint end
   if found then
+    if job.first or found ~= match then event(job.path, found) end
     match = found
     D.ok[job.path] = D.ok[job.path] + 1
     if job.hint and found ~= job.hint and job.first then D.moved[job.path] = D.moved[job.path] + 1 end
@@ -207,7 +213,7 @@ handlers.CdRead = function(r)
   mode = bit.band(tonumber(r.GPR.n.a2), 255)
   local start = target or pos
   target = nil
-  if start and count > 0 and count < 4096 then pos = start + count end
+  if start and count > 0 and count < 4096 then pos = start + count; event('cdread', start, count) end
   in_cdread, reading, cur = true, false, nil
 end
 local callbacks = {}
@@ -267,6 +273,8 @@ local frames = 0
 P.on_frame = function()
   if prev then prev() end
   frames = frames + 1
+  frame_no = frames
+  if frames % 60 == 0 then ev:flush() end
   flush_async()
   for _, q in ipairs(queue) do P.bp(q[1], q[2], q[3]) end
   queue = {}
