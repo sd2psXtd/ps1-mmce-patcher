@@ -189,9 +189,22 @@ OBJECT_LAYOUT = {}  # obj_key -> sorted [(offset, name)] of its functions
 # label, name)]. Each split point must follow a fixed "jr ra" + delay slot.
 # Psy-Q 4.1-4.7 C_011.OBJ: StCdInterrupt is followed by the static
 # mem2mem / dma_execute (named in 2.6-4.0), which the stream payload hooks.
+# Psy-Q 4.1-4.7 EVENT.OBJ: CdInit's statics carry only text_ labels, so the
+# whole object was one CdInit body and games that link its functions in
+# another order never matched it (then the static calling CD_init/CD_initvol
+# looked like game code). 4.3-4.7 add a static that runs CD_init, then
+# CD_initvol (cd_init_reset, our name); the default callbacks follow as in 4.0.
 STATIC_LABELS = {
     ('LIBCD.LIB', 'StCdInterrupt', 2800): [(583 * 4, 'mem2mem'), (594 * 4, 'dma_execute')],
+    ('LIBCD.LIB', 'CdInit', 256): [(132, 'def_cbsync'), (172, 'def_cbready'), (212, 'def_cbread')],
+    ('LIBCD.LIB', 'CdInit', 336): [(144, 'cd_init_reset'), (204, 'def_cbsync'), (244, 'def_cbready'),
+                                   (284, 'def_cbread')],
 }
+# Split functions whose unsplit body stays as well, as an alternative body of
+# the same name: it remains a placement anchor (Road Rash: Jailbreak finds
+# CdInit only through it, its CD_init is not detected for the call rules).
+# Where both match, the detector keeps the shorter length.
+STATIC_KEEP_WHOLE = {('LIBCD.LIB', 'CdInit', 256), ('LIBCD.LIB', 'CdInit', 336)}
 # Psy-Q 4.1-4.5 BIOS.OBJ starts with the static getintr (labelled at 0 in
 # 3.3-4.0), only "loc_0" there: (lib, object, its first named label) -> name.
 STATIC_OBJECT_START = {
@@ -205,7 +218,7 @@ def _static_labels(lib, value, mask, labels):
         end = labels[i + 1][0] if i + 1 < len(labels) else len(value)
         for rel, sub in STATIC_LABELS.get((lib, name, end - off), []):
             p = off + rel
-            if (value[p - 8:p] != b'\x08\x00\xe0\x03' + b'\0' * 4 or mask[p - 8:p] != b'\xff' * 8):
+            if (value[p - 8:p - 4] != b'\x08\x00\xe0\x03' or mask[p - 8:p] != b'\xff' * 8):
                 raise ValueError('static label %s: no fixed jr ra before +%#x' % (sub, rel))
             extra.append((p, sub))
     return sorted(set(labels) | set(extra))
@@ -226,11 +239,18 @@ def function_signatures(root, libs):
             start = STATIC_OBJECT_START.get((lib, obj['name'], labels[0][1] if labels else ''))
             if start and labels[0][0] > 0 and any(l['offset'] == 0 and l['name'] == 'loc_0' for l in obj['labels']):
                 labels = [(0, start)] + labels
-            labels = _static_labels(lib, value, mask, labels)
-            obj_key = (lib, obj['name'], obj['sig'])
-            OBJECT_LAYOUT[obj_key] = [(off, name) for off, name in labels]
+            whole = []
             for i, (off, name) in enumerate(labels):
                 end = labels[i + 1][0] if i + 1 < len(labels) else len(value)
+                if (lib, name, end - off) in STATIC_KEEP_WHOLE:
+                    whole.append((off, name, end))
+            labels = _static_labels(lib, value, mask, labels)
+            obj_key = (lib, obj['name'], obj['sig'])
+            OBJECT_LAYOUT[obj_key] = sorted([(off, name) for off, name in labels] +
+                                            [(off, name) for off, name, _ in whole])
+            spans = [(off, name, labels[i + 1][0] if i + 1 < len(labels) else len(value))
+                     for i, (off, name) in enumerate(labels)] + whole
+            for off, name, end in spans:
                 if end <= off or off % 4:
                     continue
                 key = (lib, obj['name'], name, value[off:end], mask[off:end], off)
@@ -281,7 +301,8 @@ def scan_functions(text, base, fsigs, call_rules=None):
     placements = collections.defaultdict(dict)
     for fs, addr in hits:
         for ok in fs.obj_keys:
-            placements[(ok, addr - fs.obj_offset)][fs.obj_offset] = fs.fixed_words
+            m = placements[(ok, addr - fs.obj_offset)]
+            m[fs.obj_offset] = max(m.get(fs.obj_offset, 0), fs.fixed_words)
     strong_at = set()  # (name, address)
     for (ok, obj_base), matched in placements.items():
         if max(matched.values()) < MIN_STANDALONE_FIXED_WORDS:
@@ -318,6 +339,24 @@ def scan_functions(text, base, fsigs, call_rules=None):
                 accepted[fs.name].add(addr)
                 pending.remove((fs, addr))
                 changed = True
+                # Confirmed by its calls and in only one object, it places its
+                # object neighbours like an anchor (libcd_detect.c place_runs).
+                for ok_key in (fs.obj_keys if len(fs.obj_keys) == 1 else ()):
+                    obj_base = addr - fs.obj_offset
+                    matched = placements[(ok_key, obj_base)]
+                    layout = [o for o, _ in OBJECT_LAYOUT[ok_key]]
+                    i = layout.index(fs.obj_offset)
+                    lo, hi = i, i
+                    while lo > 0 and layout[lo - 1] in matched:
+                        lo -= 1
+                    while hi + 1 < len(layout) and layout[hi + 1] in matched:
+                        hi += 1
+                    run = {obj_base + o for o in layout[lo:hi + 1]}
+                    for other in list(pending):
+                        if other[1] in run and ok_key in other[0].obj_keys and \
+                                other[1] - other[0].obj_offset == obj_base:
+                            accepted[other[0].name].add(other[1])
+                            pending.remove(other)
     # Twins (libcd_detect.c step 3b): identical bodies under different names
     # (CdGetSector / CdGetSector2) differ only in their call targets. A label
     # that contradicts its rules is dropped when the same address is also

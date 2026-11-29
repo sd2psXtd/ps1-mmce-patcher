@@ -97,6 +97,34 @@
    "CdReadCallback"
   ]
  ],
+ "CdInit|1c1ece02628b": [
+  [
+   16,
+   "cd_init_reset"
+  ]
+ ],
+ "CdInit|b43a27a2eea5": [
+  [
+   16,
+   "CdReset"
+  ],
+  [
+   40,
+   "CdSyncCallback"
+  ],
+  [
+   52,
+   "CdReadyCallback"
+  ],
+  [
+   64,
+   "CdReadCallback"
+  ],
+  [
+   72,
+   "CdReadMode"
+  ]
+ ],
  "CdMix|1658a8e9c819": [
   [
    8,
@@ -265,6 +293,16 @@
   [
    16,
    "CdControlB"
+  ]
+ ],
+ "cd_init_reset|495368c81e6b": [
+  [
+   8,
+   "CD_init"
+  ],
+  [
+   24,
+   "CD_initvol"
   ]
  ]
 }

@@ -119,6 +119,40 @@ static int accept(struct pv2_libcd_workspace *ws, struct pv2_libcd_result *out,
     return 1;
 }
 
+/* Accept the contiguous run of object members around hit i (every member
+ * matched in full at its exact object offset) for each object holding its
+ * body. Returns 1 if anything new was accepted, -1 on overflow. */
+static int place_runs(struct pv2_libcd_workspace *ws, struct pv2_libcd_result *out, uint32_t n, uint32_t i) {
+    const struct pv2_range *br = &pv2_body_members[ws->hits[i].body];
+    uint32_t j, k, before = out->accepted_count;
+    int grew = 0;
+    for (j = 0; j < br->count; ++j) {
+        const struct pv2_member *m = &pv2_members[pv2_body_member_list[br->start + j]];
+        const struct pv2_range *or_ = &pv2_object_members[m->object];
+        uint32_t base = ws->hits[i].address - m->offset;
+        uint32_t first = pv2_body_member_list[br->start + j] - or_->start, last = first;
+        while (first > 0) {
+            const struct pv2_member *p = &pv2_members[or_->start + first - 1u];
+            if (find_hit(ws, n, base + p->offset, p->body) < 0) break;
+            --first;
+        }
+        while (last + 1u < or_->count) {
+            const struct pv2_member *p = &pv2_members[or_->start + last + 1u];
+            if (find_hit(ws, n, base + p->offset, p->body) < 0) break;
+            ++last;
+        }
+        for (k = first; k <= last; ++k) {
+            const struct pv2_member *p = &pv2_members[or_->start + k];
+            int h = find_hit(ws, n, base + p->offset, p->body);
+            if (!ws->hits[h].accepted) grew = 1;
+            ws->hits[h].accepted = 1;
+            if (!accept(ws, out, pv2_bodies[p->body].name, base + p->offset, pv2_bodies[p->body].words))
+                return -1;
+        }
+    }
+    return grew || out->accepted_count != before;
+}
+
 static void tally(const struct pv2_libcd_workspace *ws, struct pv2_libcd_result *out) {
     uint32_t i;
     for (i = 0; i < PV2_LIBCD_NAMES; ++i) { out->count[i] = 0; out->address[i] = 0; }
@@ -277,35 +311,8 @@ void pv2_libcd_detect(const pv2_image *image, struct pv2_libcd_workspace *ws,
 
     /* 2. Placements anchored by large functions; accept contiguous runs. */
     for (i = 0; i < n; ++i) {
-        const struct pv2_body *b = &pv2_bodies[ws->hits[i].body];
-        const struct pv2_range *br = &pv2_body_members[ws->hits[i].body];
-        if (b->fixed < PV2_LIBCD_ANCHOR_FIXED) continue;
-        for (j = 0; j < br->count; ++j) {
-            const struct pv2_member *m = &pv2_members[pv2_body_member_list[br->start + j]];
-            const struct pv2_range *or_ = &pv2_object_members[m->object];
-            uint32_t base = ws->hits[i].address - m->offset;
-            uint32_t k = pv2_body_member_list[br->start + j] - or_->start;
-            uint32_t first = k, last = k;
-            while (first > 0) {
-                const struct pv2_member *p = &pv2_members[or_->start + first - 1u];
-                if (find_hit(ws, n, base + p->offset, p->body) < 0) break;
-                --first;
-            }
-            while (last + 1u < or_->count) {
-                const struct pv2_member *p = &pv2_members[or_->start + last + 1u];
-                if (find_hit(ws, n, base + p->offset, p->body) < 0) break;
-                ++last;
-            }
-            for (k = first; k <= last; ++k) {
-                const struct pv2_member *p = &pv2_members[or_->start + k];
-                int h = find_hit(ws, n, base + p->offset, p->body);
-                ws->hits[h].accepted = 1;
-                if (!accept(ws, out, pv2_bodies[p->body].name, base + p->offset,
-                            pv2_bodies[p->body].words)) {
-                    out->status = PV2_LIBCD_ACCEPT_OVERFLOW; return;
-                }
-            }
-        }
+        if (pv2_bodies[ws->hits[i].body].fixed < PV2_LIBCD_ANCHOR_FIXED) continue;
+        if (place_runs(ws, out, n, i) < 0) { out->status = PV2_LIBCD_ACCEPT_OVERFLOW; return; }
     }
     /* A hit whose (name, address) was accepted through another body counts. */
     for (i = 0; i < n; ++i)
@@ -333,6 +340,15 @@ void pv2_libcd_detect(const pv2_image *image, struct pv2_libcd_workspace *ws,
             if (ok) {
                 ws->hits[i].accepted = 1;
                 if (!accept(ws, out, b->name, ws->hits[i].address, b->words)) {
+                    out->status = PV2_LIBCD_ACCEPT_OVERFLOW; return;
+                }
+                /* A body confirmed by its calls and found in only one
+                 * object places its object neighbours like an anchor (Psy-Q
+                 * 4.1-4.7 EVENT.OBJ: CdInit and its default callbacks, all
+                 * below the anchor size). Bodies shared by several objects
+                 * (the identical callback setters) would label twins by
+                 * position. */
+                if (pv2_body_members[ws->hits[i].body].count == 1 && place_runs(ws, out, n, i) < 0) {
                     out->status = PV2_LIBCD_ACCEPT_OVERFLOW; return;
                 }
                 changed = 1;
