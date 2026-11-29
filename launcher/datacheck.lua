@@ -264,19 +264,45 @@ handlers.dma_execute = function(r)
   on_return(ra, 'dma')
 end
 
--- At game entry: one breakpoint per distinct call-site target and name.
-_G.pv2_at_entry[#_G.pv2_at_entry + 1] = function()
-  local seen = {}
-  for _, c in ipairs(E.call_sites or {}) do
+-- One breakpoint per distinct call-site target and name (JAL decoded from RAM:
+-- the resident's entry in an MMCE run, libcd's in an optical one).
+local armed_targets = {}
+local function arm_sites(list, label)
+  local n = 0
+  for _, c in ipairs(list) do
+    sites[c[1]] = true
     local h, w = handlers[c[2]], word(c[1])
     if h and bit.rshift(w, 26) == 3 then
       local t = 0x80000000 + bit.band(w, 0x3ffffff) * 4
       local key = c[2] .. t
-      if not seen[key] then seen[key] = true; P.bp(t, 'data_' .. c[2], h) end
+      if not armed_targets[key] then armed_targets[key] = true; P.bp(t, 'data_' .. c[2], h); n = n + 1 end
     end
   end
+  dlog(string.format('DATA_CHECK armed %s: %d new entries', label, n))
+end
+_G.pv2_at_entry[#_G.pv2_at_entry + 1] = function()
+  arm_sites(E.call_sites or {}, 'boot EXE')
   build_index()
-  dlog('DATA_CHECK armed at game entry')
+end
+-- Modules (other PS-X EXEs on the disc, from run.py): armed on the VBlank after
+-- their entry PC runs with the module's own code there (entry words compared,
+-- JAL words skipped: the launcher patches those), so boot code that happens to
+-- sit at the same address does not arm anything.
+local module_queue = {}
+for _, m in ipairs(E.modules or {}) do
+  P.bp(m.pc, 'module_entry', function()
+    for i, w in ipairs(m.words) do
+      local v = word(m.pc + 4 * (i - 1))
+      if w ~= 0 and v ~= w then return end
+    end
+    module_queue[#module_queue + 1] = m
+  end)
+end
+local prev_mod = P.on_frame
+P.on_frame = function()
+  if prev_mod then prev_mod() end
+  for _, m in ipairs(module_queue) do arm_sites(m.sites, 'module ' .. m.name) end
+  module_queue = {}
 end
 local prev = P.on_frame
 local frames = 0

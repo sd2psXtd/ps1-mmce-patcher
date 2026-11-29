@@ -23,6 +23,35 @@ sys.path.insert(0, str(PV2 / 'tools'))
 sys.path.insert(0, str(ROOT / 'ps1-cd-harness'))
 import boot_exe  # noqa: E402
 import catalog  # noqa: E402
+import disc_exes  # noqa: E402
+
+
+def module_specs(archive, boot_exe_bytes, layout_tool, out):
+    """Every other PS-X EXE on the disc: entry PC, a fingerprint of the entry
+    code (JAL words zeroed: the launcher patches those) and the call sites the
+    host layout finds, for the data check (datacheck.lua) to arm when the
+    module is entered."""
+    specs = []
+    try:
+        exes = disc_exes.disc_exes(archive)
+    except Exception:   # noqa: BLE001  (unreadable directory: boot EXE only)
+        return specs
+    for e in exes:
+        data = e['data']
+        if data[:2048 + 64] == boot_exe_bytes[:2048 + 64]:
+            continue
+        path = out / 'module.exe'
+        path.write_bytes(data)
+        lay = json.loads(subprocess.run([layout_tool, str(path)], capture_output=True, text=True).stdout or '{}')
+        path.unlink()
+        if lay.get('status') != 0 or not lay.get('calls'):
+            continue
+        pc = struct.unpack_from('<I', data, 0x10)[0]
+        off = 2048 + pc - e['base']
+        words = [struct.unpack_from('<I', data, off + 4 * i)[0] for i in range(8)] if 0 <= off <= len(data) - 32 else []
+        words = [0 if w >> 26 == 3 else w for w in words]
+        specs.append(dict(name=e['name'], pc=pc, words=words, calls=lay['calls']))
+    return specs
 
 
 def main():
@@ -126,6 +155,7 @@ def main():
     mode = 'MODE1/2048' if 'MODE1/2048' in text.upper() else ('MODE1/2352' if 'MODE1/2352' in text.upper() else 'MODE2/2352')
     stride, offset = (2048, 0) if mode == 'MODE1/2048' else (2352, 16 if mode == 'MODE1/2352' else 24)
     entry = struct.unpack_from('<I', exe, 0x10)[0]
+    modules = module_specs(a.archive, exe, a.layout_tool, out)
     pal = b'Europe' in pathlib.Path(a.archive).name.encode() or b'PAL' in exe[0x4c:0x800]
     hz = 50 if pal else 60
     (out / 'expect.lua').write_text('''return {
@@ -133,13 +163,16 @@ def main():
  config = 0x%08x, cd_read = 0x%08x, cd_control = 0x%08x, cd_control_f = 0x%08x,
  cd_control_b = 0x%08x, cd_read_sync = 0x%08x, cd_sync = 0x%08x, current_lba = 0x%08x,
  hz = %d, frames = %d, watch = %s, idle_thunk = 0x%08x, idle_stats = 0x%08x, vsync_fn = 0x%08x, vsync_counter = 0x%08x,
- call_sites = { %s }, vram_every = %d }
+ call_sites = { %s }, vram_every = %d, modules = { %s } }
 ''' % (json.dumps(str(card / pathlib.PurePosixPath(files[0]).name)), stride, offset, entry, resident,
        at('mmce_config'), at(hooks['CdRead']), at(hooks['CdControl']),
        at(hooks['CdControlF']), at(hooks['CdControlB']), at(hooks['CdReadSync']),
        at(hooks['CdSync']), at('current_lba'), hz,
        int(a.seconds * hz), os.environ.get('PV2_WATCH', 'nil'), at('cd_idle_poll_thunk') if idle else 0, at('pv2_idle_stats') if idle else 0, vsync_fn, vsync_counter,
-       ', '.join('{0x%s, "%s"}' % (pc, nm) for pc, nm in lay['calls']), a.vram_every))
+       ', '.join('{0x%s, "%s"}' % (pc, nm) for pc, nm in lay['calls']), a.vram_every,
+       ', '.join('{ name = %s, pc = 0x%08x, words = { %s }, sites = { %s } }' % (
+           json.dumps(m['name']), m['pc'], ', '.join('0x%08x' % w for w in m['words']),
+           ', '.join('{0x%s, "%s"}' % (pc, nm) for pc, nm in m['calls'])) for m in modules)))
     if a.suite:  # SELECT (slot 2), file browser, enter the directory, BIN < CUE: DOWN, CROSS
         seq, t = [], 5 * hz
         for button in ('SELECT', 'DOWN', 'DOWN', 'CROSS', 'CROSS', 'DOWN', 'CROSS'):
