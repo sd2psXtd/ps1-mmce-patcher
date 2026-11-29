@@ -27,6 +27,9 @@ struct pv2_payload {
     const struct pv2_payload_hook *hooks; uint32_t hook_count;
     struct pv2_symref config, session, disc_config, read_impl, base_impl, file_step, sector_step,
         redirect_step, redirect, load_exec, bios_cd_init, idle_thunk, stream_config, vblank, reset_callback;
+#ifdef PV2_TEST_RETURN_EXEC
+    struct pv2_symref returning_exec, irq_entry, exec_manifest;
+#endif
 };
 struct pv2_range { uint32_t start, end; };
 
@@ -39,6 +42,9 @@ struct pv2_range { uint32_t start, end; };
 #define PV2_NEED_LOAD_EXEC 4  /* BIOS LoadExec replacement (with REDIRECT) */
 #define PV2_NEED_IDLE 8       /* VSync wait idle-poll thunk */
 #define PV2_NEED_STREAM 16    /* stream variant: cd_stream_config (buffer set by the launcher) */
+#ifdef PV2_TEST_RETURN_EXEC
+#define PV2_NEED_RETURN_EXEC 32
+#endif
 uint32_t pv2_payload_needed(const struct pv2_payload *p, const uint16_t *names, uint32_t count,
                             int mode, uint8_t needed[PV2_MAX_CHUNKS]);
 

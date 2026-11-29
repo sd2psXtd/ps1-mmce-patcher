@@ -393,3 +393,24 @@ void pv2_libcd_detect(const pv2_image *image, struct pv2_libcd_workspace *ws,
     }
     out->status = PV2_LIBCD_OK;
 }
+
+#ifdef PV2_LIBCD_BODY_KEYS
+int pv2_libcd_body_key(const struct pv2_libcd_workspace *ws,
+                       const struct pv2_libcd_result *result, uint32_t hit,
+                       uint16_t *name, uint32_t *hash1, uint32_t *hash2,
+                       uint16_t *words) {
+    const struct pv2_body *body;
+    uint32_t i;
+    if (!ws || !result || result->status != PV2_LIBCD_OK || hit >= result->hit_count ||
+        !name || !hash1 || !hash2 || !words) return 0;
+    body = &pv2_bodies[ws->hits[hit].body];
+    for (i = 0; i < result->accepted_count; ++i)
+        if (ws->accepted[i].name == body->name &&
+            ws->accepted[i].address == ws->hits[hit].address) {
+            *name = body->name; *hash1 = body->hash1; *hash2 = body->hash2;
+            *words = body->words;
+            return 1;
+        }
+    return 0;
+}
+#endif

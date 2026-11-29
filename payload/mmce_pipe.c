@@ -19,6 +19,9 @@
 #include "mmce_transport.h"
 #include "mmce/mmce_fs.h"
 #include "hooks.h"
+#ifdef PV2_TEST_RETURN_EXEC
+#include "../exec_descriptor.h"
+#endif
 
 /* State of one cooperative exact read (read_at_step): each step returns 1 at
  * a storage BUSY boundary, 0 only for an exact completed read, or an error.
@@ -707,7 +710,8 @@ int crash_mmce_prefetch(unsigned slot, uint8_t fd, uint32_t offset, void *destin
 /* hi_size: bytes of the module's resident outside its text (reclaimed kernel
  * RAM, high window), stored in the pack right after the text (file offset
  * 2048 + t_size) as: segment count, (address, bytes) x MODULE_SEGS, segment bytes.
- * hi_addr is unused (0). */
+ * The opt-in returning Exec pack uses hi_addr for the text fingerprint and
+ * the last two segment-header words for the original entry word and IRQ entry. */
 struct pv2_redirect_entry { uint32_t lba, count, pack_offset, config_off, session_off, flags, name_hash, hi_addr, hi_size; };
 struct pv2_redirect_table { uint32_t count; struct pv2_redirect_entry e[PV2_REDIRECTS]; };
 volatile struct pv2_redirect_table pv2_redirect;
@@ -735,7 +739,11 @@ int pv2_redirect_step(unsigned slot, uint8_t fd, uint32_t offset, void *destinat
         for (uint32_t i = 0; i < n; ++i) {
             const volatile struct pv2_redirect_entry *e = &pv2_redirect.e[i];
             if (lba < e->lba || lba - e->lba >= e->count) continue;
+#ifdef PV2_TEST_RETURN_EXEC
+            if (e->flags && e->flags != PV2_REDIRECT_RETURNING) return MMCE_FS_REPLY;
+#else
             if (e->flags) return MMCE_FS_REPLY;
+#endif
             if (in < user || in - user >= 2048u) {   /* header / trailer bytes: from the image */
                 uint32_t cut = in < user ? user - in : stride - in;
                 if (length > cut) length = cut;
@@ -820,6 +828,9 @@ int pv2_load_exec(const char *name, uint32_t stack_base, uint32_t stack_offset) 
         const volatile struct pv2_redirect_entry *e = &pv2_redirect.e[i];
         if (e->name_hash != h) continue;
         if (e->flags & PV2_REDIRECT_REFUSED) return 0;
+#ifdef PV2_TEST_RETURN_EXEC
+        if (e->flags == PV2_REDIRECT_RETURNING) return 0;
+#endif
         crash_mmce_cancel_read();
         uint32_t seg[1u + 2u * MODULE_SEGS];
         if (pack_read(e->pack_offset, (uint8_t *)hdr, sizeof hdr)) return 0;
@@ -847,6 +858,82 @@ int pv2_load_exec(const char *name, uint32_t stack_base, uint32_t stack_offset) 
     }
     return bios_a0(0x51, (uint32_t)(uintptr_t)name, stack_base, stack_offset);
 }
+
+#ifdef PV2_TEST_RETURN_EXEC
+#ifdef MMCE_PACKET_WORKER
+static int return_irq_detach(void);
+static int return_irq_restore(uint32_t module_entry);
+extern volatile uint32_t read_remaining;
+extern int cd_stream_busy(void);
+#else
+/* The non-stream payload has no IRQ worker and does not support this test. */
+int pv2_exec_returning(uint32_t desc, uint32_t argc, uint32_t argv) {
+    (void)desc; (void)argc; (void)argv;
+    return 0;
+}
+#endif
+#ifdef MMCE_PACKET_WORKER
+struct pv2_exec_manifest pv2_exec_manifest;
+/* A failure after installation starts may leave a partial resident or an
+ * active module IRQ. Stop before executing any more game code. */
+static void return_exec_stall(void) { for (;;) __asm__ volatile("nop"); }
+_Static_assert(sizeof(mmce_config) == PV2_EXEC_CONFIG_BYTES && sizeof(pv2_session) == PV2_EXEC_SESSION_BYTES,
+               "Exec fingerprint fixup sizes");
+static int return_ram_range(uint32_t addr, uint32_t size) {
+    return addr >= 0x80000000u && addr < 0x80200000u && size <= 0x80200000u - addr;
+}
+static int abort_module_read(void) {
+    cursor_valid = 0;
+    for (unsigned i = 0; i < 200000u; ++i) {
+        int e = abort_step(mmce_config.slot);
+        if (!e) return 1;
+        if (e != MMCE_FS_BUSY && e != 1) break;
+        wait_us(20);
+    }
+    return 0;
+}
+int pv2_exec_returning(uint32_t desc, uint32_t argc, uint32_t argv) {
+    const pv2_exec_descriptor *expected = &pv2_exec_manifest.descriptor;
+    const uint32_t *seg = pv2_exec_manifest.segments;
+    if ((desc & 3u) || desc < 0x80010000u || !return_ram_range(desc, 15u * 4u) ||
+        pv2_redirect.count != 1 || pv2_redirect.e[0].flags != PV2_REDIRECT_RETURNING ||
+        read_remaining || cd_stream_busy() || pending_active || abort_pending) return 0;
+    const volatile struct pv2_redirect_entry *e = &pv2_redirect.e[0];
+    pv2_exec_descriptor *live = (pv2_exec_descriptor *)(uintptr_t)desc;
+    uint32_t text_addr = expected->text_addr, text_size = expected->text_size;
+    /* The launcher has already validated the immutable fields in expected. */
+    if (!pv2_exec_fields_match(live, expected) || !pv2_exec_stack_ok(live) ||
+        (desc < text_addr + text_size && text_addr < desc + 15u * 4u) ||
+        pv2_exec_fingerprint((const uint8_t *)(uintptr_t)text_addr, text_size, e->config_off, e->session_off) != e->hi_addr)
+        return 0;
+    volatile uint32_t *entry = (volatile uint32_t *)(uintptr_t)expected->entry;
+    if (*entry != PV2_EXEC_UNARMED) return 0;
+    if (!return_irq_detach()) return 0;
+    cursor_valid = 0;
+    uint32_t off = 2048u + text_size + 17u * sizeof(uint32_t);
+    for (uint32_t k = 0; k < seg[0]; ++k) {
+        uint8_t *to = (uint8_t *)(uintptr_t)seg[1u + 2u * k];
+        uint32_t len = seg[2u + 2u * k];
+        if (pack_read(e->pack_offset + off, to, len)) return_exec_stall();
+        fixup(e->config_off, sizeof(mmce_config), &mmce_config, off, to, len);
+        fixup(e->session_off, sizeof(pv2_session), &pv2_session, off, to, len);
+        off += len;
+    }
+    uint8_t *text = (uint8_t *)(uintptr_t)text_addr;
+    fixup(e->config_off, sizeof(mmce_config), &mmce_config, 2048u, text, text_size);
+    fixup(e->session_off, sizeof(pv2_session), &pv2_session, 2048u, text, text_size);
+    *entry = seg[15];
+    bios_a0(0x44, 0, 0, 0);
+    int result = bios_a0(0x43, desc, argc, argv);
+    uint32_t sr = lock_cpu();
+    if (!return_irq_restore(seg[16]) || !abort_module_read()) return_exec_stall();
+    *entry = PV2_EXEC_UNARMED;
+    bios_a0(0x44, 0, 0, 0);
+    unlock_cpu(sr);
+    return result;
+}
+#endif
+#endif
 
 /* ---- VSync idle pumping (v2_idle.S thunk) ----
  * The launcher hooks the Psy-Q VSync foreground wait (idle_detect.c) with
@@ -1222,6 +1309,32 @@ void pv2_irq_detach(void) {
     bios_a0(0x44, 0, 0, 0);                         /* FlushCache */
     __asm__ volatile("mtc0 %0,$12\n\tnop\n\tnop" :: "r"(sr) : "memory");
 }
+#ifdef PV2_TEST_RETURN_EXEC
+static int return_irq_detach(void) {
+    uint32_t sr = lock_cpu();
+    uint32_t n = pv2_irq.next;
+    int owned = n && irq_vec[0] && VECTOR[0] == irq_vec[0] && VECTOR[1] == irq_vec[1] &&
+                VECTOR[2] == 0x03400008u && !VECTOR[3];
+    if (owned) {
+        VECTOR[0] = 0x3c1a0000u | ((n + 0x8000u) >> 16);
+        VECTOR[1] = 0x275a0000u | (n & 0xffffu);
+        bios_a0(0x44, 0, 0, 0);
+    }
+    unlock_cpu(sr);
+    return owned;
+}
+/* The caller holds the CPU lock until the entry is disarmed. */
+static int return_irq_restore(uint32_t module_entry) {
+    uint32_t w0 = VECTOR[0], w1 = VECTOR[1];
+    if ((w0 & 0xffff0000u) != 0x3c1a0000u || (w1 & 0xffff0000u) != 0x275a0000u ||
+        VECTOR[2] != 0x03400008u || VECTOR[3]) return 0;
+    uint32_t active = (w0 << 16) + (uint32_t)(int32_t)(int16_t)w1;
+    if (active != pv2_irq.next && active != module_entry) return 0;
+    VECTOR[0] = irq_vec[0];
+    VECTOR[1] = irq_vec[1];
+    return 1;
+}
+#endif
 void cd_worker_install(void) {
     __asm__ volatile("move %0,$gp" : "=r"(mmce_game_gp));
     irq_attach();

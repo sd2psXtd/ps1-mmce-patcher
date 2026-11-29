@@ -39,4 +39,12 @@ struct pv2_libcd_result {
 void pv2_libcd_detect(const pv2_image *image, struct pv2_libcd_workspace *ws,
                       struct pv2_libcd_result *out);
 
+#ifdef PV2_LIBCD_BODY_KEYS
+/* Host-only inspection of matched signatures belonging to final accepted pairs. */
+int pv2_libcd_body_key(const struct pv2_libcd_workspace *ws,
+                       const struct pv2_libcd_result *result, uint32_t hit,
+                       uint16_t *name, uint32_t *hash1, uint32_t *hash2,
+                       uint16_t *words);
+#endif
+
 #endif

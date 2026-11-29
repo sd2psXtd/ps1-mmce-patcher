@@ -68,6 +68,7 @@ VARIANTS = [('full', True, True, False), ('stream', True, True, True)]
 CONFIG = ['mmce_config', 'pv2_session', 'mmce_read_impl', 'pv2_base_impl', 'pv2_file_step', 'pv2_sector_step',
           'pv2_redirect_step', 'pv2_redirect', 'pv2_load_exec', 'pv2_bios_cd_init',
           'cd_idle_poll_thunk', 'pv2_reset_callback', 'cd_disc_config', 'cd_stream_config', 'pv2_irq']
+RETURN_EXEC = ['pv2_exec_returning', 'pv2_exc_entry', 'pv2_exec_manifest'] if '-DPV2_TEST_RETURN_EXEC' in os.environ.get('PV2_PAYLOAD_DEFINES', '').split() else []
 # Stream variant: the CdRead machinery the VBlank tick reaches through
 # pv2_read_hooks (registered by cd_read / cd_read_sync, mmce_pipe.c).
 READ_HOOKS = ['pv2_read_hooks', 'cd_worker_pump', 'cd_dispatch_completion', 'pv2_read_end_check']
@@ -108,7 +109,7 @@ def compile_lto(out, poll_bytes, state, disc, stream=False):
         renames.append('-Dmmce_baud=pv2_worker_baud')   # mmce_pipe.c alias of pv2_session.baud
 
         hooks.update(STREAM_HOOKS)
-        config = CONFIG
+        config = CONFIG + RETURN_EXEC
     objs = []
     for name in sources:
         obj = out / (name.stem + '.o')
@@ -331,12 +332,13 @@ def build_variant(out, poll_bytes, name, state, disc, stream):
     h.append('};')
     none = '{0xffffu, 0u}'
     cfg = lambda n: '{%d, %du}' % refs[n] if n in refs else none
-    desc = '    {"%s", PV2_BYTES(%s_bytes), @FILE_OFFSET@u, %s_chunks, %d, %s_relocs, %d, %s_hooks, %d, %s},' % (
-        name, p, p, len(table), p, len(entries), p, len(hooks),
-        ', '.join(cfg(n) for n in ('mmce_config', 'pv2_session', 'cd_disc_config', 'mmce_read_impl',
+    config_fields = ['mmce_config', 'pv2_session', 'cd_disc_config', 'mmce_read_impl',
                                    'pv2_base_impl', 'pv2_file_step', 'pv2_sector_step', 'pv2_redirect_step',
                                    'pv2_redirect', 'pv2_load_exec', 'pv2_bios_cd_init', 'cd_idle_poll_thunk',
-                                   'cd_stream_config', 'pv2_irq', 'pv2_reset_callback')))
+                                   'cd_stream_config', 'pv2_irq', 'pv2_reset_callback']
+    desc = '    {"%s", PV2_BYTES(%s_bytes), @FILE_OFFSET@u, %s_chunks, %d, %s_relocs, %d, %s_hooks, %d, %s},' % (
+        name, p, p, len(table), p, len(entries), p, len(hooks),
+        ', '.join(cfg(n) for n in config_fields + RETURN_EXEC))
     print('payload %-4s %d bytes in %d chunks, %d relocations, verified against scattered link' % (
         name, size, len(table), len(entries)))
     return h, desc, meta, bytes(blob)

@@ -30,4 +30,25 @@ int pv2_crt0_analyse(const uint8_t *text, uint32_t base, uint32_t size, uint32_t
  * hi_end = $sp - 4 KiB. */
 uint32_t pv2_high_refs(const uint8_t *text, uint32_t size, uint32_t lo, uint32_t hi_end);
 
+#define PV2_STACK_WINDOW_BASE 0x801f0000u
+#define PV2_STACK_WINDOW_STAGE 0x8000u
+
+enum pv2_stack_window_status {
+    PV2_STACK_WINDOW_OK,
+    PV2_STACK_WINDOW_UNKNOWN_CRT0,
+    PV2_STACK_WINDOW_NO_RESERVE,
+    PV2_STACK_WINDOW_GAME_REFERENCE,
+    PV2_STACK_WINDOW_TOO_SMALL
+};
+
+struct pv2_stack_window {
+    uint32_t start, end, heap_end, sp, reference;
+};
+
+/* Candidate stack reserve for the launcher. A refused window has zero bounds.
+ * Boot windows stay within the launcher's high-RAM placement limits.
+ * The module staging limit applies to both paths. */
+enum pv2_stack_window_status pv2_stack_window(const uint8_t *text, uint32_t base, uint32_t size,
+                                               uint32_t entry, int module, struct pv2_stack_window *out);
+
 #endif

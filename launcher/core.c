@@ -100,6 +100,36 @@ int exe_header_parse(const uint8_t *p,uint32_t file_size,struct exe_header *h){
  if(h->bss_size&&(h->bss<0x80010000||h->bss>=0x801c0000||h->bss_size>0x801c0000-h->bss))return -1;
  return 0;
 }
+
+#define EXE_STAGE_TOP 0x801c0000u
+#define EXE_HIGH_LIMIT 0x801f8000u
+int pv2_boot_header_parse(const uint8_t *p, uint32_t file_size, struct exe_header *h, uint32_t *load) {
+    if (file_size < 2048u) return -1;
+    if (!exe_header_parse(p, file_size, h)) {
+        *load = h->base;
+#ifdef PV2_FORCE_STAGE   /* test builds: exercise the staged start with any EXE */
+        if (h->size <= EXE_STAGE_TOP - 0x80010000u) *load = (EXE_STAGE_TOP - h->size) & ~15u;
+#endif
+        return 0;
+    }
+    static const char magic[] = "PS-X EXE";
+    for (unsigned i = 0; i < 8; ++i) if (p[i] != (uint8_t)magic[i]) return -1;
+    h->entry = le32(p + 16); h->gp = le32(p + 20); h->base = le32(p + 24); h->size = le32(p + 28);
+    h->bss = le32(p + 40); h->bss_size = le32(p + 44);
+    uint32_t sp = le32(p + 48), add = le32(p + 52);
+    if (add > 0xffffffffu - sp) return -1;
+    h->stack = sp ? sp + add : 0x801ffff0u;
+    if (!h->size || (h->size & 3u) || (h->base & 3u) || (h->entry & 3u) || h->base < 0x80010000u ||
+        h->base >= EXE_HIGH_LIMIT || h->size > EXE_HIGH_LIMIT - h->base || h->size > EXE_STAGE_TOP - 0x80010000u ||
+        h->size > file_size - 2048u || h->entry < h->base || h->entry >= h->base + h->size ||
+        h->stack < 0x801f8000u || h->stack > 0x80200000u)
+        return -1;
+    if (h->bss_size && (h->bss < 0x80010000u || h->bss >= EXE_HIGH_LIMIT || h->bss_size > EXE_HIGH_LIMIT - h->bss))
+        return -1;
+    *load = (EXE_STAGE_TOP - h->size) & ~15u;
+    return 0;
+}
+
 int apply_target(const struct target *t,uint8_t *memory,const struct exe_header *h,unsigned slot,uint8_t fd,uint32_t stride,uint32_t offset,uint32_t baud,uint32_t ack){
  if(h->base!=t->base||h->size!=t->size||h->entry!=t->entry||slot>1||t->start<t->base||t->end>0x801f8000||(t->start<0x801f0000&&t->end>0x801c0000)||t->start>=t->end||(t->start<t->base+t->size&&t->end>t->base+t->size)||t->payload_size>t->end-t->start||t->config<t->start||t->config+20>t->start+t->payload_size||!((stride==2048&&offset==0)||(stride==2352&&(offset==16||offset==24))))return -1;
  if(h->bss_size&&t->start>=t->base+t->size&&h->bss+h->bss_size>t->start)return -1;

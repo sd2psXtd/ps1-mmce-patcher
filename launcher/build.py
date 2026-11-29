@@ -37,6 +37,7 @@ def main():
                HERE / 'screen.c', SDK / 'sio/sio.c', SDK / 'sio/transport.c', SDK / 'util/time.c',
                SDK / 'mmce/mmce_fs.c', SDK / 'mmce/mmce.c', PV2 / 'common/memory.c',
                PV2 / 'libcd_detect.c', PV2 / 'libcd_layout.c', PV2 / 'crt0.c', PV2 / 'idle_detect.c', PV2 / 'plan.c', PV2 / 'payload_reloc.c',
+               PV2 / 'resident_place.c',
                PV2 / 'diagnostic/guarded_commit.c', HERE / 'memcpy.c', HERE / 'mmce_disc.c', HERE / 'hi_copy.S']
     objs = []
     for i, src in enumerate(sources):

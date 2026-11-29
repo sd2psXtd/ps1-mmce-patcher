@@ -39,13 +39,25 @@ static uint32_t build(uint32_t ramsize, uint32_t stack, int32_t sp_adjust) {
 
 int main(void) {
     struct pv2_crt0 r;
+    struct pv2_stack_window win;
     uint32_t entry = build(0x200000u, 0x8000u, 0);
     assert(!pv2_crt0_analyse(img, BASE, sizeof img, entry, &r));
     assert(r.sp == 0x80200000u && r.heap_base == 0x80061cc4u && r.heap_end == 0x801f8004u);
+    assert(pv2_stack_window(img, BASE, sizeof img, entry, 0, &win) == PV2_STACK_WINDOW_OK);
+    assert(win.start == 0x801f8010u && win.end == 0x801fd000u);
+    assert(pv2_stack_window(img, BASE, sizeof img, entry, 1, &win) == PV2_STACK_WINDOW_OK);
+    assert(win.start == 0x801f8010u && win.end == 0x801fe000u);
+    /* LUI + ORI builds 0x801fa000, inside the proposed window. */
+    at = 0xa00;
+    put(lui(7, 0x801f0000u)); put(0x34e7a000u);
+    assert(pv2_stack_window(img, BASE, sizeof img, entry, 0, &win) == PV2_STACK_WINDOW_GAME_REFERENCE);
+    assert(win.start == 0 && win.end == 0 && win.reference == 0x801fa000u);
     /* 8 MiB dev-kit _ramsize: the linear heap runs past the 2 MiB RAM and
        overwrites its top, so there is no reserve (fail closed). */
     entry = build(0x800000u, 0x8000u, -8);
     assert(pv2_crt0_analyse(img, BASE, sizeof img, entry, &r));
+    assert(pv2_stack_window(img, BASE, sizeof img, entry, 0, &win) == PV2_STACK_WINDOW_UNKNOWN_CRT0);
+    assert(win.start == 0 && win.end == 0);
     /* Unknown $sp source (load outside the image) is refused. */
     entry = build(0x200000u, 0x8000u, 0);
     img[0] = 0; img[1] = 0; img[2] = 0x09; img[3] = 0x3c;                      /* lui t1,0x0000 */

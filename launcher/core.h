@@ -27,6 +27,9 @@ void sha_init(struct sha256 *);
 void sha_update(struct sha256 *,const void *,size_t);
 void sha_final(struct sha256 *,uint8_t[32]);
 int exe_header_parse(const uint8_t *,uint32_t,struct exe_header *);
+/* Validate a boot EXE and return its direct or staging address in load.
+ * The caller supplies the complete PS-X EXE header. */
+int pv2_boot_header_parse(const uint8_t *, uint32_t file_size, struct exe_header *, uint32_t *load);
 int apply_target(const struct target *,uint8_t *,const struct exe_header *,unsigned,uint8_t,uint32_t,uint32_t,uint32_t,uint32_t);
 uint32_t le32(const uint8_t *);
 #endif

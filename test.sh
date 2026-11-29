@@ -27,7 +27,7 @@ cc -std=c99 -Wall -Wextra -Werror -fsanitize=address,undefined -g patcher_v2/pla
 cc -std=c99 -Wall -Wextra -Werror -fsanitize=address,undefined -g patcher_v2/libcd_detect.c patcher_v2/libcd_plan.c patcher_v2/plan.c patcher_v2/tests/libcd_plan_tool.c -o "$work/libcd_plan_tool"
 [ -n "$EXE" ] && "$work/libcd_plan_tool" "$EXE"
 python3 patcher_v2/payload/build.py --out "$work/payload" > /dev/null
-cc -std=c99 -Wall -Wextra -Werror -fsanitize=address,undefined -g -I"$work/payload" patcher_v2/payload_reloc.c patcher_v2/tests/test_payload_reloc.c -o "$work/test_payload_reloc"
+cc -std=c99 -Wall -Wextra -Werror -fsanitize=address,undefined -g -I"$work/payload" patcher_v2/payload_reloc.c patcher_v2/resident_place.c patcher_v2/tests/test_payload_reloc.c -o "$work/test_payload_reloc"
 "$work/test_payload_reloc" $(for v in full stream; do printf '%s ' "$work/payload/$v/scatter-b.json" "$work/payload/$v/scatter-b.bin"; done)
 # Disc extension: launcher client against the Redux MMCE device.
 # Launcher disc adapters + the ps1-mmce reference library against the Redux MMCE device model.

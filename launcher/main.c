@@ -20,10 +20,17 @@
 #include <stddef.h>
 #include "crt0.h"
 #include "payload_reloc.h"
+#include "resident_place.h"
 #include "diagnostic/guarded_commit.h"
 #include "mmce_disc.h"
 #include "pv2_request.h"
 #include "idle_detect.h"
+#ifdef PV2_TEST_RESERVE_MODULES
+#include "exec_descriptor.h"
+#endif
+#if defined(PV2_TEST_RETURN_EXEC) && !defined(PV2_TEST_RESERVE_MODULES)
+#error PV2_TEST_RETURN_EXEC requires PV2_TEST_RESERVE_MODULES
+#endif
 
 #include "payload_blob.h"
 #ifdef PV2_TEST_CUE
@@ -41,14 +48,25 @@ static void serial_line(const char *s) {
     bus->deselect(bus->ctx);
 }
 static void pv2_message(const char *s) { message(s); serial_line(s); }
-static void pv2_hex_message(const char *s, unsigned v) {
-    char b[80]; unsigned n = 0;
+static void pv2_hex_line(char *b, const char *s, unsigned v) {
+    unsigned n = 0;
     while (*s && n < 52) b[n++] = *s++;
     for (int i = 28; i >= 0; i -= 4) b[n++] = "0123456789abcdef"[(v >> i) & 15];
     b[n] = 0;
+}
+static void pv2_hex_message(const char *s, unsigned v) {
+    char b[61];
+    pv2_hex_line(b, s, v);
     message(b);   /* original screen output (macro defined below) */
     serial_line(b);
 }
+#ifdef PV2_TRACE_PLACEMENT
+static void placement_hex(const char *s, unsigned v) {
+    char b[61];
+    pv2_hex_line(b, s, v);
+    serial_line(b);
+}
+#endif
 #define message pv2_message
 #define hex_message(s, v) pv2_hex_message(s, v)
 #endif
@@ -59,7 +77,7 @@ extern void start_game(uint32_t, uint32_t, uint32_t);
 /* Resident fallback when the dead libcd range is too small. Above the
  * launcher image, below the header-validated game stack (>= 0x801f8000). It
  * is NOT a verified reservation: a game heap may reach it. */
-#define FALLBACK_START 0x801f0000u
+#define FALLBACK_START PV2_STACK_WINDOW_BASE
 #define FALLBACK_END 0x801f8000u
 
 struct file { const mc_link_t *bus; unsigned slot; uint8_t fd; };
@@ -306,33 +324,6 @@ static int find_cue(const mc_link_t *bus, unsigned slot) {
  * the copy, and high_window() starts above the text (Breath of Fire III:
  * 0x80096800-0x801f7000). */
 static uint32_t exe_load;
-#define EXE_STAGE_TOP 0x801c0000u
-#define EXE_HIGH_LIMIT 0x801f8000u
-static int boot_header_parse(const uint8_t *p, uint32_t file_size, struct exe_header *h) {
-    if (!exe_header_parse(p, file_size, h)) {
-        exe_load = h->base;
-#ifdef PV2_FORCE_STAGE   /* test builds: exercise the staged start with any EXE */
-        if (h->size <= EXE_STAGE_TOP - 0x80010000u) exe_load = (EXE_STAGE_TOP - h->size) & ~15u;
-#endif
-        return 0;
-    }
-    static const char magic[] = "PS-X EXE";
-    for (unsigned i = 0; i < 8; ++i) if (p[i] != (uint8_t)magic[i]) return -1;
-    h->entry = le32(p + 16); h->gp = le32(p + 20); h->base = le32(p + 24); h->size = le32(p + 28);
-    h->bss = le32(p + 40); h->bss_size = le32(p + 44);
-    uint32_t sp = le32(p + 48), add = le32(p + 52);
-    if (add > 0xffffffffu - sp) return -1;
-    h->stack = sp ? sp + add : 0x801ffff0u;
-    if (!h->size || (h->size & 3u) || (h->base & 3u) || (h->entry & 3u) || h->base < 0x80010000u ||
-        h->base >= EXE_HIGH_LIMIT || h->size > EXE_HIGH_LIMIT - h->base || h->size > EXE_STAGE_TOP - 0x80010000u ||
-        file_size < 2048u || h->size > file_size - 2048u || h->entry < h->base || h->entry >= h->base + h->size ||
-        h->stack < 0x801f8000u || h->stack > 0x80200000u)
-        return -1;
-    if (h->bss_size && (h->bss < 0x80010000u || h->bss >= EXE_HIGH_LIMIT || h->bss_size > EXE_HIGH_LIMIT - h->bss))
-        return -1;
-    exe_load = (EXE_STAGE_TOP - h->size) & ~15u;
-    return 0;
-}
 extern const uint32_t hi_copy[], hi_copy_end[];
 #define HI_COPY_AT 0x801ff000u   /* above the launcher stack, below the game stack top */
 static _Noreturn void start_staged(const struct exe_header *h) {
@@ -352,7 +343,7 @@ static _Noreturn void start_staged(const struct exe_header *h) {
 static int hash_source(const struct reader *source, struct exe_header *h, uint8_t hash[32], int load) {
     if (source->size > 2 * 1024 * 1024 || source->size < 2048 || source->read(source->ctx, 0, header, sizeof header))
         return -1;
-    if (boot_header_parse(header, source->size, h)) return -2;
+    if (pv2_boot_header_parse(header, source->size, h, &exe_load)) return -2;
     struct sha256 sha; sha_init(&sha); sha_update(&sha, header, sizeof header);
     uint32_t pos = 0;
     while (pos < source->size - 2048) {
@@ -402,15 +393,10 @@ static _Noreturn void fatal(void *c, uint32_t reason) {
 static void fatal_wrapper(void *c, uint32_t reason) { fatal(c, reason); }
 static const struct p2_commit_ops commit_ops = { 0, irq_save, irq_restore, read_word, flush_code, fatal_wrapper };
 
-
-static int implements(const struct pv2_payload *p, uint16_t name) {
-    for (uint32_t k = 0; k < p->hook_count; ++k) if (p->hooks[k].name == name) return 1;
-    return 0;
-}
 static uint8_t disc_handle, disc_tracks;
 static uint32_t disc_leadout;
 static struct pv2_disc_reader disc_reader;
-static uint16_t called[PV2_LAYOUT_MAX_CALLS];
+static struct pv2_resident_hooks resident_hooks;
 static uint8_t needed[PV2_MAX_CHUNKS];
 static uint32_t chunk_addr[PV2_MAX_CHUNKS];
 /* Licensing region from the boot file prefix (SxES/SxUS/SxPS/SxPM...). */
@@ -456,17 +442,15 @@ struct pv2_target {
     uint32_t seg_count;
 };
 /* High window: the low part of the game's Psy-Q stack reserve, between its
- * heap end and $sp minus STACK_MARGIN. A game whose start-up is not
+ * heap end and $sp minus the stack margin. A game whose start-up is not
  * recognised gets no window (no high fallback at all). Modules stage their
  * window copy in HI_STAGE bytes. The boot window also stays below the
  * launcher stack and above the launcher image while the launcher runs. */
-#define STACK_MARGIN 0x2000u
-#define HI_STAGE 0x8000u
+#define HI_STAGE PV2_STACK_WINDOW_STAGE
 /* Modules stage reclaimed kernel RAM (0x80008000..0x80010000) after the
  * window copy. */
 #define K_STAGE_LO 0x80008000u
 #define K_STAGE 0x8000u
-#define LAUNCHER_STACK_LOW 0x801fd000u
 /* ---- reclaimed kernel RAM (BIOS CD driver removed), boot EXE only ----
  * Ranges from the survey table for the identified BIOS ROM, plus the space
  * above the kernel TCB/EvCB tables sized from the game's SYSTEM.CNF. Used only
@@ -727,26 +711,16 @@ static void kernel_ranges(const struct pv2_target *t) {
     kernel_bytes = total;
 }
 static void high_window(struct pv2_target *t) {
-    struct pv2_crt0 c;
-    t->win.start = t->win.end = 0;
-    if (pv2_crt0_analyse(t->data, t->base, t->size, t->entry, &c)) {
+    struct pv2_stack_window w;
+    enum pv2_stack_window_status status = pv2_stack_window(t->data, t->base, t->size, t->entry, t->module, &w);
+    t->win = (struct pv2_range){w.start, w.end};
+    if (status == PV2_STACK_WINDOW_UNKNOWN_CRT0) {
         if (!t->module) message("NO STACK WINDOW: CRT0 NOT RECOGNISED");
-        return;
+    } else if (status == PV2_STACK_WINDOW_NO_RESERVE) {
+        if (!t->module) { hex_message("NO STACK WINDOW: HEAP END ", w.heap_end); hex_message("  SP ", w.sp); }
+    } else if (status == PV2_STACK_WINDOW_GAME_REFERENCE) {
+        hex_message("HIGH WINDOW USED BY THE GAME ", w.reference);
     }
-    uint32_t lo = (c.heap_end + 15u) & ~15u, hi = c.sp - STACK_MARGIN;
-    if (c.sp < STACK_MARGIN + lo || lo < t->base + t->size) {
-        if (!t->module) { hex_message("NO STACK WINDOW: HEAP END ", c.heap_end); hex_message("  SP ", c.sp); }
-        return;
-    }
-    if (!t->module) {
-        if (lo < FALLBACK_START) lo = FALLBACK_START;
-        if (hi > LAUNCHER_STACK_LOW) hi = LAUNCHER_STACK_LOW;
-    }
-    if (hi > lo + HI_STAGE) hi = lo + HI_STAGE;
-    /* A game that addresses its reserve itself owns it (fail closed). */
-    uint32_t ref = pv2_high_refs(t->data, t->size, lo, c.sp - 0x1000u);
-    if (ref) { hex_message("HIGH WINDOW USED BY THE GAME ", ref); return; }
-    if (hi > lo + 64u) { t->win.start = lo; t->win.end = hi; }
 }
 #define PV2_REDIRECTS 16u
 struct pv2_redirect_entry { uint32_t lba, count, pack_offset, config_off, session_off, flags, name_hash, hi_addr, hi_size; };
@@ -761,31 +735,91 @@ static uint32_t module_text_count;
 #define LOAD_EXEC_SITES 16u
 static uint32_t load_exec_sites[LOAD_EXEC_SITES];
 static uint8_t load_exec_fn[LOAD_EXEC_SITES];
+#ifdef PV2_TEST_RETURN_EXEC
+static uint32_t module_irq_entry;
 
-/* J/JAL sites calling the Psy-Q BIOS stubs for A0h:51h (LoadExec) and
- * A0h:71h (_96_init, the BIOS CD driver): li t2,0xa0; jr t2; li t1,fn.
- * Sites in dead libcd code are ignored. Only LoadExec sites make the hook
- * worthwhile; _96_init sites ride along. */
-static uint32_t find_load_exec_sites(const struct pv2_target *t) {
+static unsigned exec_fixup_mask(const struct pv2_redirect_entry *e, uint32_t start, uint32_t size) {
+    unsigned mask = 0;
+    if (size >= PV2_EXEC_CONFIG_BYTES && e->config_off - start <= size - PV2_EXEC_CONFIG_BYTES) mask |= 1;
+    if (size >= PV2_EXEC_SESSION_BYTES && e->session_off - start <= size - PV2_EXEC_SESSION_BYTES) mask |= 2;
+    return mask;
+}
+
+/* Read and validate the cold pack metadata before the boot payload is placed. */
+static int read_exec_manifest(struct pv2_exec_manifest *m) {
+    const struct pv2_redirect_entry *e = &redirect.e[0];
+    struct file f = {g.bus, g.slot, (uint8_t)g.pack_fd};
+    uint32_t pack_size;
+    if (module_text_count != 1 || g.pack_fd == 0xff || e->pack_offset || !e->count ||
+        e->count > 1024u || e->hi_size < sizeof m->segments || file_size(&f, &pack_size) ||
+        read_file(&f, 16u, &m->descriptor, sizeof m->descriptor)) return -1;
+    const pv2_exec_descriptor *d = &m->descriptor;
+    if (!pv2_exec_shape(d) || d->text_addr != module_text[0].start ||
+        d->text_addr + d->text_size != module_text[0].end ||
+        (d->text_size + 2047u) / 2048u + 1u != e->count) return -1;
+
+    pv2_exec_descriptor original;
+    struct extent source = {e->lba, e->count * 2048u};
+    if (iso_read(&disc, source, 16u, &original, sizeof original)) return -1;
+    for (uint32_t b = 0; b < sizeof original; ++b)
+        if (((const uint8_t *)&original)[b] != ((const uint8_t *)d)[b]) return -1;
+
+    uint32_t blob = 2048u + d->text_size;
+    if (blob > pack_size || e->hi_size > pack_size - blob ||
+        read_file(&f, blob, m->segments, sizeof m->segments)) return -1;
+    const uint32_t *s = m->segments;
+    if (!s[0] || s[0] >= MODULE_SEGS || (s[16] & 3u)) return -1;
+    if (((e->config_off | e->session_off) & 3u) ||
+        (e->config_off < e->session_off + PV2_EXEC_SESSION_BYTES &&
+         e->session_off < e->config_off + PV2_EXEC_CONFIG_BYTES)) return -1;
+    uint32_t used = sizeof m->segments;
+    unsigned fixups = exec_fixup_mask(e, 2048u, d->text_size);
+    int irq_known = s[16] >= d->text_addr && s[16] - d->text_addr < d->text_size;
+    for (uint32_t i = 0; i < s[0]; ++i) {
+        uint32_t start = s[1u + i * 2u], size = s[2u + i * 2u];
+        if (start < K_STAGE_LO || start >= 0x80010000u || (start & 3u) || !size ||
+            size > 0x80010000u - start || size > e->hi_size - used ||
+            start != module_seg[0][i].start || start + size != module_seg[0][i].end) return -1;
+        irq_known |= s[16] >= start && s[16] - start < size;
+        fixups |= exec_fixup_mask(e, blob + used, size);
+        used += size;
+    }
+    for (uint32_t i = s[0]; i < MODULE_SEGS; ++i)
+        if (module_seg[0][i].end > module_seg[0][i].start) return -1;
+    return used == e->hi_size && irq_known && fixups == 3 ? 0 : -1;
+}
+#endif
+
+/* J/JAL sites calling the Psy-Q BIOS stub: li t2,0xa0; jr t2; li t1,fn.
+ * A0h:51h (LoadExec) also collects A0h:71h (_96_init) to patch together.
+ * A0h:43h (Exec) looks only for returning calls and requires the complete set. */
+static uint32_t find_exec_sites(const struct pv2_target *t, uint8_t function) {
     const uint32_t *w = (const uint32_t *)(uintptr_t)t->data;
-    uint32_t words = t->size / 4u, count = 0, load_exec = 0;
+    uint32_t words = t->size / 4u, count = 0, primary = 0;
     for (uint32_t i = 0; i + 2 < words; ++i) {
-        if (w[i] != 0x240a00a0u || w[i + 1] != 0x01400008u || (w[i + 2] != 0x24090051u && w[i + 2] != 0x24090071u))
+        uint32_t selector = w[i + 2];
+        if (w[i] != 0x240a00a0u || w[i + 1] != 0x01400008u ||
+            (selector != (0x24090000u | function) && !(function == 0x51u && selector == 0x24090071u)))
             continue;
         uint32_t stub = t->base + 4u * i;
         for (uint32_t k = 0; k < words; ++k) {
             uint32_t op = w[k] >> 26, pc = t->base + 4u * k;
-            if ((op != 2u && op != 3u) || ((((pc + 4u) & 0xf0000000u) | ((w[k] & 0x03ffffffu) << 2)) != stub)) continue;
+            if ((op != 3u && !(op == 2u && function == 0x51u)) ||
+                (((pc + 4u) & 0xf0000000u) | ((w[k] & 0x03ffffffu) << 2)) != stub) continue;
             int dead = 0;
             for (uint32_t r = 0; r < layout.range_count; ++r)
                 if (pc >= layout.ranges[r].start && pc < layout.ranges[r].end) dead = 1;
-            if (dead || count >= LOAD_EXEC_SITES) continue;
-            load_exec_fn[count] = (uint8_t)w[i + 2];
+            if (dead) continue;
+            if (count >= LOAD_EXEC_SITES) {
+                if (function == 0x43u) return 0;
+                continue;
+            }
+            load_exec_fn[count] = (uint8_t)selector;
             load_exec_sites[count++] = pc;
-            if ((uint8_t)w[i + 2] == 0x51u) ++load_exec;
+            if ((uint8_t)selector == function) ++primary;
         }
     }
-    return load_exec ? count : 0;
+    return primary ? count : 0;
 }
 static uint32_t module_hash[PV2_REDIRECTS];
 /* Modules named by "cdrom:..." strings in an image (normalised and hashed
@@ -834,59 +868,77 @@ static uint32_t avoid_modules(const struct pv2_target *t, uint16_t targets, stru
     }
     return n;
 }
-/* r minus [lo, hi) (a piece is dropped when there is no room to split). */
-static uint32_t range_cut(struct pv2_range *r, uint32_t n, uint32_t cap, uint32_t lo, uint32_t hi) {
-    for (uint32_t i = 0; i < n; ++i) {
-        if (hi <= r[i].start || lo >= r[i].end) continue;
-        if (lo > r[i].start && hi < r[i].end) {
-            if (n < cap) { r[n].start = hi; r[n].end = r[i].end; ++n; }
-            r[i].end = lo;
-        } else if (lo > r[i].start) r[i].end = lo;
-        else r[i].start = hi < r[i].end ? hi : r[i].end;
+struct resident_context { const struct pv2_target *target; uint16_t modules; };
+
+static uint32_t resident_exclude_modules(void *ctx, struct pv2_range *ranges, uint32_t count, uint32_t cap) {
+    const struct resident_context *c = ctx;
+    return avoid_modules(c->target, c->modules, ranges, count, cap);
+}
+
+#ifdef PV2_TEST_RESERVE_MODULES
+/* Exercise the returning-module layout before enabling module activation. */
+static uint32_t resident_reserve_modules(void *ctx, struct pv2_range *ranges, uint32_t count, uint32_t cap) {
+    const struct resident_context *c = ctx;
+    return avoid_modules(c->target, 0xffffu, ranges, count, cap);
+}
+#endif
+
+static void resident_notice(void *ctx, enum pv2_resident_notice notice) {
+    const struct resident_context *c = ctx;
+    switch (notice) {
+    case PV2_RESIDENT_DROP_UNCALLED: message("NO ROOM FOR UNCALLED LIBCD HOOKS"); break;
+    case PV2_RESIDENT_DROP_IDLE: message("NO ROOM FOR VSYNC IDLE POLL"); break;
+    case PV2_RESIDENT_TRY_WINDOW:
+        message(c->target->module ? "MODULE RESIDENT NEEDS THE STACK WINDOW" : "RESIDENT NEEDS THE STACK WINDOW");
+        break;
+    case PV2_RESIDENT_DROP_LOAD_EXEC: message("LOADEXEC NOT HOOKED: NO ROOM OUTSIDE MODULES"); break;
     }
-    return n;
 }
-/* Chunks that run while BIOS LoadExec's replacement copies a module
- * (pv2_load_exec and everything it references): only these must stay clear
- * of the modules; the rest of the resident is dead once the module starts. */
-static uint8_t load_exec_keep[PV2_MAX_CHUNKS];
-static void load_exec_closure(const struct pv2_payload *p) {
-    int changed;
-    for (uint32_t i = 0; i < PV2_MAX_CHUNKS; ++i) load_exec_keep[i] = 0;
-    if (p->load_exec.chunk < p->chunk_count) load_exec_keep[p->load_exec.chunk] = 1;
-    do {
-        changed = 0;
-        for (uint32_t i = 0; i < p->reloc_count; ++i) {
-            const struct pv2_reloc *r = &p->relocs[i];
-            if (load_exec_keep[r->chunk] && !load_exec_keep[r->target_chunk]) { load_exec_keep[r->target_chunk] = 1; changed = 1; }
-        }
-    } while (changed);
-}
-/* Place the closure in `safe`, everything else in `all` minus the closure. */
-static int place_split(const struct pv2_payload *p, const uint8_t *needed, struct pv2_range *safe, uint32_t ns,
-                       struct pv2_range *all, uint32_t na, uint32_t cap, uint32_t extra,
-                       uint32_t *addr, uint32_t *extra_addr) {
-    static uint8_t a_need[PV2_MAX_CHUNKS], b_need[PV2_MAX_CHUNKS];
-    static uint32_t a_addr[PV2_MAX_CHUNKS];
-    uint32_t unused;
-    for (uint32_t i = 0; i < PV2_MAX_CHUNKS; ++i) {
-        a_need[i] = needed[i] && load_exec_keep[i];
-        b_need[i] = needed[i] && !load_exec_keep[i];
+
+#if defined(PV2_TEST_CUE) && defined(PV2_TRACE_PLACEMENT)
+static void log_placement_inputs(const struct pv2_resident_request *r) {
+    placement_hex("PV2 VARIANT ", (uint32_t)(r->payload - pv2_payloads));
+    placement_hex("PV2 MODULES ", module_text_count);
+    placement_hex("PV2 EVENT ", cnf_event);
+    placement_hex("PV2 TCB ", cnf_tcb);
+    placement_hex("PV2 STACK ", cnf_stack);
+    placement_hex("PV2 WINDOW START ", r->window.start);
+    placement_hex("PV2 WINDOW END ", r->window.end);
+    placement_hex("PV2 MODE ", r->mode);
+    placement_hex("PV2 FLAGS ", (r->use_idle != 0) | ((r->load_exec != 0) << 1) | ((r->allow_window != 0) << 2));
+    placement_hex("PV2 SCRATCH BYTES ", r->scratch_bytes);
+    uint32_t kernel_count = 0;
+    for (uint32_t i = 0; i < r->kernel_count; ++i) {
+        if (r->kernel[i].start >= r->kernel[i].end) continue;
+        placement_hex("PV2 KERNEL START ", r->kernel[i].start);
+        placement_hex("PV2 KERNEL END ", r->kernel[i].end);
+        ++kernel_count;
     }
-    if (pv2_payload_place(p, a_need, safe, ns, 0, a_addr, &unused)) return -1;
-    for (uint32_t i = 0; i < p->chunk_count; ++i)
-        if (a_need[i]) na = range_cut(all, na, cap, a_addr[i], a_addr[i] + p->chunks[i].size);
-    if (pv2_payload_place(p, b_need, all, na, extra, addr, extra_addr)) return -1;
-    for (uint32_t i = 0; i < p->chunk_count; ++i) if (a_need[i]) addr[i] = a_addr[i];
-    return 0;
+    placement_hex("PV2 KERNEL COUNT ", kernel_count);
+    placement_hex("PV2 INPUT END ", 0);
 }
+
+static void log_placement_result(const struct pv2_resident_request *r, const struct pv2_resident_result *p, int rc) {
+    placement_hex("PV2 PLACE RESULT ", (uint32_t)rc);
+    placement_hex("PV2 PLACE FLAGS ", (p->in_libcd != 0) | ((p->use_idle != 0) << 1) | ((p->load_exec != 0) << 2));
+    placement_hex("PV2 NEEDED BYTES ", p->need_bytes);
+    placement_hex("PV2 SCRATCH AT ", p->scratch);
+    if (!rc) for (uint32_t i = 0; i < r->payload->chunk_count; ++i) {
+        if (!needed[i]) continue;
+        placement_hex("PV2 CHUNK ", i);
+        placement_hex("PV2 CHUNK AT ", chunk_addr[i]);
+    }
+    placement_hex("PV2 PLACE END ", 0);
+}
+#endif
+
 static uint32_t redirect_table_off[PV2_REDIRECTS]; /* file offset of each module's table copy */
 
 static uint8_t *at_target(void *ctx, uint32_t a) {
     struct pv2_target *t = ctx;
     if (t->hi_data && a >= K_STAGE_LO && a < 0x80010000u) return t->hi_data + HI_STAGE + (a - K_STAGE_LO);
     if (t->hi_data && a >= t->win.start && a < t->win.end) return t->hi_data + (a - t->win.start);
-    /* boot EXE: only its text may be staged elsewhere (boot_header_parse) */
+    /* boot EXE: only its text may be staged elsewhere (pv2_boot_header_parse) */
     if (!t->module && (a < t->base || a - t->base >= t->size)) return (uint8_t *)(uintptr_t)a;
     return t->data + (a - t->base);
 }
@@ -944,19 +996,8 @@ static const char *patch_target(struct pv2_target *t, int mode) {
         if (!reset_cb) message("NO LIBETC RESETCALLBACK FOUND FOR CDINIT");
     }
 
-    for (unsigned v = 0; v < PV2_PAYLOAD_VARIANTS && !payload; ++v) {
-        int all = 1;
-        for (uint32_t i = 0; i < layout.call_count; ++i) if (!implements(&pv2_payloads[v], layout.calls[i].name)) all = 0;
-        if (all) payload = &pv2_payloads[v];
-    }
+    payload = pv2_resident_hooks(pv2_payloads, PV2_PAYLOAD_VARIANTS, &layout, &detected, &resident_hooks);
     if (!payload) return "HOOK TABLE INCONSISTENT";
-    /* CdSearchFile's sector buffer is on the caller's stack (v2_disc.c). */
-    uint32_t name_count = 0, needs_scratch = 0;
-    for (uint32_t i = 0; i < layout.call_count; ++i) {
-        uint32_t k;
-        for (k = 0; k < name_count && called[k] != layout.calls[i].name; ++k) { }
-        if (k == name_count) called[name_count++] = layout.calls[i].name;
-    }
     high_window(t);
     kernel_ranges(t);
     /* Module resident in kernel RAM: the boot EXE must leave it free too
@@ -978,7 +1019,27 @@ static const char *patch_target(struct pv2_target *t, int mode) {
                 }
             }
     if (t->win.end) hex_message("HIGH WINDOW (STACK RESERVE) ", t->win.start);
-    uint32_t le_sites = (mode & PV2_NEED_REDIRECT) && module_text_count ? find_load_exec_sites(t) : 0;
+#ifdef PV2_TEST_RESERVE_MODULES
+    if (!t->module && module_text_count) {
+        uint32_t sites = find_exec_sites(t, 0x43u);
+        for (uint32_t i = 0; i < sites; ++i) hex_message("BIOS EXEC CALL AT ", load_exec_sites[i]);
+    }
+#endif
+    uint32_t le_sites = (mode & PV2_NEED_REDIRECT) && module_text_count ? find_exec_sites(t, 0x51u) : 0;
+#ifdef PV2_TEST_RETURN_EXEC
+    uint32_t returning_sites = 0;
+    struct pv2_exec_manifest exec_manifest;
+    if (!t->module && redirect.count == 1 && redirect.e[0].flags == PV2_REDIRECT_RETURNING) {
+        if (!le_sites && (mode & PV2_NEED_REDIRECT) && payload->returning_exec.chunk < payload->chunk_count &&
+            !read_exec_manifest(&exec_manifest))
+            returning_sites = find_exec_sites(t, 0x43u);
+        if (returning_sites) mode |= PV2_NEED_RETURN_EXEC;
+        else {
+            message("RETURNING EXEC METADATA OR CALL SITES REFUSED");
+            redirect.e[0].flags = 2;
+        }
+    }
+#endif
     uint16_t targets = named_modules(t);
     if (t->index >= 0) module_targets[t->index] = targets;
     /* Stream variant (CdReady / CdGetSector / ready callbacks): sectors come
@@ -993,34 +1054,7 @@ static const char *patch_target(struct pv2_target *t, int mode) {
         mode |= PV2_NEED_STREAM;
         if (!t->module) boot_stream = 1;
     }
-    uint32_t scratch_bytes = needs_scratch ? 2048u : 0u, scratch = 0;
-    if (stream) scratch_bytes = STREAM_BUFFER + IRQ_STACK;
-    /* Entry jumps: code the patch never sees (overlays loaded later, function
-     * pointers) may still call a replaced libcd function at its original
-     * address (NFS III: an overlay at 0x80010008 calls CdControlB). Every
-     * replaced function's first 8 bytes stay out of placement and get
-     * "j <hook>; nop" (or "jr ra; li v0,0" without an implementation). */
-    enum { ENTRY_MAX = 64 };
-    static uint32_t entry_at[ENTRY_MAX]; static uint16_t entry_name[ENTRY_MAX];
-    uint32_t entries = 0;
-    for (uint32_t k = 0; k < payload->hook_count && entries < ENTRY_MAX; ++k) {
-        uint16_t nm = payload->hooks[k].name;
-        uint32_t a = detected.count[nm] == 1 ? detected.address[nm] : 0, inside = 0, dup = 0;
-        for (uint32_t r = 0; a && r < layout.range_count; ++r)
-            if (a >= layout.ranges[r].start && a + 8u <= layout.ranges[r].end) inside = 1;
-        for (uint32_t e = 0; e < entries; ++e) if (entry_at[e] == a) dup = 1;
-        if (inside && !dup && !(a & 3u)) { entry_at[entries] = a; entry_name[entries++] = nm; }
-    }
-    /* Every replaced function present in the image gets its implementation,
-     * called or not: an entry jump must never be a stub for code the patch
-     * cannot see (NFS III's video overlay calls CdSearchFile, which the boot
-     * EXE never does; the stub's "not found" skipped every video). */
-    uint32_t called_count = name_count;   /* names the target itself calls */
-    for (uint32_t e = 0; e < entries; ++e) {
-        uint32_t k;
-        for (k = 0; k < name_count && called[k] != entry_name[e]; ++k) { }
-        if (k == name_count && name_count < PV2_LAYOUT_MAX_CALLS) called[name_count++] = entry_name[e];
-    }
+    uint32_t scratch_bytes = stream ? STREAM_BUFFER + IRQ_STACK : 0, scratch = 0;
     /* VSync wait idle pumping: optional, dropped first if it does not fit. */
     struct pv2_idle_site idle = {0, 0, 0};
     int idle_found = pv2_find_vsync_idle(t->data, t->base, t->size, &idle), use_idle = idle_found == 1;
@@ -1028,78 +1062,47 @@ static const char *patch_target(struct pv2_target *t, int mode) {
     use_idle = 0;
 #endif
     if (idle_found < 0) message("VSYNC WAIT AMBIGUOUS - NO IDLE POLL");
-    load_exec_closure(payload);
-    /* The high window is no verified reservation: a game may use memory above
-     * its declared heap (Metal Gear Solid reads CD sectors to 0x801f8000,
-     * right after InitHeap's end; the boot resident there was overwritten).
-     * It is the last resort: everything without it; without the uncalled
-     * implementations (entry stubs return 0); without the VSync idle poll;
-     * only then the window (the idle poll comes back with it). */
-    int allow_window = 0, idle_dropped = 0;
-    uint32_t need_bytes = 0;
-    for (;;) {
-        int m = mode | (le_sites ? PV2_NEED_LOAD_EXEC : 0) | (use_idle ? PV2_NEED_IDLE : 0);
-        need_bytes = pv2_payload_needed(payload, called, name_count, m, needed);
-        if (!need_bytes) return "HOOK TABLE INCONSISTENT";
-        /* Dead libcd ranges first; if they are too small, the same ranges plus
-         * the high window (listed last, so first-fit keeps it for overflow). */
-        enum { CAP = PV2_LAYOUT_MAX_RANGES + PV2_KERNEL_RANGES_MAX + (1 + MODULE_SEGS) * PV2_REDIRECTS + 2 + ENTRY_MAX };
-        struct pv2_range ranges[CAP], all[CAP], safe[CAP];
-        uint32_t n = layout.range_count;
-        for (uint32_t i = 0; i < n; ++i) { ranges[i].start = layout.ranges[i].start; ranges[i].end = layout.ranges[i].end; }
-        for (uint32_t e = 0; e < entries; ++e)              /* keep each entry's 8 bytes */
-            for (uint32_t i = 0; i < n; ++i)
-                if (entry_at[e] >= ranges[i].start && entry_at[e] + 8u <= ranges[i].end) {
-                    if (n + 1u < CAP) { ranges[n].start = entry_at[e] + 8u; ranges[n].end = ranges[i].end; ++n; }
-                    ranges[i].end = entry_at[e];
-                    break;
-                }
-        for (uint32_t i = 0; i < kernel_free_count && n + 1 < CAP; ++i)
-            if (kernel_free[i].end > kernel_free[i].start) ranges[n++] = kernel_free[i];
-        uint32_t base_n = n;                                /* without the high window */
-        if (t->win.end > t->win.start) ranges[n++] = t->win;
-        /* Dead libcd code and kernel RAM first; if they are too small, the
-         * same plus the high window (listed last, so first-fit keeps it for
-         * overflow). With LoadExec hooked, only the code that copies a module
-         * avoids the modules' areas (place_split). */
-        int placed = 0;
-        for (uint32_t pass = 0; pass < (allow_window ? 2u : 1u) && !placed; ++pass) {
-            if (pass && !(!t->module || t->hi_data)) break;
-            uint32_t na = pass ? n : base_n, ns = na;
-            for (uint32_t i = 0; i < na; ++i) all[i] = safe[i] = ranges[i];
-            if (le_sites) {
-                ns = avoid_modules(t, targets, safe, ns, CAP);
-                placed = !place_split(payload, needed, safe, ns, all, na, CAP, scratch_bytes, chunk_addr, &scratch);
-            } else {
-                placed = !pv2_payload_place(payload, needed, all, na, scratch_bytes, chunk_addr, &scratch);
-            }
-            t->in_libcd = placed && !pass;
-        }
-        if (placed) break;
-        /* the implementations nothing in the target calls (their entry
-         * jumps become "return 0" stubs) */
-        if (name_count > called_count) { name_count = called_count; message("NO ROOM FOR UNCALLED LIBCD HOOKS"); continue; }
-        if (use_idle && !allow_window) { use_idle = 0; idle_dropped = 1; message("NO ROOM FOR VSYNC IDLE POLL"); continue; }
-        if (!allow_window && t->win.end > t->win.start && (!t->module || t->hi_data)) {
-            allow_window = 1;
-            if (idle_dropped) { use_idle = 1; idle_dropped = 0; }
-            message(t->module ? "MODULE RESIDENT NEEDS THE STACK WINDOW" : "RESIDENT NEEDS THE STACK WINDOW");
-            continue;
-        }
-        if (use_idle) { use_idle = 0; message("NO ROOM FOR VSYNC IDLE POLL"); continue; }
-        if (!le_sites) {
-            uint32_t lib = 0, ker = 0;
-            for (uint32_t i = 0; i < layout.range_count; ++i) lib += layout.ranges[i].end - layout.ranges[i].start;
-            for (uint32_t i = 0; i < kernel_free_count; ++i) ker += kernel_free[i].end - kernel_free[i].start;
-            hex_message("RESIDENT BYTES NEEDED ", need_bytes + scratch_bytes);
-            hex_message("  FREE IN DEAD LIBCD ", lib);
-            hex_message("  FREE IN KERNEL RAM ", ker);
-            hex_message("  STACK WINDOW ", t->win.end - t->win.start);
-            return "NO ROOM FOR RESIDENT";
-        }
-        message("LOADEXEC NOT HOOKED: NO ROOM OUTSIDE MODULES");
-        le_sites = 0;
+    _Static_assert(PV2_RESIDENT_RANGE_CAP == PV2_LAYOUT_MAX_RANGES + PV2_KERNEL_RANGES_MAX +
+                   (1 + MODULE_SEGS) * PV2_REDIRECTS + 2 + PV2_RESIDENT_ENTRY_MAX, "resident placement range capacity");
+    struct resident_context context = {t, targets};
+    struct pv2_resident_request request = {
+        .payload = payload, .layout = &layout, .names = resident_hooks.names,
+        .name_count = resident_hooks.name_count, .called_count = resident_hooks.called_count,
+        .entries = resident_hooks.entries, .entry_count = resident_hooks.entry_count,
+        .kernel = kernel_free, .kernel_count = kernel_free_count,
+        .window = t->win, .mode = mode, .use_idle = use_idle, .load_exec = le_sites != 0,
+        .allow_window = !t->module || t->hi_data, .scratch_bytes = scratch_bytes,
+        .exclude_modules = resident_exclude_modules, .notify = resident_notice, .context = &context
+    };
+#ifdef PV2_TEST_RESERVE_MODULES
+    if (!t->module && module_text_count) {
+        request.reserve_live = resident_reserve_modules;
+        message("RESERVING MODULE MEMORY FOR BOOT PLACEMENT");
     }
+#endif
+    struct pv2_resident_result placement;
+#if defined(PV2_TEST_CUE) && defined(PV2_TRACE_PLACEMENT)
+    if (!t->module) log_placement_inputs(&request);
+#endif
+    int placed = pv2_resident_place(&request, needed, chunk_addr, &placement);
+#if defined(PV2_TEST_CUE) && defined(PV2_TRACE_PLACEMENT)
+    if (!t->module) log_placement_result(&request, &placement, placed);
+#endif
+    if (placed == -1) return "HOOK TABLE INCONSISTENT";
+    if (placed) {
+        uint32_t lib = 0, ker = 0;
+        for (uint32_t i = 0; i < layout.range_count; ++i) lib += layout.ranges[i].end - layout.ranges[i].start;
+        for (uint32_t i = 0; i < kernel_free_count; ++i) ker += kernel_free[i].end - kernel_free[i].start;
+        hex_message("RESIDENT BYTES NEEDED ", placement.need_bytes + scratch_bytes);
+        hex_message("  FREE IN DEAD LIBCD ", lib);
+        hex_message("  FREE IN KERNEL RAM ", ker);
+        hex_message("  STACK WINDOW ", t->win.end - t->win.start);
+        return "NO ROOM FOR RESIDENT";
+    }
+    t->in_libcd = placement.in_libcd;
+    use_idle = placement.use_idle;
+    if (!placement.load_exec) le_sites = 0;
+    scratch = placement.scratch;
     /* Fail closed: no two placed pieces (chunks, extra block) may overlap. */
     for (uint32_t c = 0; c <= payload->chunk_count; ++c) {
         uint32_t a = c < payload->chunk_count ? chunk_addr[c] : scratch;
@@ -1114,7 +1117,7 @@ static const char *patch_target(struct pv2_target *t, int mode) {
             }
         }
     }
-#ifdef PV2_TEST_CUE   /* test builds: every placed piece (serial log) */
+#if defined(PV2_TEST_CUE) && !defined(PV2_TRACE_PLACEMENT)   /* test builds: every placed piece (serial log) */
     for (uint32_t c = 0; c <= payload->chunk_count; ++c) {
         uint32_t a = c < payload->chunk_count ? chunk_addr[c] : scratch;
         uint32_t sz = c < payload->chunk_count ? (needed[c] ? payload->chunks[c].size : 0u) : scratch_bytes;
@@ -1188,6 +1191,23 @@ static const char *patch_target(struct pv2_target *t, int mode) {
         }
         hex_message("BIOS LOADEXEC/CD-INIT CALLS HOOKED ", le_sites);
     }
+#ifdef PV2_TEST_RETURN_EXEC
+    if (returning_sites) {
+        uint32_t target = pv2_payload_address(&payload->returning_exec, needed, chunk_addr);
+        if (!target || plan.count + returning_sites > PATCH_PLAN_MAX_ENTRIES) return "RETURNING EXEC HOOK DOES NOT FIT";
+        for (uint32_t i = 0; i < returning_sites; ++i) {
+            uint32_t pc = load_exec_sites[i];
+            struct pv2_range call = {pc, pc + 12u};
+            if (avoid_modules(t, 0xffffu, &call, 1, 1) != 1 || call.start != pc || call.end != pc + 12u)
+                return "RETURNING EXEC CALL CONFLICTS WITH MODULE";
+            patch_entry *e = &plan.entries[plan.count++];
+            e->address = pc; e->expected = *(const uint32_t *)(uintptr_t)at_target(t, pc);
+            e->replacement = target; e->binding_origin = pc; e->dependencies = 1; e->kind = PATCH_RETARGET;
+        }
+        hex_message("RETURNING EXEC CALLS HOOKED ", returning_sites);
+    }
+    if (t->module) module_irq_entry = pv2_payload_address(&payload->irq_entry, needed, chunk_addr);
+#endif
     if (use_idle) {
         uint32_t thunk = pv2_payload_address(&payload->idle_thunk, needed, chunk_addr);
         if (!thunk || plan.count >= PATCH_PLAN_MAX_ENTRIES) return "HOOK TABLE INCONSISTENT";
@@ -1215,17 +1235,25 @@ static const char *patch_target(struct pv2_target *t, int mode) {
     int rel = pv2_payload_install(payload, needed, chunk_addr, at_target, t, fetch_payload, &pf);
     if (close_file(&pf) && !rel) rel = -8;
     if (rel) { hex_message("RELOCATION ERROR ", (uint32_t)-rel); return "PAYLOAD RELOCATION FAILED"; }
-    for (uint32_t e = 0; e < entries; ++e) {
+#ifdef PV2_TEST_RETURN_EXEC
+    if (returning_sites) {
+        uint32_t at = pv2_payload_address(&payload->exec_manifest, needed, chunk_addr);
+        if (!at) return "RETURNING EXEC MANIFEST NOT PLACED";
+        uint8_t *to = at_target(t, at);
+        for (uint32_t i = 0; i < sizeof exec_manifest; ++i) to[i] = ((const uint8_t *)&exec_manifest)[i];
+    }
+#endif
+    for (uint32_t e = 0; e < resident_hooks.entry_count; ++e) {
         uint32_t target = 0;
         for (uint32_t k = 0; k < payload->hook_count && !target; ++k)
-            if (payload->hooks[k].name == entry_name[e]) target = pv2_payload_address(&payload->hooks[k].ref, needed, chunk_addr);
-        if (target && ((entry_at[e] + 4u) & 0xf0000000u) == (target & 0xf0000000u)) {
-            tput32(t, entry_at[e], 0x08000000u | ((target >> 2) & 0x03ffffffu)); tput32(t, entry_at[e] + 4u, 0);
+            if (payload->hooks[k].name == resident_hooks.entry_names[e]) target = pv2_payload_address(&payload->hooks[k].ref, needed, chunk_addr);
+        if (target && ((resident_hooks.entries[e] + 4u) & 0xf0000000u) == (target & 0xf0000000u)) {
+            tput32(t, resident_hooks.entries[e], 0x08000000u | ((target >> 2) & 0x03ffffffu)); tput32(t, resident_hooks.entries[e] + 4u, 0);
         } else {
-            tput32(t, entry_at[e], 0x03e00008u); tput32(t, entry_at[e] + 4u, 0x00001021u);   /* jr ra; move v0,zero */
+            tput32(t, resident_hooks.entries[e], 0x03e00008u); tput32(t, resident_hooks.entries[e] + 4u, 0x00001021u);   /* jr ra; move v0,zero */
         }
     }
-    if (entries) hex_message("LIBCD ENTRY JUMPS ", entries);
+    if (resident_hooks.entry_count) hex_message("LIBCD ENTRY JUMPS ", resident_hooks.entry_count);
     if (stream) {
         uint32_t sc = pv2_payload_address(&payload->stream_config, needed, chunk_addr);
         uint32_t irq = pv2_payload_address(&payload->vblank, needed, chunk_addr);
@@ -1575,6 +1603,17 @@ static void build_pack(uint32_t boot_lba) {
         ++kept;
         hex_message("MODULE AT LBA ", modules[m].lba);
         if (read_sectors(modules[m].lba, total, buf)) die("MODULE READ FAILED");
+#ifdef PV2_TEST_RESERVE_MODULES
+        pv2_exec_descriptor descriptor = {
+            le32(buf+16), le32(buf+20), base, tsize, le32(buf+32), le32(buf+36),
+            le32(buf+40), le32(buf+44), le32(buf+48), le32(buf+52)
+        };
+        if (pv2_exec_shape(&descriptor)) hex_message("BIOS EXEC MODULE ENTRY ", descriptor.entry);
+#endif
+#ifdef PV2_TEST_RETURN_EXEC
+        int returning_candidate = module_count == 1 && tsize != 0 && pv2_exec_shape(&descriptor);
+        module_irq_entry = 0;
+#endif
         /* A module resident that does not fit its libcd area may use reclaimed
          * kernel RAM and the high window; such a module can then only be
          * started through LoadExec. Staging (window, then kernel RAM) sits
@@ -1616,11 +1655,26 @@ static void build_pack(uint32_t boot_lba) {
                                 t.seg[k].start);
                 }
                 e->hi_addr = 0; e->hi_size = at;
+#ifdef PV2_TEST_RETURN_EXEC
+                for (uint32_t k = 0; k < t.seg_count; ++k)
+                    if (t.seg[k].end > 0x80010000u) returning_candidate = 0;
+                if (returning_candidate && module_irq_entry && t.seg_count <= MODULE_SEGS - 1u) {
+                    e->flags = PV2_REDIRECT_RETURNING;
+                    wput32(out + SEG_HEADER - 8u, le32(buf + eo));
+                    wput32(out + SEG_HEADER - 4u, module_irq_entry);
+                    wput32(buf + eo, PV2_EXEC_UNARMED);
+                    message("RETURNING EXEC MODULE IN PACK");
+                }
+#endif
                 total += at;
             }
             e->config_off = module_file_off(&t, t.config_at);
             e->session_off = module_file_off(&t, t.session_at);
             redirect_table_off[redirect.count - 1] = module_file_off(&t, t.redirect_at);
+#ifdef PV2_TEST_RETURN_EXEC
+            if (e->flags == PV2_REDIRECT_RETURNING)
+                e->hi_addr = pv2_exec_fingerprint(buf + 2048u, tsize, e->config_off, e->session_off);
+#endif
         }
         uint32_t padded = (total + 2047u) & ~2047u;
         for (uint32_t b = total; b < padded; ++b) buf[b] = 0;
@@ -1799,6 +1853,11 @@ void launcher_main(void) {
             hex_message("RETRY BAUD RELOAD ", baud);
         }
         digest_message("EXE SHA256", hash);
+#if defined(PV2_TEST_CUE) && defined(PV2_TRACE_PLACEMENT)
+        for (unsigned i = 0; i < 32; i += 4)
+            placement_hex("PV2 EXE SHA WORD ", (uint32_t)hash[i] << 24 | (uint32_t)hash[i + 1] << 16 |
+                          (uint32_t)hash[i + 2] << 8 | hash[i + 3]);
+#endif
         message("EXE LOADED, 16 KIB RE-READ EQUAL");
         if (exe_load == h.base) for (uint32_t i = 0; i < h.bss_size; ++i) *(uint8_t *)(uintptr_t)(h.bss + i) = 0;
         else hex_message("BOOT EXE STAGED AT ", exe_load);

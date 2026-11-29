@@ -11,7 +11,7 @@ uint32_t pv2_payload_needed(const struct pv2_payload *p, const uint16_t *names, 
                             int mode, uint8_t needed[PV2_MAX_CHUNKS]) {
     uint32_t i, k, total = 0;
     int changed;
-    const struct pv2_symref *cfg[15];
+    const struct pv2_symref *cfg[16];
     uint32_t roots = 0;
     if (!p || p->chunk_count > PV2_MAX_CHUNKS) return 0;
     for (i = 0; i < PV2_MAX_CHUNKS; ++i) needed[i] = 0;
@@ -31,6 +31,9 @@ uint32_t pv2_payload_needed(const struct pv2_payload *p, const uint16_t *names, 
     if (mode & PV2_NEED_LOAD_EXEC) { cfg[roots++] = &p->load_exec; cfg[roots++] = &p->bios_cd_init; }
     if (mode & PV2_NEED_IDLE) cfg[roots++] = &p->idle_thunk;
     if (mode & PV2_NEED_STREAM) { cfg[roots++] = &p->stream_config; cfg[roots++] = &p->vblank; }
+#ifdef PV2_TEST_RETURN_EXEC
+    if (mode & PV2_NEED_RETURN_EXEC) cfg[roots++] = &p->returning_exec;
+#endif
     for (i = 0; i < roots; ++i) if (cfg[i]->chunk < p->chunk_count) needed[cfg[i]->chunk] = 1;
     do {
         changed = 0;

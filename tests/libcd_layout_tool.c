@@ -1,8 +1,17 @@
 /* Host tool: detect libcd + hook-set/region layout for one PS-X EXE.
  * Prints one JSON object. Same C as the guest. */
 #include "../libcd_layout.h"
+#ifdef PV2_LAYOUT_HIGH_WINDOW
+#include "../crt0.h"
+#endif
 #include <stdio.h>
 #include <string.h>
+#ifdef PV2_LIBCD_BODY_KEYS
+#include <stdlib.h>
+
+static char body_keys[PV2_LIBCD_MAX_HITS][128];
+static int compare_keys(const void *a, const void *b) { return strcmp(a, b); }
+#endif
 
 static const uint16_t supported[] = {   /* = 'stream' payload variant (superset) */
     PV2_LIBCD_CdInit, PV2_LIBCD_CdSetDebug, PV2_LIBCD_CdControl, PV2_LIBCD_CdControlF,
@@ -23,6 +32,11 @@ int main(int argc, char **argv) {
     uint8_t hooked[PV2_LIBCD_NAMES] = {0};
     FILE *f; size_t len; uint32_t base, size, i;
     pv2_image image; struct pv2_libcd_result det;
+#ifdef PV2_LAYOUT_HIGH_WINDOW
+    uint32_t entry;
+    struct pv2_stack_window window = {0};
+    enum pv2_stack_window_status window_status;
+#endif
     if (argc != 2 || !(f = fopen(argv[1], "rb"))) return 2;
     len = fread(file, 1, sizeof(file), f); fclose(f);
     if (len < 2048 || memcmp(file, "PS-X EXE", 8)) return 2;
@@ -30,6 +44,10 @@ int main(int argc, char **argv) {
     if (size > len - 2048) size = (uint32_t)(len - 2048);
     size &= ~3u;
     image.bytes = file + 2048; image.size = size; image.base = base;
+#ifdef PV2_LAYOUT_HIGH_WINDOW
+    memcpy(&entry, file + 0x10, 4);
+    window_status = pv2_stack_window(image.bytes, base, size, entry, 0, &window);
+#endif
     for (i = 0; i < sizeof supported / sizeof supported[0]; ++i) hooked[supported[i]] = 1;
     pv2_libcd_detect(&image, &dws, &det);
     pv2_libcd_layout(&image, &dws, &det, hooked, &lws, &lay);
@@ -43,6 +61,30 @@ int main(int argc, char **argv) {
     printf("],\"ranges\":[");
     for (i = 0; i < lay.range_count; ++i)
         printf("%s[\"%08x\",\"%08x\"]", i ? "," : "", lay.ranges[i].start, lay.ranges[i].end);
-    printf("]}\n");
+    printf("]");
+#ifdef PV2_LAYOUT_HIGH_WINDOW
+    printf(",\"stack_window\":{\"status\":%d,\"start\":%u,\"end\":%u,\"reference\":%u}",
+           window_status, window.start, window.end, window.reference);
+#endif
+#ifdef PV2_LIBCD_BODY_KEYS
+    {
+        uint32_t count = 0, h1, h2;
+        uint16_t name, words;
+        for (i = 0; i < det.hit_count; ++i)
+            if (pv2_libcd_body_key(&dws, &det, i, &name, &h1, &h2, &words)) {
+                snprintf(body_keys[count], sizeof body_keys[count], "%s:%08x:%08x:%u",
+                         pv2_libcd_name_text[name], h1, h2, (unsigned)words);
+                ++count;
+            }
+        qsort(body_keys, count, sizeof body_keys[0], compare_keys);
+        printf(",\"body_keys\":[");
+        for (i = 0; i < count; ++i) {
+            if (i && !strcmp(body_keys[i], body_keys[i - 1])) continue;
+            printf("%s\"%s\"", i ? "," : "", body_keys[i]);
+        }
+        printf("]");
+    }
+#endif
+    printf("}\n");
     return lay.status == PV2_LAYOUT_OK ? 0 : 1;
 }

@@ -122,3 +122,26 @@ uint32_t pv2_high_refs(const uint8_t *text, uint32_t size, uint32_t lo, uint32_t
     }
     return found;
 }
+
+enum pv2_stack_window_status pv2_stack_window(const uint8_t *text, uint32_t base, uint32_t size,
+                                               uint32_t entry, int module, struct pv2_stack_window *out) {
+    const uint32_t stack_margin = 0x2000u, launcher_stack_low = 0x801fd000u;
+    struct pv2_crt0 c;
+    *out = (struct pv2_stack_window){0};
+    if (pv2_crt0_analyse(text, base, size, entry, &c)) return PV2_STACK_WINDOW_UNKNOWN_CRT0;
+    out->heap_end = c.heap_end;
+    out->sp = c.sp;
+    uint32_t lo = (c.heap_end + 15u) & ~15u, hi = c.sp - stack_margin;
+    if (c.sp < stack_margin + lo || lo < base + size) return PV2_STACK_WINDOW_NO_RESERVE;
+    if (!module) {
+        if (lo < PV2_STACK_WINDOW_BASE) lo = PV2_STACK_WINDOW_BASE;
+        if (hi > launcher_stack_low) hi = launcher_stack_low;
+    }
+    if (hi > lo + PV2_STACK_WINDOW_STAGE) hi = lo + PV2_STACK_WINDOW_STAGE;
+    out->reference = pv2_high_refs(text, size, lo, c.sp - 0x1000u);
+    if (out->reference) return PV2_STACK_WINDOW_GAME_REFERENCE;
+    if (hi <= lo + 64u) return PV2_STACK_WINDOW_TOO_SMALL;
+    out->start = lo;
+    out->end = hi;
+    return PV2_STACK_WINDOW_OK;
+}
