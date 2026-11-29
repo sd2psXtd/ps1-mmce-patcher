@@ -13,7 +13,8 @@ extern volatile uint32_t read_remaining;
 extern volatile int read_pumping;
 static uint8_t *scratch(void){
     uint32_t p=cd_disc_config.scratch,n=cd_disc_config.scratch_capacity,physical=p&0x1fffffffu;
-    if(p<0x80010000u||p>=0x80200000u||(p&3)||n<2048||n>0x200000u-physical)return 0;
+    /* KSEG0 RAM; the stream variant's buffer may sit in reclaimed kernel RAM */
+    if(p<0x80000000u||p>=0x80200000u||(p&3)||n<2048||n>0x200000u-physical)return 0;
 #ifdef MMCE_DISC_TEST
     extern uint8_t *cd_disc_test_scratch(void);return cd_disc_test_scratch();
 #else
