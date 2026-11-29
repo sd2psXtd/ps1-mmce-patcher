@@ -25,7 +25,8 @@ def main():
     out = pathlib.Path(os.environ.get('PV2_LAUNCHER_OUT', HERE / 'build'))
     out.mkdir(parents=True, exist_ok=True)
     payload_out = pathlib.Path(os.environ.get('PV2_PAYLOAD_OUT', PV2 / 'payload/build')).resolve()
-    run(sys.executable, PV2 / 'payload/build.py', '--out', payload_out)
+    run(sys.executable, PV2 / 'payload/build.py', '--out', payload_out,
+        *(['--poll-bytes', os.environ['PV2_POLL_BYTES']] if os.environ.get('PV2_POLL_BYTES') else []))
     # payload bytes ship beside the launcher (card root), see main.c check_payload_file
     (out / 'PV2PAYLD.BIN').write_bytes((payload_out / 'PV2PAYLD.BIN').read_bytes())
     flags = ['--target=mipsel-none-elf', '-march=mips1', '-mno-check-zero-division', '-mabi=32', '-msoft-float',

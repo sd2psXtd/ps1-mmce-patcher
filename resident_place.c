@@ -129,7 +129,11 @@ const struct pv2_payload *pv2_resident_hooks(const struct pv2_payload *variants,
     const struct pv2_layout_result *layout, const struct pv2_libcd_result *detected,
     struct pv2_resident_hooks *h) {
     const struct pv2_payload *payload = 0;
+#ifdef PV2_TEST_STREAM_ONLY   /* A/B tests: skip the smaller 'full' variant (worker + VBlank tick) */
+    for (uint32_t v = variant_count > 1 ? 1u : 0u; v < variant_count && !payload; ++v) {
+#else
     for (uint32_t v = 0; v < variant_count && !payload; ++v) {
+#endif
         int all = 1;
         for (uint32_t i = 0; i < layout->call_count; ++i)
             if (!implements(&variants[v], layout->calls[i].name)) all = 0;

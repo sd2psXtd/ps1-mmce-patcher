@@ -1145,8 +1145,12 @@ void cd_idle_poll(int target, const volatile int *counter) {
 #endif
     { if (pv2_read_hooks.pump) pv2_read_hooks.pump(0, bytes); if (pv2_read_hooks.done) pv2_read_hooks.done(); }
 #else
-    if (bytes < MMCE_READ_POLL_BYTES) { --pv2_idle_stats.steps; ++pv2_idle_stats.skipped; idle_irq_restore(sr); return; }
-    poc_cd_read_sync(1, 0);   /* fixed-size PoC step */
+    /* A frame with room for less than a full poll still gets a 256-byte step:
+     * a game that reaches its VSync wait late in every frame and never polls
+     * CdReadSync made no progress at all (Killing Zone, Granstream Saga:
+     * one CdRead, then nothing). */
+    if (bytes < 256u) { --pv2_idle_stats.steps; ++pv2_idle_stats.skipped; idle_irq_restore(sr); return; }
+    poc_cd_read_sync(bytes >= MMCE_READ_POLL_BYTES ? 1 : 0x100, 0);   /* PoC step */
 #endif
     uint16_t end = T1_COUNT, d = (uint16_t)(end - now);
     if (d > pv2_idle_stats.step_max) pv2_idle_stats.step_max = d;

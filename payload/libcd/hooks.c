@@ -208,7 +208,9 @@ int cd_read_sync(int mode,uint8_t *p) {
 #ifdef MMCE_IDLE_POLL
         unsigned budget=mode==2?256:MMCE_READ_POLL_BYTES;
 #else
-        unsigned budget=MMCE_READ_POLL_BYTES;
+        /* 0x100: the idle hook's short step, for a frame with room for less
+         * than a full poll (mmce_pipe.c cd_idle_poll); games pass 0 or 1 */
+        unsigned budget=mode==0x100?256:MMCE_READ_POLL_BYTES;
 #endif
 #endif
 #ifdef MMCE_PACKET_WORKER
