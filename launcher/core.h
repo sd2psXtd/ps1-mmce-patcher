@@ -17,7 +17,10 @@ struct target { const char *id; uint8_t sha[32]; uint32_t file_size, base, size,
  const struct literal *literals; uint32_t literal_count;
  const struct call_patch *veneers; uint32_t veneer_count;
 };
-struct exe_header { uint32_t entry,gp,base,size,bss,bss_size,stack; };
+/* KUSEG-linked EXEs (base 0x00010000-0x001fffff: same RAM) are normalised to
+ * their KSEG0 alias for loading and analysis; kuseg records it (the game
+ * starts at its linked KUSEG entry). */
+struct exe_header { uint32_t entry,gp,base,size,bss,bss_size,stack,kuseg; };
 int cue_parse(const char *,struct cue_image *);
 int path_safe(const char *);
 int iso_find(struct iso *, const char *, struct extent *);

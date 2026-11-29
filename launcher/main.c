@@ -324,6 +324,7 @@ static int find_cue(const mc_link_t *bus, unsigned slot) {
  * the copy, and high_window() starts above the text (Breath of Fire III:
  * 0x80096800-0x801f7000). */
 static uint32_t exe_load;
+static int boot_kuseg;   /* boot EXE linked at KUSEG (analysed at its KSEG0 alias) */
 extern const uint32_t hi_copy[], hi_copy_end[];
 #define HI_COPY_AT 0x801ff000u   /* above the launcher stack, below the game stack top */
 static _Noreturn void start_staged(const struct exe_header *h) {
@@ -333,7 +334,7 @@ static _Noreturn void start_staged(const struct exe_header *h) {
     for (uint32_t i = 0; i < words; ++i) dst[i] = hi_copy[i];
     volatile uint32_t *arg = dst + 0xc0u;   /* parameter block at +0x300 */
     arg[0] = h->base; arg[1] = exe_load; arg[2] = h->size; arg[3] = h->bss;
-    arg[4] = h->bss_size; arg[5] = h->entry; arg[6] = h->gp; arg[7] = h->stack;
+    arg[4] = h->bss_size; arg[5] = h->kuseg ? h->entry & 0x1fffffffu : h->entry; arg[6] = h->gp; arg[7] = h->stack;
     bios_flush_cache();
     ((void (*)(volatile uint32_t *))(uintptr_t)HI_COPY_AT)(arg);
     for (;;) { }
@@ -344,6 +345,7 @@ static int hash_source(const struct reader *source, struct exe_header *h, uint8_
     if (source->size > 2 * 1024 * 1024 || source->size < 2048 || source->read(source->ctx, 0, header, sizeof header))
         return -1;
     if (pv2_boot_header_parse(header, source->size, h, &exe_load)) return -2;
+    boot_kuseg = (int)h->kuseg;
     struct sha256 sha; sha_init(&sha); sha_update(&sha, header, sizeof header);
     uint32_t pos = 0;
     while (pos < source->size - 2048) {
@@ -987,6 +989,7 @@ static const char *patch_target(struct pv2_target *t, int mode) {
     uint8_t hooked[PV2_LIBCD_NAMES] = {0};
     pv2_libcd_detect(&text, &detect_ws, &detected);
     if (detected.status != PV2_LIBCD_OK) return "LIBCD DETECTION WORKSPACE EXHAUSTED";
+    pv2_libcd_layout_kuseg(t->index < 0 && boot_kuseg);   /* modules: KSEG0 only (header checks) */
     for (unsigned i = 0; i < full->hook_count; ++i) hooked[full->hooks[i].name] = 1;
     pv2_libcd_layout(&text, &detect_ws, &detected, hooked, &layout_ws, &layout);
     if (layout.status != PV2_LAYOUT_OK) {
@@ -1933,6 +1936,7 @@ void launcher_main(void) {
      * at the header default 0x801ffff0. */
     h.stack = cnf_stack;
     if (exe_load != h.base) start_staged(&h);
-    bios_flush_cache(); start_game(h.entry, h.gp, h.stack);
+    /* a KUSEG-linked game starts at its linked entry (its code runs there) */
+    bios_flush_cache(); start_game(h.kuseg ? h.entry & 0x1fffffffu : h.entry, h.gp, h.stack);
     for (;;) { }
 }

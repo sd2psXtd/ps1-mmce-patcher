@@ -42,6 +42,8 @@ local bps = {}
 local function bp(addr, name, fn)
   if addr == 0 then return end   -- hook not installed for this game
   bps[#bps + 1] = PCSX.addBreakpoint(addr, 'Exec', 4, name, function() fn(PCSX.getRegisters()); return true end)
+  -- (Redux matches the physical address: this also fires when a KUSEG-linked
+  -- game runs the code at its 0x0001xxxx-0x001fxxxx alias)
 end
 -- Harness stand-in for a host menu (run.py --subdir): the only guest write,
 -- the pv2_request.h launch request at launcher entry, once.

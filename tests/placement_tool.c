@@ -158,6 +158,7 @@ int main(int argc, char **argv) {
     for (uint32_t i = 0; i < full->hook_count; ++i) hooked[full->hooks[i].name] = 1;
     pv2_libcd_detect(&im, &dws, &det);
     if (det.status != PV2_LIBCD_OK) { printf("{\"mode\":0,\"conditional\":true,\"reason\":\"detection failed\"}\n"); return argc == 3 ? 2 : 0; }
+    pv2_libcd_layout_kuseg((int)h.kuseg);
     pv2_libcd_layout(&im, &dws, &det, hooked, &lws, &lay);
     if (lay.status || !lay.call_count) { printf("{\"mode\":0,\"conditional\":true,\"reason\":\"layout refused or no calls\"}\n"); return argc == 3 ? 2 : 0; }
     struct pv2_resident_hooks hooks;

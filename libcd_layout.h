@@ -62,6 +62,10 @@ struct pv2_layout_result {
  * (default on): code loaded later (video players in overlays) calls it by
  * absolute address. Off: it is reusable dead space like any unused code. */
 void pv2_libcd_layout_keep_stream(int on);
+/* The image is KUSEG-linked (analysed at its KSEG0 alias): its literal words
+ * and lui-built addresses 0x00010000-0x001fffff are references too (default
+ * off: in a KSEG0 image such values are mostly plain numbers). */
+void pv2_libcd_layout_kuseg(int on);
 
 /* hooked_names[i] != 0 marks name i as implemented by the adapter. */
 void pv2_libcd_layout(const pv2_image *image, const struct pv2_libcd_workspace *dws,

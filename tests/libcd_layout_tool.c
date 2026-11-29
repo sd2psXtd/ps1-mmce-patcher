@@ -43,9 +43,12 @@ int main(int argc, char **argv) {
     memcpy(&base, file + 0x18, 4); memcpy(&size, file + 0x1c, 4);
     if (size > len - 2048) size = (uint32_t)(len - 2048);
     size &= ~3u;
+    /* KUSEG-linked: analysed at its KSEG0 alias, like the launcher */
+    if (base >= 0x00010000u && base < 0x00200000u) { base |= 0x80000000u; pv2_libcd_layout_kuseg(1); }
     image.bytes = file + 2048; image.size = size; image.base = base;
 #ifdef PV2_LAYOUT_HIGH_WINDOW
     memcpy(&entry, file + 0x10, 4);
+    if (entry < 0x00200000u && base >= 0x80000000u) entry |= 0x80000000u;   /* KUSEG image */
     window_status = pv2_stack_window(image.bytes, base, size, entry, 0, &window);
 #endif
     for (i = 0; i < sizeof supported / sizeof supported[0]; ++i) hooked[supported[i]] = 1;

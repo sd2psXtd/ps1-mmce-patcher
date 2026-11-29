@@ -1402,7 +1402,9 @@ static void irq_work(uint32_t epc) {
      * hook: Castlevania SotN's loader waits in CdReady/CdSync; before the
      * resident moved to kernel RAM such PCs were in game RAM). Refused: the
      * BIOS (ROM, or kernel RAM in use), which may be driving the card. */
-    int game_pc = (epc >= 0x80010000u && epc < 0x80200000u) || idle_restore_point || own_pc(epc);
+    /* a KUSEG-linked game runs at 0x0001xxxx-0x001fxxxx (same RAM) */
+    uint32_t gpc = epc < 0x00200000u ? epc | 0x80000000u : epc;
+    int game_pc = (gpc >= 0x80010000u && gpc < 0x80200000u) || idle_restore_point || own_pc(epc);
     int may_fire = game_pc && !read_pumping &&
                    !(CTRL & 2) && !(R16(0xbf801074) & 0x80);
 #ifdef PV2_DBG_FIRE   /* refusal reasons, 8-bit counters: PC, read pump, SIO select, SIO IRQ */

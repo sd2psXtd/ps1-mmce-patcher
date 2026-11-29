@@ -6,8 +6,11 @@ static uint32_t load(const uint8_t *p) {
 }
 
 /* KSEG0/KSEG1 RAM alias -> KSEG0 address, else 0. */
+static int kuseg_image;
+void pv2_libcd_layout_kuseg(int on) { kuseg_image = on != 0; }
 static uint32_t kseg0(uint32_t a) {
     uint32_t seg = a & 0xe0000000u;
+    if (kuseg_image && a >= 0x00010000u && a < 0x00200000u) return 0x80000000u | a;
     if (seg != 0x80000000u && seg != 0xa0000000u) return 0;
     a &= 0x1fffffffu;
     if (a >= 0x00800000u) return 0;
@@ -190,6 +193,7 @@ void pv2_libcd_layout(const pv2_image *image, const struct pv2_libcd_workspace *
          * data, and an unaligned word cannot be a code pointer (an odd
          * data constant such as 0x8005405d made CD_cw live in 20 EXEs). */
         uint32_t lit = (w >= 0x80000000u && w < 0x80200000u && !(w & 3u)) ? w : 0;
+        if (kuseg_image && w >= 0x00010000u && w < 0x00200000u && !(w & 3u)) lit = 0x80000000u | w;
         if (lit && (dst = find_func(ws, n, lit)) >= 0 && dst != src)
             if (!add_ref(ws, out, pc, lit, src, dst, PV2_REF_LITERAL)) goto overflow;
         if (op == 2u || op == 3u) {

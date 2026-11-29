@@ -92,9 +92,18 @@ int boot_parse(const char *text,char *out,size_t cap){
   }p=end;while(*p=='\r'||*p=='\n')++p;
  }return -1;
 }
+/* KUSEG image (base 0x00010000-0x001fffff): entry/base/bss to their KSEG0
+ * alias, same RAM; h->kuseg remembers it. */
+static void kuseg_normalise(struct exe_header *h){
+ h->kuseg=h->base>=0x00010000u&&h->base<0x00200000u;
+ if(!h->kuseg)return;
+ h->base|=0x80000000u;if(h->entry<0x00200000u)h->entry|=0x80000000u;
+ if(h->bss_size&&h->bss<0x00200000u)h->bss|=0x80000000u;
+}
 int exe_header_parse(const uint8_t *p,uint32_t file_size,struct exe_header *h){
  const char *magic="PS-X EXE";for(unsigned i=0;i<8;++i)if(p[i]!=(uint8_t)magic[i])return -1;
  h->entry=le32(p+16);h->gp=le32(p+20);h->base=le32(p+24);h->size=le32(p+28);h->bss=le32(p+40);h->bss_size=le32(p+44);
+ kuseg_normalise(h);
  uint32_t sp=le32(p+48),add=le32(p+52);if(add>UINT32_MAX-sp)return -1;h->stack=sp?sp+add:0x801ffff0;
  if(!h->size||(h->size&3)||(h->base&3)||(h->entry&3)||h->base<0x80010000||h->base>=0x801c0000||h->size>0x801c0000-h->base||file_size<2048||h->size>file_size-2048||h->entry<h->base||h->entry>=h->base+h->size||h->stack<0x801f8000||h->stack>0x80200000)return -1;
  if(h->bss_size&&(h->bss<0x80010000||h->bss>=0x801c0000||h->bss_size>0x801c0000-h->bss))return -1;
@@ -116,6 +125,7 @@ int pv2_boot_header_parse(const uint8_t *p, uint32_t file_size, struct exe_heade
     for (unsigned i = 0; i < 8; ++i) if (p[i] != (uint8_t)magic[i]) return -1;
     h->entry = le32(p + 16); h->gp = le32(p + 20); h->base = le32(p + 24); h->size = le32(p + 28);
     h->bss = le32(p + 40); h->bss_size = le32(p + 44);
+    kuseg_normalise(h);
     uint32_t sp = le32(p + 48), add = le32(p + 52);
     if (add > 0xffffffffu - sp) return -1;
     h->stack = sp ? sp + add : 0x801ffff0u;

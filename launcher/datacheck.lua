@@ -95,11 +95,14 @@ local async = nil   -- asynchronous transfer to judge once more at the next even
 
 -- A delivery is judged at the call's return (the bytes are in RAM then).
 local function deliver(path, dst, n)
+  if dst < 0x00200000 then dst = dst + 0x80000000 end   -- KUSEG-linked game
   local base, size = layout()
   -- the mode only picks the first layout to try (libcd's CdRead reads 12 header
   -- bytes, then 2048, in 2340-byte mode whatever its mode argument says)
   if not index or n <= 0 or off + n > math.max(size, E.stride == 2352 and 2340 or 0) or
      dst < 0x80000000 or dst >= 0x80200000 then
+    if _G.pv2_trace_deliveries and traced < 24 then traced = traced + 1
+      dlog(string.format('SKIP %s dst=%08x n=%d off=%d size=%d index=%s', path, dst, n, off, size, tostring(index ~= nil))) end
     D.skip[path] = D.skip[path] + 1; off = off + math.max(n, 0); return nil
   end
   local job = { path = path, dst = dst, n = n, off = off, base = base, hint = cur, mode = mode, first = off == 0 or match == nil }
@@ -133,6 +136,21 @@ local function judge(job)
     local alt = (job.base == 12 and E.offset or 12) + job.off
     found = locate(alt)
     if found then rawoff = alt end
+  end
+  -- The drive's sector buffer can be read again from its start (some
+  -- StCdInterrupt versions DMA the 8-word header, then re-arm the buffer and
+  -- read header + rest: Tomb Raider II): the chunk anywhere in the current
+  -- (or hinted) sector counts, and the offset continues from there.
+  if not found and #got >= 16 then
+    for _, l in ipairs({ match or -1, job.hint or -1 }) do
+      local r = l >= 0 and raw(l)
+      local at = r and r:find(got, 1, true)
+      if at then
+        found, rawoff = l, at - 1
+        if job.sync_now then off = rawoff - job.base + job.n end
+        break
+      end
+    end
   end
   if found then
     if job.first or found ~= match then event(job.path, found) end
@@ -189,7 +207,11 @@ local function arm(addr, name, fn)
 end
 local sites = {}
 for _, c in ipairs(E.call_sites or {}) do sites[c[1]] = true end
-local function from_game(r) return sites[u32(tonumber(r.GPR.n.ra)) - 8] end
+local function from_game(r)   -- KUSEG-linked games return to the KUSEG alias
+  local ra = u32(tonumber(r.GPR.n.ra))
+  if ra < 0x00200000 then ra = ra + 0x80000000 end
+  return sites[ra - 8]
+end
 
 local returns = {}   -- ra -> pending job (one in flight per return address)
 local function on_return(ra, path)
@@ -229,6 +251,7 @@ end
 local callbacks = {}
 handlers.CdReadyCallback = function(r)   -- any caller (the stream library registers its own)
   local fn = u32(tonumber(r.GPR.n.a0))
+  if fn > 0 and fn < 0x00200000 then fn = fn + 0x80000000 end   -- KUSEG alias, same RAM
   if fn >= 0x80000000 and fn < 0x80200000 and not callbacks[fn] then
     callbacks[fn] = true
     arm(fn, 'ready_cb', function(c) if tonumber(c.GPR.n.a0) == 1 then data_ready() end end)
@@ -243,6 +266,7 @@ local function get_sector(r)
   if not from_game(r) then return end
   local ra = u32(tonumber(r.GPR.n.ra))
   returns[ra] = deliver('getsector', u32(tonumber(r.GPR.n.a0)), tonumber(r.GPR.n.a1) * 4)
+  if returns[ra] then returns[ra].sync_now = true end
   on_return(ra, 'getsector')
 end
 handlers.CdGetSector, handlers.CdGetSector2 = get_sector, get_sector
@@ -258,7 +282,7 @@ handlers.dma_execute = function(r)
   if size == 2340 and off == 0 then off = 12 end  -- header bytes read from the data register
   local sp = u32(tonumber(r.GPR.n.sp))
   local job = deliver('dma', u32(tonumber(r.GPR.n.a1)), tonumber(r.GPR.n.a3) * 4)
-  if job and word(sp + 20) == 0 then job.retry = true end
+  if job and word(sp + 20) == 0 then job.retry = true elseif job then job.sync_now = true end
   local ra = u32(tonumber(r.GPR.n.ra))
   returns[ra] = job
   on_return(ra, 'dma')

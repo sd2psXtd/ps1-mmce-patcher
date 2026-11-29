@@ -42,7 +42,9 @@ int pv2_find_vsync_idle(const uint8_t *text, uint32_t base, uint32_t size, struc
         if (h != SETUP_HASH_A && h != SETUP_HASH_B) continue;
         uint32_t lui = get(f + 0x0c), lw = get(f + 0x10);
         uint32_t counter = (lui << 16) + (uint32_t)(int32_t)(int16_t)(lw & 0xffffu);
-        if (counter < 0x80000000u || counter >= 0x80200000u || (counter & 3u)) continue;
+        /* KUSEG-linked games build KUSEG addresses (same RAM) */
+        uint32_t ck = counter < 0x00200000u ? counter | 0x80000000u : counter;
+        if (ck < 0x80000000u || ck >= 0x80200000u || (counter & 3u)) continue;
         /* CHECK block: forward of the loop, inside the text */
         uint32_t check = branch(start + 0x40u, get(f + 0x40)), exit = branch(start + 0x1cu, get(f + 0x1c));
         if (check <= start + 0x44u || check + 24u > base + size || check > start + 0x100u) continue;
@@ -54,7 +56,7 @@ int pv2_find_vsync_idle(const uint8_t *text, uint32_t base, uint32_t size, struc
         if (exit != check + 24u || exit + 4u > base + size) continue;
         h = fnv(fnv(fnv(0x811c9dc5u, get(c + 12)), get(c + 16) & 0xffff0000u), get(text + (exit - base)));
         if (h != TAIL_HASH) continue;
-        if (++found == 1) { out->hook = start + 0x28u; out->function = start; out->counter = counter; }
+        if (++found == 1) { out->hook = start + 0x28u; out->function = start; out->counter = ck; }
     }
     return found > 1 ? -1 : found;
 }
@@ -83,8 +85,9 @@ int pv2_find_vblank_table(const uint8_t *text, uint32_t base, uint32_t size, uin
             if (x == 0x0040f809u) jalr = 1;
             if (x >> 16 == 0x2a22u && !n) n = x & 0xffffu;
         }
-        if (!lw || !jalr || !n || n > 32u || tab < 0x80000000u || tab >= 0x80200000u || (tab & 3u)) continue;
-        if (++found == 1) { *table = tab; *slots = n; }
+        if (!lw || !jalr || !n || n > 32u || (tab < 0x00200000u ? tab | 0x80000000u : tab) < 0x80000000u ||
+            (tab < 0x00200000u ? tab | 0x80000000u : tab) >= 0x80200000u || (tab & 3u)) continue;
+        if (++found == 1) { *table = tab < 0x00200000u ? tab | 0x80000000u : tab; *slots = n; }
     }
     return found > 1 ? -1 : found;
 }

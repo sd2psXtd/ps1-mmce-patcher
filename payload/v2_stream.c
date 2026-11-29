@@ -171,6 +171,7 @@ PV2_COLD static void st_overlay_check(uint32_t callback) {
     if (st_site && *(volatile uint32_t *)(uintptr_t)st_site != st_jump) st_checked = st_site = 0;
     if (callback == st_checked) return;
     st_checked = callback;
+    if (callback < 0x00200000u) callback |= 0x80000000u;   /* KUSEG-linked game */
     uint32_t t = pv2_st_dma_find((const uint8_t *)(uintptr_t)0x80000000u, 0x80000000u, callback, 1024u,
                                  0x80010000u, 0x80200000u);
     if (!t) return;
