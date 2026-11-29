@@ -180,6 +180,8 @@ local pad = PCSX.SIO0.slots[1].pads[1]
 _G.pv2 = { E = E, bp = bp, log = log }
 local prof = io.open('profile.lua', 'r')
 if prof then prof:close(); dofile('profile.lua') end
+local dc = io.open('datacheck.lua', 'r')
+if dc then dc:close(); dofile('datacheck.lua') end
 local extra = io.open('extra.lua', 'r')
 if extra then extra:close(); dofile('extra.lua') end
 _G.pv2monitor = { bps = bps, listener = PCSX.Events.createEventListener('GPU::Vsync', function()
@@ -224,7 +226,15 @@ _G.pv2monitor = { bps = bps, listener = PCSX.Events.createEventListener('GPU::Vs
     if inprogress then log(string.format('IN_PROGRESS read #%d lba=%d count=%d (not judged)', pending.n, pending.lba, pending.count)) end
     log(string.format('DONE frames=%d guest_s=%.1f entered=%s reads=%d verified_sectors=%d failed=%d not_judged=%d',
       frames, frames / E.hz, tostring(entered), reads, verified, failed, unjudged))
-    PCSX.quit(failed == 0 and entered and reads > 0 and 0 or 1)
+    local D = _G.pv2_data
+    local dfail = D and (D.fail.getsector + D.fail.dma) or 0
+    if D then
+      log(string.format('DATA_DONE getsector ok=%d moved=%d fail=%d skip=%d dma ok=%d moved=%d fail=%d late=%d skip=%d',
+        D.ok.getsector, D.moved.getsector, D.fail.getsector, D.skip.getsector,
+        D.ok.dma, D.moved.dma, D.fail.dma, D.late.dma, D.skip.dma))
+    end
+    local judged = reads > 0 or (D and D.ok.getsector + D.ok.dma > 0)
+    PCSX.quit(failed == 0 and dfail == 0 and entered and judged and 0 or 1)
   end
 end) }
 log('PV2_MONITOR_READY resident=' .. string.format('%08x', E.resident))

@@ -45,6 +45,8 @@ def main():
     ap.add_argument('--headless', action='store_true', help='no emulator window (Redux -no-ui)')
     ap.add_argument('--vram-every', type=int, default=0, help='dump VRAM every N frames (vram2png.py)')
     ap.add_argument('--profile', action='store_true', help='log CD call counts/durations and per-frame read load')
+    ap.add_argument('--optical', action='store_true',
+                    help='reference run: mount the original CUE, no launcher, no MMCE; same monitor and data check')
     a = ap.parse_args()
     if a.suite and (not a.subdir or '/' in a.subdir):
         raise SystemExit('--suite needs a one-level --subdir')
@@ -155,8 +157,9 @@ def main():
     redux = ROOT / 'pcsx-redux/pcsx-redux'
     bios = pathlib.Path(a.bios) if a.bios else ROOT / 'pcsx-redux/src/mips/openbios/openbios.bin'
     launcher = pathlib.Path(a.suite or a.launcher or HERE / 'build/PV2-MMCE-LAUNCHER.EXE')
-    shutil.copyfile(launcher, out / launcher.name)
-    if not a.suite:   # the Suite writes PV2PAYLD.BIN itself; a bare launcher finds it at the card root
+    if not a.optical:
+        shutil.copyfile(launcher, out / launcher.name)
+    if not a.suite and not a.optical:   # the Suite writes PV2PAYLD.BIN itself; a bare launcher finds it at the card root
         payload_file = launcher.parent / 'PV2PAYLD.BIN'
         if not payload_file.exists():
             raise SystemExit('%s missing (beside the launcher EXE)' % payload_file)
@@ -170,16 +173,21 @@ def main():
     # Slow-link test mode (local Redux build): extra CPU cycles per MMCE byte; ~380 models
     # PSX_fpsxboot's SNAC port. 0 / unset = Redux's normal, fast link.
     emu['MMCEByteCycles'] = int(os.environ.get('PV2_MMCE_BYTE_CYCLES', '0'), 0)
+    if a.optical:
+        emu.update(MMCE1Enabled=False, MMCE2Enabled=False, IsoPath=str(card / cue_file))
     emu['Debug'].update(Debug=True, GdbServer=False, WebServer=False, FirstChanceException=0)
     profile['SPU']['Mute'] = True
     (out / 'pcsx.json').write_text(json.dumps(profile, indent=2) + '\n')
     shutil.copyfile(HERE / 'monitor.lua', out / 'monitor.lua')
+    shutil.copyfile(HERE / 'datacheck.lua', out / 'datacheck.lua')
     if a.profile:
         shutil.copyfile(HERE / 'profile.lua', out / 'profile.lua')
     if a.extra_lua:
         shutil.copyfile(a.extra_lua, out / 'extra.lua')
     cmd = [str(redux), '-portable', '-bios', str(bios), '-exe', str(out / launcher.name), '-run', '-stdout',
            '-no-kiosk', '-interpreter', '-debugger', '-dofile', str(out / 'monitor.lua')]
+    if a.optical:
+        cmd[cmd.index('-exe'):cmd.index('-exe') + 2] = ['-iso', str(card / cue_file)]
     if a.headless:
         cmd.insert(1, '-no-ui')
     (out / 'setup.json').write_text(json.dumps(dict(archive=a.archive, boot=boot, layout=lay,
