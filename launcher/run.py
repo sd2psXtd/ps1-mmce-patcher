@@ -117,6 +117,13 @@ def main():
                 shutil.copyfile(key, dst)
         cue_file = pathlib.PurePosixPath(cues[0].filename).name if a.subdir else 'GAME.CUE'
         (card / cue_file).write_bytes(cue)
+        # Pre-seeded card files (e.g. a GAME.PV2 / GAME.PVI module pack from an
+        # earlier run or a host tool): PV2_CARD_SEED=dir, copied next to the CUE.
+        seed = os.environ.get('PV2_CARD_SEED')
+        if seed:
+            for f in pathlib.Path(seed).iterdir():
+                if f.is_file():
+                    shutil.copyfile(f, card / f.name)
     boot, exe = boot_exe.boot_exe(a.archive)
     (out / 'original.exe').write_bytes(exe)
     lay = json.loads(subprocess.run([a.layout_tool, str(out / 'original.exe')], capture_output=True,
