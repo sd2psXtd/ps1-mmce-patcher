@@ -240,6 +240,92 @@ static void callbacks_by_cdinit(const pv2_image *im, struct pv2_libcd_workspace 
     tally(ws, out);
 }
 
+/* CdStatus by its variable. Psy-Q 4.6/4.7 split SYS.OBJ into one object per
+ * function: CdStatus, CdMode and CdLastCom are then identical 4-word
+ * accessors ("lui v0,hi; lbu v0,lo(v0); jr ra; nop") with no neighbours to
+ * place them, so none resolves (NHL Championship 2000 polls CdStatus for the
+ * motor bit after every CdRead). CdControl, CdControlF and CdControlB each
+ * read CD_status, their only lbu of a global: when every resolved one of them
+ * reads the same single variable, the one accessor hit reading it is
+ * CdStatus. Anything else changes nothing (fail closed). */
+static uint32_t accessor_var(const pv2_image *im, uint32_t a) {
+    int ok = 1;
+    uint32_t w0 = word_at(im, a, &ok), w1 = word_at(im, a + 4u, &ok);
+    if (!ok || w0 >> 16 != 0x3c02u || w1 >> 16 != 0x9042u || word_at(im, a + 8u, &ok) != 0x03e00008u ||
+        word_at(im, a + 12u, &ok) != 0 || !ok) return 0;
+    return ((w0 & 0xffffu) << 16) + (uint32_t)(int32_t)(int16_t)(w1 & 0xffffu);
+}
+/* The single global a body reads with lbu (lui base within 8 words before);
+ * 0 if none, 1 if several. */
+static uint32_t body_lbu_var(const pv2_image *im, const struct pv2_libcd_workspace *ws, uint32_t n,
+                             uint16_t name, uint32_t start) {
+    uint32_t size = 0, var = 0, i, o, back;
+    for (i = 0; i < n; ++i)
+        if (ws->hits[i].address == start && pv2_bodies[ws->hits[i].body].name == name) {
+            uint32_t sz = 4u * pv2_bodies[ws->hits[i].body].words;
+            if (!size || sz < size) size = sz;
+        }
+    for (o = 0; o < size; o += 4u) {
+        int ok = 1;
+        uint32_t w = word_at(im, start + o, &ok), base = (w >> 21) & 31u;
+        if (!ok || w >> 26 != 0x24u || !base || base == 29u) continue;
+        for (back = 4u; back <= 32u && back <= o; back += 4u) {
+            uint32_t v = word_at(im, start + o - back, &ok);
+            if (ok && v >> 16 == (0x3c00u | base)) {
+                uint32_t a = ((v & 0xffffu) << 16) + (uint32_t)(int32_t)(int16_t)(w & 0xffffu);
+                if (var && var != a) return 1;
+                var = a;
+                break;
+            }
+        }
+    }
+    return var;
+}
+static void status_by_control(const pv2_image *im, struct pv2_libcd_workspace *ws, uint32_t n,
+                              struct pv2_libcd_result *out) {
+    static const uint16_t controls[3] = {PV2_LIBCD_CdControl, PV2_LIBCD_CdControlF, PV2_LIBCD_CdControlB};
+    uint32_t var = 0, pick = 0, words = 0, i, k;
+    tally(ws, out);
+    if (out->count[PV2_LIBCD_CdStatus] == 1) return;
+    for (k = 0; k < 3; ++k) {
+        uint32_t v;
+        if (out->count[controls[k]] != 1) continue;
+        v = body_lbu_var(im, ws, n, controls[k], out->address[controls[k]]);
+        if (v <= 1u || (var && v != var)) return;
+        var = v;
+    }
+    if (!var) return;
+    for (i = 0; i < n; ++i) {
+        if (pv2_bodies[ws->hits[i].body].name != PV2_LIBCD_CdStatus || accessor_var(im, ws->hits[i].address) != var)
+            continue;
+        if (pick && pick != ws->hits[i].address) return;   /* not unique */
+        pick = ws->hits[i].address; words = pv2_bodies[ws->hits[i].body].words;
+    }
+    if (!pick) return;
+    /* A placement run labels these twins by position. Psy-Q 4.6/4.7 links
+     * only the accessors it uses, in SYS.OBJ order, so a run of the 4.1-4.4
+     * SYS.OBJ layout that lacks CdStatus labels CdStatus as CdMode (Soul
+     * Reaver). Contradicted here, every positional CdMode / CdLastCom label
+     * on an accessor is unproven: drop them all (unresolved, not hooked). */
+    for (i = 0; i < out->accepted_count; ++i)
+        if (ws->accepted[i].address == pick && ws->accepted[i].name != PV2_LIBCD_CdStatus) {
+            for (k = 0; k < out->accepted_count; ++k)
+                if ((ws->accepted[k].name == PV2_LIBCD_CdMode || ws->accepted[k].name == PV2_LIBCD_CdLastCom) &&
+                    accessor_var(im, ws->accepted[k].address)) {
+                    ws->accepted[k] = ws->accepted[--out->accepted_count];
+                    --k;
+                }
+            break;
+        }
+    for (i = 0; i < out->accepted_count; ++i)
+        if (ws->accepted[i].name == PV2_LIBCD_CdStatus && ws->accepted[i].address != pick) {
+            ws->accepted[i] = ws->accepted[--out->accepted_count];
+            --i;
+        }
+    accept(ws, out, PV2_LIBCD_CdStatus, pick, (uint16_t)words);
+    tally(ws, out);
+}
+
 /* 20-bit anchor key, identical to families/gen_libcd.py anchor_key(). */
 static uint32_t anchor_key(uint32_t w) { return (w * 0x9E3779B1u) >> 12; }
 /* One bit per hash bucket of the anchor keys, built on first use: a key
@@ -376,6 +462,7 @@ void pv2_libcd_detect(const pv2_image *image, struct pv2_libcd_workspace *ws,
     }
 
     callbacks_by_cdinit(image, ws, n, out);
+    status_by_control(image, ws, n, out);
 
     /* 4. Conflict check: an accepted function whose rule callee resolved
      * uniquely elsewhere contradicts the labelling. Both names become

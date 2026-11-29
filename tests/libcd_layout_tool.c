@@ -89,6 +89,10 @@ int main(int argc, char **argv) {
     }
 #endif
     printf("}\n");
+    /* PV2_DETECT_DUMP=1: accepted (name, address) pairs, on stderr */
+    if (getenv("PV2_DETECT_DUMP"))
+        for (i = 0; i < det.accepted_count; ++i)
+            fprintf(stderr, "accepted %s %08x\n", pv2_libcd_name_text[dws.accepted[i].name], dws.accepted[i].address);
     /* PV2_LAYOUT_REFS=1: references to the refused function, on stderr */
     if (getenv("PV2_LAYOUT_REFS") && lay.status)
         for (i = 0; i < lay.ref_count; ++i) {

@@ -481,6 +481,55 @@ def scan_functions(text, base, fsigs, call_rules=None):
             if ok:
                 for name, a in picks.items():
                     accepted[name] = {a}
+    # CdStatus by its variable (mirrors libcd_detect.c status_by_control):
+    # Psy-Q 4.6/4.7 CdStatus / CdMode / CdLastCom are identical accessors.
+    # CdControl/F/B each read CD_status, their only lbu of a global.
+    def sx(v):
+        return v - 0x10000 if v & 0x8000 else v
+    def accessor_var(a):
+        w = [word(a + 4 * i) for i in range(4)]
+        if None in w or w[0] >> 16 != 0x3c02 or w[1] >> 16 != 0x9042 or w[2] != 0x03e00008 or w[3] != 0:
+            return 0
+        return (((w[0] & 0xffff) << 16) + sx(w[1] & 0xffff)) & 0xffffffff
+    def body_lbu_var(name, start):
+        size = min((fs.size for fs, a in hits if fs.name == name and a == start), default=0)
+        var = 0
+        for o in range(0, size, 4):
+            w = word(start + o)
+            if w is None or w >> 26 != 0x24:
+                continue
+            b = (w >> 21) & 31
+            if b in (0, 29):
+                continue
+            for back in range(4, min(32, o) + 1, 4):
+                v = word(start + o - back)
+                if v is not None and v >> 16 == (0x3c00 | b):
+                    addr = (((v & 0xffff) << 16) + sx(w & 0xffff)) & 0xffffffff
+                    if var and var != addr:
+                        return 1
+                    var = addr
+                    break
+        return var
+    if not one('CdStatus'):
+        var, ok = 0, True
+        for name in ('CdControl', 'CdControlF', 'CdControlB'):
+            if not one(name):
+                continue
+            v = body_lbu_var(name, min(accepted[name]))
+            if v <= 1 or (var and v != var):
+                ok = False
+                break
+            var = v
+        if ok and var:
+            cands = {a for fs, a in hits if fs.name == 'CdStatus' and accessor_var(a) == var}
+            if len(cands) == 1:
+                pick = next(iter(cands))
+                # A positional twin label at the pick disproves the run: drop
+                # every CdMode / CdLastCom label on an accessor.
+                if any(pick in accepted.get(n, ()) for n in ('CdMode', 'CdLastCom')):
+                    for n in ('CdMode', 'CdLastCom'):
+                        accepted[n] = {a for a in accepted.get(n, ()) if not accessor_var(a)}
+                accepted['CdStatus'] = cands
     # Conflict check: an accepted function whose rule callee is uniquely
     # resolved elsewhere contradicts the labelling; both names become
     # unresolved (fail closed).
