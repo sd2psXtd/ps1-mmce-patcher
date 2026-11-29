@@ -1289,10 +1289,17 @@ static void irq_attach(void) {
 #endif
     if (!pv2_irq.stack_top) return;
     if (w0 == (0x3c1a0000u | ((e + 0x8000u) >> 16)) && w1 == (0x275a0000u | (e & 0xffffu))) return;
-    /* only over the standard "lui k0,hi; addiu k0,k0,lo; jr k0; nop" */
-    if ((w0 & 0xffff0000u) != 0x3c1a0000u || (w1 & 0xffff0000u) != 0x275a0000u ||
+    /* only over the standard "lui k0,hi; addiu k0,k0,lo; jr k0; nop", or the
+     * same with "ori k0,k0,lo": a game that installs its own vector after
+     * CdInit (Knockout Kings 2000/2001, Tomb Raider II/III; built in code,
+     * stored with sw 0x80($zero)) is taken over again on its next CdControl,
+     * our entry continuing to its handler; otherwise the VBlank tick stops
+     * and queued CdControlF completions never reach the game (Knockout Kings
+     * waited forever for its Setloc's sync callback). */
+    uint32_t op = w1 & 0xffff0000u;
+    if ((w0 & 0xffff0000u) != 0x3c1a0000u || (op != 0x275a0000u && op != 0x375a0000u) ||
         VECTOR[2] != 0x03400008u || VECTOR[3]) return;
-    pv2_irq.next = (w0 << 16) + (uint32_t)(int32_t)(int16_t)(w1 & 0xffffu);
+    pv2_irq.next = (w0 << 16) + (op == 0x375a0000u ? (w1 & 0xffffu) : (uint32_t)(int32_t)(int16_t)(w1 & 0xffffu));
     uint32_t sr;
     __asm__ volatile("mfc0 %0,$12\n\tnop" : "=r"(sr));
     __asm__ volatile("mtc0 %0,$12\n\tnop\n\tnop" :: "r"(sr & ~1u) : "memory");
