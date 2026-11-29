@@ -88,7 +88,12 @@ static struct cd_file *find(struct cd_file *out,const char *path){
                 const uint8_t *p=directory_sector+pos;unsigned n=p[0];if(!n)break;
                 if(n<34||n>limit-pos||33u+p[32]>n)return 0;
                 if(equal_name(p+33,p[32],path,length)){
-                    if(((*end!=0)!=((p[25]&2)!=0))||record(p,&e,sectors))return 0;
+                    /* A file may lie in a later (CD-DA) track, as libcd
+                     * allows (Tekken 2: TEKKEN2.DA): bound it by the disc's
+                     * lead-out (always set by the launcher; set above for a
+                     * one-track disc); sector() still refuses data reads
+                     * there. Directories stay inside the volume. */
+                    if(((*end!=0)!=((p[25]&2)!=0))||record(p,&e,*end?sectors:cd_disc_config.lead_out))return 0;
                     found=1;break;
                 }
                 pos+=n;

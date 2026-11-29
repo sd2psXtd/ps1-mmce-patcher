@@ -185,8 +185,11 @@ void pv2_libcd_layout(const pv2_image *image, const struct pv2_libcd_workspace *
         unsigned rt = (w >> 16) & 31u;
         /* Raw literal words: exact KSEG0 RAM only. KSEG1 (0xa0...) and
          * mirror (0x802...-0x807...) words collide with common sb/lb
-         * encodings and are only meaningful as code-built addresses. */
-        uint32_t lit = (w >= 0x80000000u && w < 0x80200000u) ? w : 0;
+         * encodings and are only meaningful as code-built addresses.
+         * Word-aligned only: libcd bodies hold instructions, not byte
+         * data, and an unaligned word cannot be a code pointer (an odd
+         * data constant such as 0x8005405d made CD_cw live in 20 EXEs). */
+        uint32_t lit = (w >= 0x80000000u && w < 0x80200000u && !(w & 3u)) ? w : 0;
         if (lit && (dst = find_func(ws, n, lit)) >= 0 && dst != src)
             if (!add_ref(ws, out, pc, lit, src, dst, PV2_REF_LITERAL)) goto overflow;
         if (op == 2u || op == 3u) {
@@ -319,6 +322,19 @@ void pv2_libcd_layout(const pv2_image *image, const struct pv2_libcd_workspace *
                 }
                 for (j = 0; j < nt; ++j) {
                     if (!(t_live[j] || !t_dead[j])) continue;
+                    /* No visible user and only interior targets: data that
+                     * happens to hold code addresses. An interior address is
+                     * only a jump-table entry, and a jump table's owner
+                     * builds the table address in code (seen above); only
+                     * entries (function pointers) can be used invisibly. */
+                    if (!t_live[j] && !t_dead[j]) {
+                        int entry = 0;
+                        for (k = 0; k < out->ref_count && !entry; ++k)
+                            if (ws->refs[k].deferred && ws->refs[k].pc >= t_lo[j] && ws->refs[k].pc < t_hi[j] &&
+                                ws->refs[k].to == ws->funcs[ws->refs[k].dst].start)
+                                entry = 1;
+                        if (!entry) continue;
+                    }
                     /* Table may be used by live code (or its users are not
                      * visible): its targets stay reachable. */
                     for (k = 0; k < out->ref_count; ++k)
