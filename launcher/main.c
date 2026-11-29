@@ -586,11 +586,11 @@ static void cut_exact(uint32_t lo, uint32_t hi) {
     }
 }
 #define PV2_KERNEL_PATCH_LO 0x8000df80u
-static void kernel_ranges(const struct pv2_target *t) {
-    kernel_free_count = 0;
-#ifdef PV2_NO_KERNEL_RAM
-    (void)t; return;
-#endif
+#define KERNEL_TABLE_UNKNOWN 0xffffu
+/* Survey table entry for this BIOS (memoised: the ROM hash reads 512 KiB). */
+static uint32_t kernel_table_index(void) {
+    static uint32_t index = 0xffffffffu;
+    if (index != 0xffffffffu) return index;
     uint32_t id = rom_fnv(), k;
     for (k = 0; k < sizeof pv2_kernel_ranges / sizeof pv2_kernel_ranges[0] && pv2_kernel_ranges[k].rom_fnv != id; ++k) { }
     if (k == sizeof pv2_kernel_ranges / sizeof pv2_kernel_ranges[0]) {
@@ -598,10 +598,32 @@ static void kernel_ranges(const struct pv2_target *t) {
          * patches) changes the hash, not the kernel: accept the exact
          * version string of a surveyed ROM. All surveyed ROMs share the
          * same ranges (kernel_table.py). */
-        k = surveyed_version() ? 0u : k;
-        if (k) { hex_message("KERNEL RAM: UNKNOWN BIOS ", id); return; }
-        hex_message("KERNEL RAM: BIOS BY VERSION, HASH ", id);
+        k = surveyed_version() ? 0u : KERNEL_TABLE_UNKNOWN;
+        if (k) hex_message("KERNEL RAM: UNKNOWN BIOS ", id);
+        else hex_message("KERNEL RAM: BIOS BY VERSION, HASH ", id);
     }
+    return index = k;
+}
+/* GAME.PVI key part: the kernel ranges this BIOS gives (module residents may
+ * sit there), not the ROM hash: a pack built under another BIOS with the same
+ * ranges stays valid (a MiSTer's in-place patched ROM vs its file), any other
+ * BIOS rebuilds. 0: unknown BIOS (no kernel RAM). */
+static uint32_t kernel_key(void) {
+    uint32_t k = kernel_table_index(), h = 2166136261u;
+    if (k == KERNEL_TABLE_UNKNOWN) return 0;
+    for (uint32_t i = 0; i < pv2_kernel_ranges[k].count; ++i) {
+        h = (h ^ pv2_kernel_ranges[k].r[i].start) * 16777619u;
+        h = (h ^ pv2_kernel_ranges[k].r[i].end) * 16777619u;
+    }
+    return h | 1u;
+}
+static void kernel_ranges(const struct pv2_target *t) {
+    kernel_free_count = 0;
+#ifdef PV2_NO_KERNEL_RAM
+    (void)t; return;
+#endif
+    uint32_t k = kernel_table_index();
+    if (k == KERNEL_TABLE_UNKNOWN) return;
     if (!calls_bios(t, 0xa0, 0x72)) { message("KERNEL RAM: GAME KEEPS BIOS CD DRIVER"); return; }
     for (uint32_t i = 0; i < pv2_kernel_ranges[k].count; ++i) {
         /* Psy-Q libcard/libapi patch the kernel at 0x8000DF80 (9 words of
@@ -1504,7 +1526,7 @@ static int write_all(uint8_t fd, const uint8_t *data, uint32_t bytes) {
  * last. A file that became a PS-X EXE without any directory change would be
  * missed: the record carries size and date. */
 static struct {
-    uint32_t magic, build, disc_mode, boot_lba, dir_hash[2];
+    uint32_t magic, build, disc_mode, boot_lba, dir_hash[2], kernel_key;
     uint32_t module_count;
     struct module modules[PV2_REDIRECTS];
     struct pv2_range text[PV2_REDIRECTS];
@@ -1564,8 +1586,13 @@ static void build_pack(uint32_t boot_lba) {
     /* kernel table size for module kernel RAM: cnf_event/cnf_tcb (parse_game_conf) */
     walk_directories();
     redirect.count = 0;
-    pack_index.magic = 0x49335650u; pack_index.build = launcher_build_id(); pack_index.disc_mode = (uint32_t)g.disc_mode | (g.data_fd != 0xff ? 2u : 0u);
+    pack_index.magic = 0x49345650u;   /* format 4: + kernel_key */ pack_index.build = launcher_build_id(); pack_index.disc_mode = (uint32_t)g.disc_mode | (g.data_fd != 0xff ? 2u : 0u);
     pack_index.boot_lba = boot_lba; pack_index.dir_hash[0] = dir_hash[0]; pack_index.dir_hash[1] = dir_hash[1];
+#ifdef PV2_NO_KERNEL_RAM
+    pack_index.kernel_key = 0;
+#else
+    pack_index.kernel_key = kernel_key();
+#endif
     if (!boot_kfree_known && load_pack_index()) {
         hex_message("MODULE LIST CACHED, MODULES ", module_count);
         if (redirect.count) {
