@@ -325,6 +325,9 @@ static int find_cue(const mc_link_t *bus, unsigned slot) {
  * 0x80096800-0x801f7000). */
 static uint32_t exe_load;
 static int boot_kuseg;   /* boot EXE linked at KUSEG (analysed at its KSEG0 alias) */
+static int module_kuseg; /* the module being patched is KUSEG-linked */
+/* KUSEG RAM address (0x00010000-0x001fffff) to its KSEG0 alias (same RAM). */
+static uint32_t kuseg_fold(uint32_t a) { return a >= 0x00010000u && a < 0x00200000u ? a | 0x80000000u : a; }
 extern const uint32_t hi_copy[], hi_copy_end[];
 #define HI_COPY_AT 0x801ff000u   /* above the launcher stack, below the game stack top */
 static _Noreturn void start_staged(const struct exe_header *h) {
@@ -989,7 +992,7 @@ static const char *patch_target(struct pv2_target *t, int mode) {
     uint8_t hooked[PV2_LIBCD_NAMES] = {0};
     pv2_libcd_detect(&text, &detect_ws, &detected);
     if (detected.status != PV2_LIBCD_OK) return "LIBCD DETECTION WORKSPACE EXHAUSTED";
-    pv2_libcd_layout_kuseg(t->index < 0 && boot_kuseg);   /* modules: KSEG0 only (header checks) */
+    pv2_libcd_layout_kuseg(t->index < 0 ? boot_kuseg : module_kuseg);
     for (unsigned i = 0; i < full->hook_count; ++i) hooked[full->hooks[i].name] = 1;
     pv2_libcd_layout(&text, &detect_ws, &detected, hooked, &layout_ws, &layout);
     if (layout.status != PV2_LAYOUT_OK) {
@@ -1504,8 +1507,8 @@ static void find_modules(uint32_t boot_lba) {
         if (module_count >= PV2_REDIRECTS) { hex_message("MODULE NOT PACKED (LIMIT) AT LBA ", k.lba); continue; }
         modules[module_count].lba = k.lba; modules[module_count].size = k.size;
         modules[module_count].hash = module_hash[module_count] = k.hash;
-        module_text[module_count].start = le32(head + 0x18);
-        module_text[module_count].end = le32(head + 0x18) + le32(head + 0x1c);
+        module_text[module_count].start = kuseg_fold(le32(head + 0x18));
+        module_text[module_count].end = kuseg_fold(le32(head + 0x18)) + le32(head + 0x1c);
         module_text_count = ++module_count;
     }
 }
@@ -1616,11 +1619,12 @@ static void build_pack(uint32_t boot_lba) {
         uint8_t *buf = (uint8_t *)(uintptr_t)MODULE_SCRATCH;
         uint32_t base, tsize, total;
         if (read_sectors(modules[m].lba, 2048, buf) || buf[0] != 'P' || buf[1] != 'S' || buf[2] != '-') continue;
+        /* KUSEG-linked modules (0x00010000-0x001fffff) are analysed at
+         * their KSEG0 alias like the boot EXE; the pack keeps the header. */
         base = le32(buf + 0x18); tsize = le32(buf + 0x1c); total = 2048 + tsize;
+        module_kuseg = base >= 0x00010000u && base < 0x00200000u;
+        base = kuseg_fold(base);
         uint32_t staged = (total + 2047u) & ~2047u;
-        if (base < 0x80010000u || base >= 0x80200000u || tsize > 0x80200000u - base || (tsize & 3u) ||
-            total > modules[m].size + 2047u || staged + 2u * (HI_STAGE + K_STAGE) + 2048u > MODULE_LIMIT - 4096u - MODULE_SCRATCH)
-            continue;
         if (!kept) {
             if (mmce_fs_open_file(g.bus, g.slot, 0x19 /* write|create|truncate */, pack_name, &fd, &result) || result)
                 die("PACK CREATE FAILED");
@@ -1628,9 +1632,18 @@ static void build_pack(uint32_t boot_lba) {
         struct pv2_redirect_entry *e = &redirect.e[redirect.count++];
         e->lba = modules[m].lba; e->count = (total + 2047u) / 2048u; e->pack_offset = pack_off;
         e->config_off = e->session_off = 0; e->flags = 1; /* refused until patched */
-        e->name_hash = modules[m].hash;
+        e->name_hash = modules[m].hash; e->hi_addr = e->hi_size = 0;
         redirect_table_off[redirect.count - 1] = 0;
         ++kept;
+        if (base < 0x80010000u || base >= 0x80200000u || tsize > 0x80200000u - base || (tsize & 3u) ||
+            total > modules[m].size + 2047u || staged + 2u * (HI_STAGE + K_STAGE) + 2048u > MODULE_LIMIT - 4096u - MODULE_SCRATCH) {
+            /* Not patchable: a refused entry (no pack data) so the game's
+             * reads of it fail instead of loading it unpatched from the disc. */
+            e->count = (modules[m].size + 2047u) / 2048u;
+            hex_message("MODULE AT LBA ", modules[m].lba);
+            message("MODULE REFUSED: HEADER (READS WILL FAIL)");
+            continue;
+        }
         hex_message("MODULE AT LBA ", modules[m].lba);
         if (read_sectors(modules[m].lba, total, buf)) die("MODULE READ FAILED");
 #ifdef PV2_TEST_RESERVE_MODULES
@@ -1650,10 +1663,9 @@ static void build_pack(uint32_t boot_lba) {
          * above the room the segment blob needs after the text. */
         uint8_t *hi = buf + staged + ((SEG_HEADER + HI_STAGE + K_STAGE + 2047u) & ~2047u);
         for (uint32_t b = 0; b < HI_STAGE + K_STAGE; ++b) hi[b] = 0;
-        struct pv2_target t = {base, tsize, buf + 2048, 1, 0, 0, 0, 0, hi, 0, 0, (int)m, le32(buf + 0x10), {0, 0}, 0, {{0, 0}}, 0};
+        uint32_t pc0 = module_kuseg ? kuseg_fold(le32(buf + 0x10)) : le32(buf + 0x10), eo = 2048u + (pc0 - base);
+        struct pv2_target t = {base, tsize, buf + 2048, 1, 0, 0, 0, 0, hi, 0, 0, (int)m, pc0, {0, 0}, 0, {{0, 0}}, 0};
         const char *why = patch_target(&t, read_mode(1));
-        e->hi_addr = e->hi_size = 0;
-        uint32_t pc0 = le32(buf + 0x10), eo = 2048u + (pc0 - base);
         if (why && overlay_entry(buf, base, tsize, pc0)) {
             /* A module without start-up code (lui gp; addiu gp; j main) runs
              * as a subroutine of the program that loaded it (BIOS Exec

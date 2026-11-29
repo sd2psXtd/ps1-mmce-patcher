@@ -18,7 +18,8 @@ enum { PV2_LAYOUT_MAX_FUNCS = 192, PV2_LAYOUT_MAX_REFS = 1536, PV2_LAYOUT_MAX_CA
        PV2_LAYOUT_MAX_RANGES = 32 };
 
 enum pv2_ref_kind { PV2_REF_J = 2, PV2_REF_JAL = 3, PV2_REF_BRANCH = 4,
-                    PV2_REF_LITERAL = 5, PV2_REF_ADDR = 6 };
+                    PV2_REF_LITERAL = 5, PV2_REF_ADDR = 6,
+                    PV2_REF_KUSEG_LITERAL = 7 /* KUSEG image: word 0x00010000-0x001fffff */ };
 
 struct pv2_layout_func {
     uint32_t start, end;   /* [start, end) */

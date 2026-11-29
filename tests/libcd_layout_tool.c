@@ -6,8 +6,8 @@
 #endif
 #include <stdio.h>
 #include <string.h>
-#ifdef PV2_LIBCD_BODY_KEYS
 #include <stdlib.h>
+#ifdef PV2_LIBCD_BODY_KEYS
 
 static char body_keys[PV2_LIBCD_MAX_HITS][128];
 static int compare_keys(const void *a, const void *b) { return strcmp(a, b); }
@@ -89,5 +89,17 @@ int main(int argc, char **argv) {
     }
 #endif
     printf("}\n");
+    /* PV2_LAYOUT_REFS=1: references to the refused function, on stderr */
+    if (getenv("PV2_LAYOUT_REFS") && lay.status)
+        for (i = 0; i < lay.ref_count; ++i) {
+            const struct pv2_layout_ref *r = &lws.refs[i];
+            const struct pv2_layout_func *d = &lws.funcs[r->dst];
+            if (d->name != lay.detail_name && !(getenv("PV2_LAYOUT_ROOTS") && r->src < 0 && !r->deferred && d->live))
+                continue;
+            fprintf(stderr, "ref %08x -> %08x (%s+%x) kind %u deferred %u src %s%s\n", r->pc, r->to,
+                    pv2_libcd_name_text[d->name], r->to - d->start, r->kind, r->deferred,
+                    r->src >= 0 ? pv2_libcd_name_text[lws.funcs[r->src].name] : "-",
+                    r->src >= 0 && lws.funcs[r->src].live ? " (live)" : "");
+        }
     return lay.status == PV2_LAYOUT_OK ? 0 : 1;
 }

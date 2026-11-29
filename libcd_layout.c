@@ -193,9 +193,18 @@ void pv2_libcd_layout(const pv2_image *image, const struct pv2_libcd_workspace *
          * data, and an unaligned word cannot be a code pointer (an odd
          * data constant such as 0x8005405d made CD_cw live in 20 EXEs). */
         uint32_t lit = (w >= 0x80000000u && w < 0x80200000u && !(w & 3u)) ? w : 0;
-        if (kuseg_image && w >= 0x00010000u && w < 0x00200000u && !(w & 3u)) lit = 0x80000000u | w;
+        unsigned lkind = PV2_REF_LITERAL;
+        /* KUSEG image: a word 0x00010000-0x001fffff is also a common
+         * instruction (SPECIAL with rs = 0: sll rd,rt,sa ...). Inside a libcd
+         * body it is one (no literal pools in Psy-Q code); elsewhere it is a
+         * KUSEG literal, judged like a deferred table literal even when it
+         * points at a hooked function (see step 3). */
+        if (kuseg_image && w >= 0x00010000u && w < 0x00200000u && !(w & 3u)) {
+            lit = src < 0 ? 0x80000000u | w : 0;
+            lkind = PV2_REF_KUSEG_LITERAL;
+        }
         if (lit && (dst = find_func(ws, n, lit)) >= 0 && dst != src)
-            if (!add_ref(ws, out, pc, lit, src, dst, PV2_REF_LITERAL)) goto overflow;
+            if (!add_ref(ws, out, pc, lit, src, dst, lkind)) goto overflow;
         if (op == 2u || op == 3u) {
             uint32_t t = ((pc + 4u) & 0xf0000000u) | ((w & 0x03ffffffu) << 2);
             /* Linked code jumps to exact KSEG0 RAM; a target in a mirror
@@ -234,7 +243,14 @@ void pv2_libcd_layout(const pv2_image *image, const struct pv2_libcd_workspace *
                     }
                     if ((dst = find_func(ws, n, ka)) >= 0) {
                         int csrc = find_func(ws, n, image->base + 4u * k);
-                        if (!add_ref(ws, out, image->base + 4u * k, ka, csrc, dst, PV2_REF_ADDR))
+                        /* KUSEG image: a built value 0x00010000-0x001fffff is
+                         * as likely a plain integer (Tomb Raider III: 0x7efe8
+                         * in several versions, inside a different libcd body
+                         * each). Outside libcd only an entry has a symbol, as
+                         * for J/JAL above: an interior target is a number. */
+                        if (kuseg_image && a < 0x00200000u && csrc < 0 && ka != ws->funcs[dst].start) {
+                            /* not a reference */
+                        } else if (!add_ref(ws, out, image->base + 4u * k, ka, csrc, dst, PV2_REF_ADDR))
                             goto overflow;
                     }
                 }
@@ -255,7 +271,8 @@ void pv2_libcd_layout(const pv2_image *image, const struct pv2_libcd_workspace *
      * libcd functions, and at least one such reference exists. */
     for (i = 0; i < out->ref_count; ++i) {
         struct pv2_layout_ref *r = &ws->refs[i];
-        if (r->kind == PV2_REF_LITERAL && r->src < 0 && !ws->funcs[r->dst].hooked) r->deferred = 1;
+        if ((r->kind == PV2_REF_LITERAL && r->src < 0 && !ws->funcs[r->dst].hooked) || r->kind == PV2_REF_KUSEG_LITERAL)
+            r->deferred = 1;
     }
     do {
         changed = 0;
@@ -357,6 +374,7 @@ void pv2_libcd_layout(const pv2_image *image, const struct pv2_libcd_workspace *
         const struct pv2_layout_func *d = &ws->funcs[r->dst];
         if (r->src >= 0 && !ws->funcs[r->src].live) continue;
         if (!d->hooked) continue;
+        if (r->deferred) continue;   /* KUSEG literal in a table proven dead / unused */
         if ((r->kind == PV2_REF_J || r->kind == PV2_REF_JAL) && r->to == d->start) {
             if (out->call_count >= PV2_LAYOUT_MAX_CALLS) goto overflow;
             out->calls[out->call_count].pc = r->pc;
