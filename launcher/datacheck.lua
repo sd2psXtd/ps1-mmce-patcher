@@ -96,7 +96,10 @@ local async = nil   -- asynchronous transfer to judge once more at the next even
 -- A delivery is judged at the call's return (the bytes are in RAM then).
 local function deliver(path, dst, n)
   local base, size = layout()
-  if not index or n <= 0 or off + n > size or dst < 0x80000000 or dst >= 0x80200000 then
+  -- the mode only picks the first layout to try (libcd's CdRead reads 12 header
+  -- bytes, then 2048, in 2340-byte mode whatever its mode argument says)
+  if not index or n <= 0 or off + n > math.max(size, E.stride == 2352 and 2340 or 0) or
+     dst < 0x80000000 or dst >= 0x80200000 then
     D.skip[path] = D.skip[path] + 1; off = off + math.max(n, 0); return nil
   end
   local job = { path = path, dst = dst, n = n, off = off, base = base, hint = cur, mode = mode, first = off == 0 or match == nil }
@@ -111,19 +114,26 @@ end
 local function judge(job)
   if not job then return end
   local got = ffi.string(mem + bit.band(job.dst, 0x1fffff), job.n)
+  local function locate(rawoff)
+    if not job.first and equal_at(match, rawoff, got) then return match end
+    if rawoff == 12 and #got >= 4 and E.stride == 2352 then   -- header: the sector names itself
+      local l = msf_lba(got)
+      if equal_at(l, 12, got) then return l end
+    end
+    if rawoff == E.offset and #got >= 16 then
+      local cands = index[got:sub(1, 16)] or {}
+      table.sort(cands, function(a, b) return math.abs(a - (job.hint or a)) < math.abs(b - (job.hint or b)) end)
+      for _, l in ipairs(cands) do if equal_at(l, rawoff, got) then return l end end
+    end
+    if job.hint and equal_at(job.hint, rawoff, got) then return job.hint end
+  end
   local rawoff = job.base + job.off
-  local found = nil
-  if not job.first and equal_at(match, rawoff, got) then found = match end
-  if not found and rawoff == 12 and #got >= 4 and E.stride == 2352 then   -- header: the sector names itself
-    local l = msf_lba(got)
-    if equal_at(l, 12, got) then found = l end
+  local found = locate(rawoff)
+  if not found and E.stride == 2352 then   -- the other layout (2048 from the user offset / 2340 from 12)
+    local alt = (job.base == 12 and E.offset or 12) + job.off
+    found = locate(alt)
+    if found then rawoff = alt end
   end
-  if not found and rawoff == E.offset and #got >= 16 then
-    local cands = index[got:sub(1, 16)] or {}
-    table.sort(cands, function(a, b) return math.abs(a - (job.hint or a)) < math.abs(b - (job.hint or b)) end)
-    for _, l in ipairs(cands) do if equal_at(l, rawoff, got) then found = l; break end end
-  end
-  if not found and job.hint and equal_at(job.hint, rawoff, got) then found = job.hint end
   if found then
     if job.first or found ~= match then event(job.path, found) end
     match = found
