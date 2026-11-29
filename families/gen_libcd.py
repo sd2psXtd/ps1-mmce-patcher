@@ -22,8 +22,8 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / 'tools'))
 from libcd_scan import DEFAULT_SIGS, MIN_STANDALONE_FIXED_WORDS, OBJECT_LAYOUT, function_signatures  # noqa: E402
 
-MASK_CLASS = {b'\xff\xff\xff\xff': 0, b'\x00\x00\xff\xff': 1, b'\x00\x00\x00\xff': 2}
-CLASS_MASK = [0xffffffff, 0xffff0000, 0xff000000]
+MASK_CLASS = {b'\xff\xff\xff\xff': 0, b'\x00\x00\xff\xff': 1, b'\x00\x00\x00\xff': 2, b'\x00\x00\x00\x00': 3}
+CLASS_MASK = [0xffffffff, 0xffff0000, 0xff000000, 0]
 
 
 def anchor_key(w):

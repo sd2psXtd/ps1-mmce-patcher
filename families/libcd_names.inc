@@ -87,6 +87,7 @@ const char *const pv2_libcd_name_text[PV2_LIBCD_NAMES] = {
     "cb_data",
     "cb_read",
     "cbdataready",
+    "cd_bios_tail",
     "cd_cw",
     "cd_init_reset",
     "cd_read",

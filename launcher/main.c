@@ -1900,6 +1900,11 @@ void launcher_main(void) {
     *(volatile uint16_t *)0xbf80104a = sio_ctrl & ~0x12u;
     *(volatile uint16_t *)0xbf801124 = timer_mode; *(volatile uint16_t *)0xbf801128 = timer_target;
     *(volatile uint16_t *)0xbf801120 = timer_count;
+    /* The BIOS boot ignores the EXE header's stack fields: it starts the boot
+     * EXE with $sp = SYSTEM.CNF STACK (default 0x801fff00). Rayman 2 (USA)
+     * keeps that $sp (0x801f8600, just above its BSS) and crashed when started
+     * at the header default 0x801ffff0. */
+    h.stack = cnf_stack;
     if (exe_load != h.base) start_staged(&h);
     bios_flush_cache(); start_game(h.entry, h.gp, h.stack);
     for (;;) { }

@@ -186,7 +186,7 @@ OBJECT_LAYOUT = {}  # obj_key -> sorted [(offset, name)] of its functions
 
 # Static functions without a symbol in some signature versions, reviewed by
 # hand: (lib, labelled function, its signature bytes) -> [(offset from that
-# label, name)]. Each split point must follow a fixed "jr ra" + delay slot.
+# label, name)]. Each split point must follow a fixed "jr ra" and its delay slot.
 # Psy-Q 4.1-4.7 C_011.OBJ: StCdInterrupt is followed by the static
 # mem2mem / dma_execute (named in 2.6-4.0), which the stream payload hooks.
 # Psy-Q 4.1-4.7 EVENT.OBJ: CdInit's statics carry only text_ labels, so the
@@ -199,12 +199,36 @@ STATIC_LABELS = {
     ('LIBCD.LIB', 'CdInit', 256): [(132, 'def_cbsync'), (172, 'def_cbready'), (212, 'def_cbread')],
     ('LIBCD.LIB', 'CdInit', 336): [(144, 'cd_init_reset'), (204, 'def_cbsync'), (244, 'def_cbready'),
                                    (284, 'def_cbread')],
+    # Psy-Q 4.1-4.7 BIOS.OBJ / BIOS_1.OBJ end with a static (text_1688 /
+    # text_1690 / text_14A4) that calls getintr, glued to the 3-word
+    # CD_set_test_parmnum. 36 EXEs (1999-2000 US demo menus, Digimon World DE,
+    # Donald Duck) link it right after the getintr block instead.
+    ('LIBCD.LIB', 'CD_set_test_parmnum', 228): [(12, 'cd_bios_tail')],
+    ('LIBCD.LIB', 'CD_set_test_parmnum', 232): [(12, 'cd_bios_tail')],
+    ('LIBCD.LIB', 'CD_set_test_parmnum', 236): [(12, 'cd_bios_tail')],
 }
 # Split functions whose unsplit body stays as well, as an alternative body of
 # the same name: it remains a placement anchor (Road Rash: Jailbreak finds
 # CdInit only through it, its CD_init is not detected for the call rules).
 # Where both match, the detector keeps the shorter length.
-STATIC_KEEP_WHOLE = {('LIBCD.LIB', 'CdInit', 256), ('LIBCD.LIB', 'CdInit', 336)}
+# Of these, the split-off head (3-word CD_set_test_parmnum, one fixed word)
+# is not emitted alone: it would match nearly everywhere.
+STATIC_WHOLE_ONLY_HEAD = {('LIBCD.LIB', 'CD_set_test_parmnum', 228), ('LIBCD.LIB', 'CD_set_test_parmnum', 232),
+                          ('LIBCD.LIB', 'CD_set_test_parmnum', 236)}
+STATIC_KEEP_WHOLE = {('LIBCD.LIB', 'CdInit', 256), ('LIBCD.LIB', 'CdInit', 336),
+                     ('LIBCD.LIB', 'CD_set_test_parmnum', 228), ('LIBCD.LIB', 'CD_set_test_parmnum', 232),
+                     ('LIBCD.LIB', 'CD_set_test_parmnum', 236)}
+# Patched library builds shipped in many games, reviewed by hand against the
+# SDK signature: (lib, object, function, its signature bytes, object sig
+# bytes) -> word offsets (from the function) to wildcard in an additional
+# variant body; the unpatched body stays. Psy-Q 3.3/3.4 ISO9660.OBJ
+# CdSearchFile: 94 titles (1995: Gex, Air Combat, NBA Jam TE, ...) carry a
+# build whose CD_newmedia failure branch loops back ("beqz v0, retry; nop")
+# instead of returning 0 ("beqz v0, out; move v0, zero"); all other 640
+# words of the object are identical.
+MASK_VARIANTS = {
+    ('LIBCD.LIB', 'ISO9660.OBJ', 'CdSearchFile', 744, 2568): [68, 72],
+}
 # Psy-Q 4.1-4.5 BIOS.OBJ starts with the static getintr (labelled at 0 in
 # 3.3-4.0), only "loc_0" there: (lib, object, its first named label) -> name.
 STATIC_OBJECT_START = {
@@ -218,7 +242,7 @@ def _static_labels(lib, value, mask, labels):
         end = labels[i + 1][0] if i + 1 < len(labels) else len(value)
         for rel, sub in STATIC_LABELS.get((lib, name, end - off), []):
             p = off + rel
-            if (value[p - 8:p - 4] != b'\x08\x00\xe0\x03' or mask[p - 8:p] != b'\xff' * 8):
+            if (value[p - 8:p - 4] != b'\x08\x00\xe0\x03' or mask[p - 8:p - 4] != b'\xff' * 4):
                 raise ValueError('static label %s: no fixed jr ra before +%#x' % (sub, rel))
             extra.append((p, sub))
     return sorted(set(labels) | set(extra))
@@ -249,18 +273,32 @@ def function_signatures(root, libs):
             OBJECT_LAYOUT[obj_key] = sorted([(off, name) for off, name in labels] +
                                             [(off, name) for off, name, _ in whole])
             spans = [(off, name, labels[i + 1][0] if i + 1 < len(labels) else len(value))
-                     for i, (off, name) in enumerate(labels)] + whole
+                     for i, (off, name) in enumerate(labels)]
+            # A head too small to be its own body stays only inside the whole one.
+            heads = {(off, name) for off, name, end in whole
+                     if (lib, name, end - off) in STATIC_WHOLE_ONLY_HEAD}
+            spans = [x for x in spans if (x[0], x[1]) not in heads] + whole
+            OBJECT_LAYOUT[obj_key] = sorted([(off, name) for off, name, _ in spans])
+            bodies = []
             for off, name, end in spans:
                 if end <= off or off % 4:
                     continue
-                key = (lib, obj['name'], name, value[off:end], mask[off:end], off)
+                bodies.append((off, name, value[off:end], mask[off:end]))
+                wild = MASK_VARIANTS.get((lib, obj['name'], name, end - off, len(value)))
+                if wild:
+                    vm = bytearray(mask[off:end])
+                    for rel in wild:
+                        vm[rel:rel + 4] = b'\0' * 4
+                    vv = bytes(a & b for a, b in zip(value[off:end], vm))
+                    bodies.append((off, name, vv, bytes(vm)))
+            for off, name, bv, bm in bodies:
+                key = (lib, obj['name'], name, bv, bm, off)
                 if key in out:
                     if version not in out[key].versions:
                         out[key].versions.append(version)
                     out[key].obj_keys.add(obj_key)
                 else:
-                    fs = FunctionSig(lib, obj['name'], name, value[off:end], mask[off:end],
-                                     off, obj_key, [version])
+                    fs = FunctionSig(lib, obj['name'], name, bv, bm, off, obj_key, [version])
                     fs.obj_keys = {obj_key}
                     out[key] = fs
     return list(out.values())
