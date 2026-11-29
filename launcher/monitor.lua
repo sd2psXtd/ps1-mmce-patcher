@@ -157,6 +157,7 @@ bp(E.cd_read, 'cd_read', function(r)
   local cur = E.current_lba and word(E.current_lba) or lba or -1
   if E.current_lba and lba and lba ~= cur then log(string.format('NOTE read #%d setloc-tracked lba=%d payload lba=%d', reads + 1, lba, cur)) end
   local count, dst = tonumber(r.GPR.n.a0), tonumber(r.GPR.n.a1)
+  if dst > 0 and dst < 0x00200000 then dst = dst + 0x80000000 end   -- KUSEG-linked game
   -- The hook addresses come from the host's placement mirror; when it does
   -- not match the PS1's placement this breakpoint is elsewhere: ignore
   -- requests that cannot be real instead of reading gigabytes.

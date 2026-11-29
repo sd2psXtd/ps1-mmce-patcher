@@ -104,9 +104,16 @@ int cd_stream_control(uint8_t command, const uint8_t *p, uint8_t *result) {
     case 0x0e:
         if (!p || ((p[0] & 0x30) && mmce_config.stride != 2352)) error = 1;
         else {
+            /* A drive keeps reading through Setmode; the new mode applies
+             * from the sector it reads next. Lilo & Stitch switches to XA
+             * with the filter (0xc8) in the middle of its ReadS stream and
+             * then waits for its ring buffer: stopping here stalled it. The
+             * partial sector is read again in the new size. */
+            int was = active;
             cd_stream_stop();
             sector_bytes = p[0] & 0x20 ? 2340 : (p[0] & 0x10 ? 2328 : 2048);
             xa_enable = p[0] & 0x40;
+            if (was && cd_stream_config.capacity >= sector_bytes) { stream_error = 0; active = 1; }
         }
         break;
     case 6: case 0x1b:
