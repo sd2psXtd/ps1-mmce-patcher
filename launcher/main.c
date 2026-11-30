@@ -631,8 +631,11 @@ static uint32_t kernel_key(void) {
 /* Entry-install cell (payload PV2_REDIRECT_STUB): the kernel word a resident
  * serving a stub module publishes its installer in, read by the module's entry
  * stub. Kept out of every resident; usable only if every image leaves it free. */
-#define PV2_CELL 0x8000fff8u
-static int kernel_cell;   /* the last kernel_ranges() image leaves the cell free */
+#include "payload/kinstall.h"
+#define PV2_CELL PV2_KI_CELL
+/* The last kernel_ranges() image leaves the kernel installer's RAM
+ * [PV2_KI_BASE, 0x80010000) free (game code; residents avoid it themselves). */
+static int kernel_cell;
 static void kernel_ranges(const struct pv2_target *t) {
     kernel_free_count = 0; kernel_cell = 0;
 #ifdef PV2_NO_KERNEL_RAM
@@ -739,7 +742,7 @@ static void kernel_ranges(const struct pv2_target *t) {
         total += kernel_free[i].end - kernel_free[i].start;
     }
     for (uint32_t i = 0; i < kernel_free_count; ++i)
-        if (kernel_free[i].start <= PV2_CELL && kernel_free[i].end >= PV2_CELL + 4u) kernel_cell = 1;
+        if (kernel_free[i].start <= PV2_KI_BASE && kernel_free[i].end >= 0x80010000u) kernel_cell = 1;
     if (kernel_cell) { cut_exact(PV2_CELL & ~15u, PV2_CELL + 8u); total -= 16u; }
     /* The ranges are free only without the BIOS CD driver; the game removes
      * it in libcd's CdInit, which is replaced: remove it now, before any of
@@ -812,7 +815,7 @@ static struct pv2_range share_window;   /* the boot's stack window: never shared
 #define REDIRECT_STUB 4u
 #define LOADER_BOOT 0x100u
 #define LOADER_BOOT_RELAXED 0x200u   /* only the installer clear of the module (payload) */
-static uint8_t entry_module[PV2_REDIRECTS], entry_installer[PV2_REDIRECTS];
+static uint8_t entry_module[PV2_REDIRECTS];
 static uint32_t cell_modules = 1, cur_entry;
 static uint32_t rcut(struct pv2_range *r, uint32_t n, uint32_t cap, uint32_t lo, uint32_t hi) {
     for (uint32_t i = 0, m = n; i < m; ++i) {
@@ -845,7 +848,13 @@ static uint32_t stub_text_reserve(void *ctx, struct pv2_range *r, uint32_t n, ui
             n = rcut(r, n, cap, module_text[entry_module[i]].start, module_text[entry_module[i]].end);
     return n;
 }
-static int relaxed_boot;   /* the boot placement is the relaxed one */
+static int ki_boot, boot_strict;   /* boot placement keeps the kernel installer's RAM free; strict attempt */
+static uint32_t (*boot_live)(void *, struct pv2_range *, uint32_t, uint32_t);
+/* Placements kept out of the kernel installer's RAM. */
+static uint32_t ki_reserve(void *ctx, struct pv2_range *r, uint32_t n, uint32_t cap) {
+    (void)ctx;
+    return rcut(r, n, cap, PV2_KI_BASE, 0x80010000u);
+}
 /* Boot placement that may serve stub modules: clear of their texts and segments. */
 static uint32_t stub_reserve(void *ctx, struct pv2_range *r, uint32_t n, uint32_t cap) {
     (void)ctx;
@@ -857,6 +866,13 @@ static uint32_t stub_reserve(void *ctx, struct pv2_range *r, uint32_t n, uint32_
             if (module_seg[m][k].end > module_seg[m][k].start) n = rcut(r, n, cap, module_seg[m][k].start, module_seg[m][k].end);
     }
     return n;
+}
+/* Boot attempts with stub modules: the caller's own reservation, the kernel
+ * installer's RAM, and the stub modules (texts and segments, or texts only). */
+static uint32_t boot_reserve(void *ctx, struct pv2_range *r, uint32_t n, uint32_t cap) {
+    if (boot_live) n = boot_live(ctx, r, n, cap);
+    n = ki_reserve(ctx, r, n, cap);
+    return boot_strict ? stub_reserve(ctx, r, n, cap) : stub_text_reserve(ctx, r, n, cap);
 }
 static const char SHARE_FAILED[] = "SHARED RESIDENT DOES NOT FIT";
 /* a := a intersected with b (at most cap pieces). */
@@ -1014,18 +1030,6 @@ struct resident_context { const struct pv2_target *target; uint16_t modules; };
 static uint32_t resident_exclude_modules(void *ctx, struct pv2_range *ranges, uint32_t count, uint32_t cap) {
     const struct resident_context *c = ctx;
     return avoid_modules(c->target, c->modules, ranges, count, cap);
-}
-/* Module resident with the entry installer: its closure only in the module's
- * own text (never where another module's segments go). */
-static uint32_t own_text_exclude(void *ctx, struct pv2_range *r, uint32_t count, uint32_t cap) {
-    const struct pv2_target *t = ((const struct resident_context *)ctx)->target;
-    count = resident_exclude_modules(ctx, r, count, cap);
-    for (uint32_t i = 0; i < count; ++i) {
-        if (r[i].start < t->base) r[i].start = t->base;
-        if (r[i].end > t->base + t->size) r[i].end = t->base + t->size;
-        if (r[i].end < r[i].start) r[i].end = r[i].start;
-    }
-    return count;
 }
 
 #ifdef PV2_TEST_RESERVE_MODULES
@@ -1517,12 +1521,12 @@ static const char *patch_target(struct pv2_target *t, int mode) {
     use_idle = 0;
 #endif
     if (idle_found < 0) message("VSYNC WAIT AMBIGUOUS - NO IDLE POLL");
-    /* Module: 20 bytes at the end of a dead libcd range for an entry-install
+    /* Module: 28 bytes at the end of a dead libcd range for an entry-install
      * stub (used only if its resident ends up needing segments). */
     t->stub_at = 0;
     for (uint32_t i = 0; t->module && i < layout.range_count && !t->stub_at; ++i) {
-        uint32_t end = layout.ranges[i].end & ~3u, at = end - 20u, clash = 0;
-        if (end < layout.ranges[i].start + 20u || at < t->base || end > t->base + t->size) continue;
+        uint32_t end = layout.ranges[i].end & ~3u, at = end - 28u, clash = 0;
+        if (end < layout.ranges[i].start + 28u || at < t->base || end > t->base + t->size) continue;
         for (uint32_t e = 0; e < resident_hooks.entry_count; ++e)
             if (resident_hooks.entries[e] < end && resident_hooks.entries[e] + 8u > at) clash = 1;
         if (t->entry < end && t->entry + 8u > at) clash = 1;
@@ -1553,31 +1557,26 @@ static const char *patch_target(struct pv2_target *t, int mode) {
 #endif
     int placed;
     int stubs = 0;
-    if (!t->module) { relaxed_boot = 0; stub_boot.start = t->base; stub_boot.end = t->base + t->size; }
+    if (!t->module) { ki_boot = 0; stub_boot.start = t->base; stub_boot.end = t->base + t->size; }
     for (uint32_t i = 0; !t->module && i < redirect.count && i < PV2_REDIRECTS; ++i)
         if (redirect.e[i].flags & REDIRECT_STUB) stubs = 1;
     placed = pv2_resident_place(&request, needed, chunk_addr, &placement);
-    if (!placed && stubs && !sharing && kernel_cell && cell_modules && !request.reserve_live) {
-        /* clear of every stub module, unless that costs more than the plain
-         * placement dropped (idle poll, LoadExec hook) */
+    if (!placed && stubs && kernel_cell && cell_modules) {
+        /* Stub modules: the boot resident keeps the kernel installer's RAM free
+         * (the launcher writes it), clear of the stub modules' texts and
+         * segments if possible (they may return to it), else of their texts
+         * (chain loaders); only if that drops nothing more than the plain
+         * placement (idle poll, LoadExec hook). */
         int idle0 = placement.use_idle, le0 = placement.load_exec;
-        request.reserve_live = stub_reserve; request.mode |= PV2_NEED_ENTRY_INSTALL;
-        placed = pv2_resident_place(&request, needed, chunk_addr, &placement);
-        request.reserve_live = 0;
-        if (!placed && placement.use_idle == idle0 && placement.load_exec == le0) message("RESIDENT CLEAR OF STUB MODULES");
-        else {
-            /* chain loader: the rest may be overwritten when the module starts */
-            uint32_t (*exclude)(void *, struct pv2_range *, uint32_t, uint32_t) = request.exclude_modules;
-            request.reserve_live = stub_text_reserve; request.install_split = 1; request.exclude_modules = stub_reserve;
+        uint32_t (*live)(void *, struct pv2_range *, uint32_t, uint32_t) = request.reserve_live;
+        boot_live = live; request.reserve_live = boot_reserve;
+        for (boot_strict = 1; boot_strict >= 0 && !ki_boot; --boot_strict) {
             placed = pv2_resident_place(&request, needed, chunk_addr, &placement);
-            request.reserve_live = 0; request.install_split = 0; request.exclude_modules = exclude;
-            if (!placed && placement.use_idle == idle0 && placement.load_exec == le0 && !placement.load_exec) {
-                relaxed_boot = 1; message("RESIDENT INSTALLER CLEAR OF STUB MODULES");
-            } else {
-                request.mode &= ~PV2_NEED_ENTRY_INSTALL;
-                placed = pv2_resident_place(&request, needed, chunk_addr, &placement);
-            }
+            if (!placed && placement.use_idle == idle0 && placement.load_exec == le0) ki_boot = 1;
         }
+        request.reserve_live = live;
+        if (!ki_boot) placed = pv2_resident_place(&request, needed, chunk_addr, &placement);
+        else message(boot_strict < 0 ? "RESIDENT CLEAR OF STUB MODULE TEXTS" : "RESIDENT CLEAR OF STUB MODULES");
     }
 #if defined(PV2_TEST_CUE) && defined(PV2_TRACE_PLACEMENT)
     if (!t->module) log_placement_result(&request, &placement, placed);
@@ -1629,20 +1628,21 @@ static const char *patch_target(struct pv2_target *t, int mode) {
         hex_message("  STACK WINDOW ", t->win.end - t->win.start);
         return "NO ROOM FOR RESIDENT";
     }
-    /* Module: the entry installer too (it may then start stub modules loaded by
-     * CdRead), if that drops nothing the plain placement keeps. */
+    /* Module with segments: clear of the kernel installer's RAM (it may then
+     * be a stub module, started after a CdRead load), even at the cost of its
+     * idle poll and uncalled hooks (NHL Powerplay 98's FRONT.EXE: otherwise no
+     * CdRead load of it can start at all); not at the cost of LoadExec. Else
+     * it stays LoadExec-only and no stub module can be used on the disc. */
     t->installer = 0;
-    if (t->module && kernel_cell) {
+    if (t->module && kernel_cell && !request.reserve_live) {
         int idle0 = placement.use_idle, le0 = placement.load_exec;
-        request.mode |= PV2_NEED_ENTRY_INSTALL; request.install_split = 1; request.exclude_modules = own_text_exclude;
+        request.reserve_live = ki_reserve;
         placed = pv2_resident_place(&request, needed, chunk_addr, &placement);
-        request.install_split = 0; request.exclude_modules = resident_exclude_modules;
-        if (!placed && placement.use_idle == idle0 && placement.load_exec == le0) t->installer = 1;
-        else {
-            request.mode &= ~PV2_NEED_ENTRY_INSTALL;
-            placed = pv2_resident_place(&request, needed, chunk_addr, &placement);
-            if (placed) return "NO ROOM FOR RESIDENT";
-        }
+        request.reserve_live = 0;
+        (void)idle0;
+        if (!placed && placement.load_exec == le0) t->installer = 1;
+        else if (pv2_resident_place(&request, needed, chunk_addr, &placement)) return "NO ROOM FOR RESIDENT";
+        else placed = 0;
     }
     t->in_libcd = placement.in_libcd;
     use_idle = use_idle && placement.use_idle;   /* the boot's own VSync wait (sharing may need the thunk only) */
@@ -1654,8 +1654,7 @@ static const char *patch_target(struct pv2_target *t, int mode) {
      * module's text and segments, and the cell free for every image. */
     for (uint32_t i = 0; !t->module && i < redirect.count && i < PV2_REDIRECTS; ++i) {
         redirect.e[i].flags &= ~(LOADER_BOOT | LOADER_BOOT_RELAXED);
-        if (!boot_may_serve(i) || !kernel_cell || !cell_modules ||
-            !pv2_payload_address(&payload->entry_install, needed, chunk_addr)) continue;
+        if (!boot_may_serve(i) || !ki_boot) continue;
         int clear = 1;
         for (uint32_t c = 0; c <= payload->chunk_count && clear; ++c) {
             uint32_t a = c < payload->chunk_count ? chunk_addr[c] : placement.scratch;
@@ -1663,9 +1662,9 @@ static const char *patch_target(struct pv2_target *t, int mode) {
             if (size && !clear_of_entry(i, a, a + size)) clear = 0;
         }
         if (clear) { redirect.e[i].flags |= LOADER_BOOT; hex_message("BOOT MAY LOAD STUB MODULE, ENTRY ", i); continue; }
-        /* relaxed: every piece clear of the module's text (the installer closure
-         * was placed clear of its segments too) */
-        clear = relaxed_boot;
+        /* relaxed: every piece clear of the module's text (the module may then
+         * not return: the kernel installer traps that) */
+        clear = 1;
         uint32_t m = entry_module[i];
         for (uint32_t c = 0; c <= payload->chunk_count && clear; ++c) {
             uint32_t a = c < payload->chunk_count ? chunk_addr[c] : placement.scratch;
@@ -1886,8 +1885,7 @@ static const char *patch_target(struct pv2_target *t, int mode) {
     uint32_t info = pv2_payload_address(&payload->image_info, needed, chunk_addr);
     if (info) {
         tput32(t, info, t->module ? cur_entry + 1u : 0u);
-        tput32(t, info + 4u, kernel_cell && (t->module || cell_modules) ? PV2_CELL : 0u);
-        tput32(t, info + 8u, pv2_payload_address(&payload->entry_install, needed, chunk_addr));
+        tput32(t, info + 4u, kernel_cell && (t->module || ki_boot) ? PV2_CELL : 0u);
     }
     uint32_t disc = pv2_payload_address(&payload->disc_config, needed, chunk_addr);
     if (disc) {
@@ -1907,6 +1905,30 @@ static const char *patch_target(struct pv2_target *t, int mode) {
         tput32(t, disc + 12, data_sectors); tput32(t, disc + 16, boot_region(boot_name));
         tput32(t, disc + 416, scratch); tput32(t, disc + 420, scratch_bytes);
         for (uint32_t b = 0; b < scratch_bytes; b += 4) tput32(t, scratch + b, 0);
+    }
+    if (!t->module) {
+        /* Kernel installer for stub modules (payload/kinstall.c): blob from the
+         * payload file, its parameters, then the cell (0: no installer). */
+        volatile uint32_t *cell = (volatile uint32_t *)(uintptr_t)PV2_CELL;
+        cell[0] = cell[1] = 0;
+        if (ki_boot) {
+            struct file kf = {payload_bus, payload_slot, 0}; uint8_t kres = 0xff;
+            if (mmce_fs_open_file(payload_bus, payload_slot, 0, payload_name, &kf.fd, &kres) || kres ||
+                read_file(&kf, PV2_KI_FILE_OFFSET, (void *)(uintptr_t)PV2_KI_BASE, PV2_KI_SIZE) || close_file(&kf))
+                return "KERNEL INSTALLER READ FAILED";
+            volatile struct pv2_ki_params *kp = (volatile struct pv2_ki_params *)(uintptr_t)PV2_KI_PARAMS;
+            kp->slot = g.slot; kp->pack_fd = g.pack_fd;
+            for (uint32_t i = 0; i < 4; ++i) kp->vector[i] = *(volatile uint32_t *)(uintptr_t)(0x80000080u + 4u * i);
+            for (uint32_t i = 0; i < 5; ++i) kp->config[i] = *(const uint32_t *)(uintptr_t)at_target(t, config + 4u * i);
+            for (uint32_t i = 0; i < 4; ++i) kp->session[i] = *(const uint32_t *)(uintptr_t)at_target(t, session + 4u * i);
+            for (uint32_t i = 0; i < redirect.count && i < PV2_KI_ENTRIES; ++i)
+                if (redirect.e[i].flags & REDIRECT_STUB) {
+                    kp->e[i].pack_offset = redirect.e[i].pack_offset;
+                    kp->e[i].config_off = redirect.e[i].config_off; kp->e[i].session_off = redirect.e[i].session_off;
+                }
+            cell[0] = PV2_KI_BASE;
+            message("KERNEL INSTALLER FOR STUB MODULES");
+        }
     }
     if (t->module)
         for (uint32_t i = 0; i < plan.count; ++i) tput32(t, plan.entries[i].address, patch_plan_word(&plan.entries[i]));
@@ -2231,7 +2253,6 @@ static void build_pack(uint32_t boot_lba) {
         e->config_off = e->session_off = 0; e->flags = 1; /* refused until patched */
         e->name_hash = modules[m].hash; e->hi_addr = e->hi_size = 0;
         entry_module[redirect.count - 1] = (uint8_t)m; cur_entry = redirect.count - 1;
-        entry_installer[redirect.count - 1] = 0;
         redirect_table_off[redirect.count - 1] = 0;
         ++kept;
         if (base < 0x80010000u || base >= 0x80200000u || tsize > 0x80200000u - base || (tsize & 3u) ||
@@ -2284,7 +2305,6 @@ static void build_pack(uint32_t boot_lba) {
             ++shared_count;
         } else {
             e->flags = 0;
-            entry_installer[redirect.count - 1] = (uint8_t)t.installer;
             if (t.seg_count) {
                 /* blob: count, (address, bytes) x MODULE_SEGS, segment bytes */
                 e->flags = 2; /* LoadExec only */
@@ -2305,15 +2325,17 @@ static void build_pack(uint32_t boot_lba) {
                 e->hi_addr = 0; e->hi_size = at;
                 /* Entry-install stub: CdRead loads of this module install its
                  * segments when it starts (payload pv2_entry_install). */
-                if (t.stub_at && t.seg_count < MODULE_SEGS && pc0 >= base && pc0 + 8u <= base + tsize && !(pc0 & 3u) &&
-                    (pc0 + 8u <= t.stub_at || pc0 >= t.stub_at + 20u)) {
+                if (!t.installer) cell_modules = 0;   /* its segments may take the installer's RAM */
+                if (t.stub_at && t.installer && t.seg_count < MODULE_SEGS && pc0 >= base && pc0 + 8u <= base + tsize &&
+                    !(pc0 & 3u) && (pc0 + 8u <= t.stub_at || pc0 >= t.stub_at + 28u)) {
                     uint8_t *stub = buf + 2048u + (t.stub_at - base);
                     wput32(out + 4u + 8u * (MODULE_SEGS - 1u), le32(buf + eo));        /* original entry words */
                     wput32(out + 8u + 8u * (MODULE_SEGS - 1u), le32(buf + eo + 4u));
                     wput32(stub, 0x3c190000u | ((PV2_CELL + 0x8000u) >> 16));          /* lui t9,hi(cell) */
                     wput32(stub + 4u, 0x8f390000u | (PV2_CELL & 0xffffu));             /* lw t9,lo(cell)(t9) */
                     wput32(stub + 8u, 0x34180000u | (redirect.count - 1u));            /* ori t8,zero,entry */
-                    wput32(stub + 12u, 0x03200008u); wput32(stub + 16u, 0);            /* jr t9; nop */
+                    wput32(stub + 12u, 0x1320ffffu); wput32(stub + 16u, 0);            /* no installer: halt here */
+                    wput32(stub + 20u, 0x03200008u); wput32(stub + 24u, 0);            /* jr t9; nop */
                     wput32(buf + eo, 0x08000000u | ((t.stub_at >> 2) & 0x03ffffffu)); wput32(buf + eo + 4u, 0);
                     e->flags |= REDIRECT_STUB;
                     message("MODULE ENTRY INSTALLS ITS SEGMENTS (CDREAD LOADS)");
@@ -2355,7 +2377,7 @@ static void build_pack(uint32_t boot_lba) {
         uint32_t mi = entry_module[i];
         for (uint32_t j = 0; j < redirect.count; ++j) {
             uint32_t mj = entry_module[j];
-            int ok = j != i && entry_installer[j] && !(redirect.e[j].flags & 1u) && !shared[j].count &&
+            int ok = j != i && !(redirect.e[j].flags & 1u) && !shared[j].count &&
                 (module_text[mj].end <= module_text[mi].start || module_text[mj].start >= module_text[mi].end);
             for (uint32_t k = 0; ok && k < MODULE_SEGS; ++k) {
                 struct pv2_range a = module_seg[mj][k], b = module_seg[mi][k];

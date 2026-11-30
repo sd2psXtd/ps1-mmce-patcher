@@ -31,11 +31,10 @@ extern uint8_t PV2_PLACE_WORK[];
 static struct place_work work;
 #endif
 #define load_exec_keep work.keep
-static void load_exec_closure(const struct pv2_payload *p, int load_exec, int install) {
+static void load_exec_closure(const struct pv2_payload *p) {
     int changed;
     for (uint32_t i = 0; i < PV2_MAX_CHUNKS; ++i) load_exec_keep[i] = 0;
-    if (load_exec && p->load_exec.chunk < p->chunk_count) load_exec_keep[p->load_exec.chunk] = 1;
-    if (install && p->entry_install.chunk < p->chunk_count) load_exec_keep[p->entry_install.chunk] = 1;
+    if (p->load_exec.chunk < p->chunk_count) load_exec_keep[p->load_exec.chunk] = 1;
     do {
         changed = 0;
         for (uint32_t i = 0; i < p->reloc_count; ++i) {
@@ -100,8 +99,8 @@ int pv2_resident_place(const struct pv2_resident_request *r, uint8_t needed[PV2_
             for (uint32_t i = 0; i < na; ++i) all[i] = ranges[i];
             if (r->reserve_live) na = r->reserve_live(r->context, all, na, CAP);
             int placed;
-            if (result->load_exec || r->install_split) {
-                load_exec_closure(r->payload, result->load_exec, r->install_split);
+            if (result->load_exec) {
+                load_exec_closure(r->payload);
                 for (uint32_t i = 0; i < na; ++i) safe[i] = all[i];
                 uint32_t ns = r->exclude_modules ? r->exclude_modules(r->context, safe, na, CAP) : na;
                 placed = !place_split(r->payload, needed, safe, ns, all, na, CAP,
