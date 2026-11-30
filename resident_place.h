@@ -39,6 +39,9 @@ struct pv2_resident_request {
     uint32_t kernel_count;
     struct pv2_range window;
     int mode, use_idle, load_exec, allow_window;
+    /* Place the entry installer's closure (payload entry_install, mode
+     * PV2_NEED_ENTRY_INSTALL) like LoadExec's: clear of modules (exclude_modules). */
+    int install_split;
     uint32_t scratch_bytes;
     /* Remove live module ranges from every allocation pass, including scratch.
      * The callback edits ranges in place and returns their new count (<= cap). */

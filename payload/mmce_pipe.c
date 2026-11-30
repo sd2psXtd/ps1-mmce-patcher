@@ -716,6 +716,10 @@ int crash_mmce_prefetch(unsigned slot, uint8_t fd, uint32_t offset, void *destin
  * resident of the module in entry k. */
 #define PV2_REDIRECT_STUB 4u
 #define PV2_LOADER_BOOT 0x100u
+/* Boot resident with only its installer clear of the module (chain loaders):
+ * the install may overwrite the rest of it, so the module must not return to
+ * it: its return address becomes a halt loop (fail closed). */
+#define PV2_LOADER_BOOT_RELAXED 0x200u
 /* This image's identity (0: boot, k + 1: module in entry k) and the kernel
  * word the serving resident publishes pv2_entry_install in (0: none). Written
  * by the launcher per image; not a fixup. */
@@ -724,7 +728,7 @@ volatile struct pv2_image_info pv2_image_info;
 static int loader_allowed(uint32_t flags) {
     uint32_t id = pv2_image_info.id;
     if (!pv2_image_info.cell || !pv2_image_info.install || (flags & PV2_REDIRECT_REFUSED) || !(flags & PV2_REDIRECT_STUB)) return 0;
-    return id ? (int)((flags >> (15u + id)) & 1u) : (flags & PV2_LOADER_BOOT) != 0;
+    return id ? (int)((flags >> (15u + id)) & 1u) : (flags & (PV2_LOADER_BOOT | PV2_LOADER_BOOT_RELAXED)) != 0;
 }
 /* hi_size: bytes of the module's resident outside its text (reclaimed kernel
  * RAM, high window), stored in the pack right after the text (file offset
@@ -864,7 +868,7 @@ static int install_segs(const volatile struct pv2_redirect_entry *e, uint32_t t_
 /* Called by a stub entry (v2_idle.S pv2_entry_install, t8 = entry index):
  * the module's text is in place (CdRead), its segments are not. Returns the
  * entry address to continue at, 0 on failure (the caller stalls). */
-uint32_t pv2_entry_install_c(uint32_t index) {
+uint32_t pv2_entry_install_c(uint32_t index, uint32_t *ra_slot) {
     uint32_t hdr[19], seg[1u + 2u * MODULE_SEGS];
     if (index >= pv2_redirect.count || index >= PV2_REDIRECTS) return 0;
     const volatile struct pv2_redirect_entry *e = &pv2_redirect.e[index];
@@ -874,7 +878,13 @@ uint32_t pv2_entry_install_c(uint32_t index) {
         pack_read(e->pack_offset + 2048u + hdr[7], (uint8_t *)seg, sizeof seg) ||
         !seg[0] || seg[0] >= MODULE_SEGS) return 0;
     pv2_irq_detach();   /* this resident stops here; the module's hooks the vector itself */
+    uint32_t jump = *(volatile uint32_t *)(uintptr_t)hdr[4];   /* j stub (restored below) */
     if (install_segs(e, hdr[7], seg, hdr[4])) return 0;
+    if (!pv2_image_info.id && !(e->flags & PV2_LOADER_BOOT)) {
+        volatile uint32_t *stub = (volatile uint32_t *)(uintptr_t)((hdr[4] & 0xf0000000u) | ((jump & 0x03ffffffu) << 2));
+        stub[0] = 0x1000ffffu; stub[1] = 0;           /* b . ; nop */
+        *ra_slot = (uint32_t)(uintptr_t)stub;
+    }
     bios_a0(0x44, 0, 0, 0);                         /* FlushCache */
     return hdr[4];
 }

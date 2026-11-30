@@ -101,6 +101,7 @@ pv2_entry_install:
     sw $gp,36($sp)
     sw $v0,40($sp)
     sw $v1,44($sp)
+    addiu $a1,$sp,32
     jal pv2_entry_install_c
     move $a0,$t8
     move $t9,$v0

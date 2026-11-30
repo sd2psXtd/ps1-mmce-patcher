@@ -22,10 +22,11 @@ static uint32_t range_cut(struct pv2_range *r, uint32_t n, uint32_t cap, uint32_
  * (pv2_load_exec and everything it references): only these must stay clear
  * of the modules; the rest of the resident is dead once the module starts. */
 static uint8_t load_exec_keep[PV2_MAX_CHUNKS];
-static void load_exec_closure(const struct pv2_payload *p) {
+static void load_exec_closure(const struct pv2_payload *p, int load_exec, int install) {
     int changed;
     for (uint32_t i = 0; i < PV2_MAX_CHUNKS; ++i) load_exec_keep[i] = 0;
-    if (p->load_exec.chunk < p->chunk_count) load_exec_keep[p->load_exec.chunk] = 1;
+    if (load_exec && p->load_exec.chunk < p->chunk_count) load_exec_keep[p->load_exec.chunk] = 1;
+    if (install && p->entry_install.chunk < p->chunk_count) load_exec_keep[p->entry_install.chunk] = 1;
     do {
         changed = 0;
         for (uint32_t i = 0; i < p->reloc_count; ++i) {
@@ -79,7 +80,7 @@ int pv2_resident_place(const struct pv2_resident_request *r, uint8_t needed[PV2_
     uint32_t name_count = r->name_count;
     int allow_window = 0, idle_dropped = 0;
     *result = (struct pv2_resident_result){.use_idle = r->use_idle, .load_exec = r->load_exec};
-    if (result->load_exec) load_exec_closure(r->payload);
+
     for (;;) {
         int mode = r->mode | (result->load_exec ? PV2_NEED_LOAD_EXEC : 0) |
                    (result->use_idle ? PV2_NEED_IDLE : 0);
@@ -90,7 +91,8 @@ int pv2_resident_place(const struct pv2_resident_request *r, uint8_t needed[PV2_
             for (uint32_t i = 0; i < na; ++i) all[i] = ranges[i];
             if (r->reserve_live) na = r->reserve_live(r->context, all, na, CAP);
             int placed;
-            if (result->load_exec) {
+            if (result->load_exec || r->install_split) {
+                load_exec_closure(r->payload, result->load_exec, r->install_split);
                 for (uint32_t i = 0; i < na; ++i) safe[i] = all[i];
                 uint32_t ns = r->exclude_modules ? r->exclude_modules(r->context, safe, na, CAP) : na;
                 placed = !place_split(r->payload, needed, safe, ns, all, na, CAP,
