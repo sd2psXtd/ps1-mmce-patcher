@@ -109,7 +109,7 @@ def compile_lto(out, poll_bytes, state, disc, stream=False):
         renames.append('-Dmmce_baud=pv2_worker_baud')   # mmce_pipe.c alias of pv2_session.baud
 
         hooks.update(STREAM_HOOKS)
-        config = CONFIG + RETURN_EXEC
+        config = CONFIG + ['mmce_game_gp'] + RETURN_EXEC
     objs = []
     for name in sources:
         obj = out / (name.stem + '.o')
@@ -335,7 +335,7 @@ def build_variant(out, poll_bytes, name, state, disc, stream):
     config_fields = ['mmce_config', 'pv2_session', 'cd_disc_config', 'mmce_read_impl',
                                    'pv2_base_impl', 'pv2_file_step', 'pv2_sector_step', 'pv2_redirect_step',
                                    'pv2_redirect', 'pv2_load_exec', 'pv2_bios_cd_init', 'cd_idle_poll_thunk',
-                                   'cd_stream_config', 'pv2_irq', 'pv2_reset_callback']
+                                   'cd_stream_config', 'pv2_irq', 'pv2_reset_callback', 'mmce_game_gp']
     desc = '    {"%s", PV2_BYTES(%s_bytes), @FILE_OFFSET@u, %s_chunks, %d, %s_relocs, %d, %s_hooks, %d, %s},' % (
         name, p, p, len(table), p, len(entries), p, len(hooks),
         ', '.join(cfg(n) for n in config_fields + RETURN_EXEC))
