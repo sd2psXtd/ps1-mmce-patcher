@@ -1231,8 +1231,16 @@ int cd_read_sync(int mode, uint8_t *result) {
     pv2_read_end_check();
     return r;
 }
+/* idle_obs_ticks at the previous CdReadSync(1). The idle hook only serves a
+ * read if it runs between polls: NHL Powerplay 98 polls CdReadSync(1) ~1,000
+ * times per frame without reaching its VSync wait, and the hooked wait's
+ * counter (a game variable) stays still while it loads, so the counter
+ * test alone left every poll status-only: the read never moved. */
+static uint32_t sync_idle_seen;
 static int cd_read_sync_impl(int mode, uint8_t *result) {
-    if (mode == 1 && idle_vcount && idle_clock_ok && !read_pumping) {
+    uint32_t idle_ran = idle_obs_ticks != sync_idle_seen;
+    sync_idle_seen = idle_obs_ticks;
+    if (mode == 1 && idle_ran && idle_vcount && idle_clock_ok && !read_pumping) {
         int c = *idle_vcount;
         if (c - idle_obs <= 1 && c - idle_last_step <= 2) {
             read_pumping = 1;                     /* status only, no transfer */
