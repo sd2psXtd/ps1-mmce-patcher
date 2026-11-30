@@ -81,3 +81,41 @@ cd_idle_poll_thunk:
     jr $ra
     nop
 .end cd_idle_poll_thunk
+
+/* Entry of a CdRead-loaded module with segments outside its text (redirect
+ * flags STUB): its entry stub jumps here with t8 = redirect entry index and
+ * every other register as the module's caller left it (a0/a1 argc/argv, ra,
+ * sp, gp). The resident that served the module installs the segments and
+ * restores the entry words (pv2_entry_install_c), then the module starts. A
+ * failed install stalls here (the module must not run without its resident). */
+.section .text.pv2_entry_install,"ax",@progbits
+.globl pv2_entry_install
+.ent pv2_entry_install
+pv2_entry_install:
+    addiu $sp,$sp,-48
+    sw $a0,16($sp)
+    sw $a1,20($sp)
+    sw $a2,24($sp)
+    sw $a3,28($sp)
+    sw $ra,32($sp)
+    sw $gp,36($sp)
+    sw $v0,40($sp)
+    sw $v1,44($sp)
+    jal pv2_entry_install_c
+    move $a0,$t8
+    move $t9,$v0
+    lw $a0,16($sp)
+    lw $a1,20($sp)
+    lw $a2,24($sp)
+    lw $a3,28($sp)
+    lw $ra,32($sp)
+    lw $gp,36($sp)
+    lw $v0,40($sp)
+    lw $v1,44($sp)
+    addiu $sp,$sp,48
+3:
+    beqz $t9,3b
+    nop
+    jr $t9
+    nop
+.end pv2_entry_install

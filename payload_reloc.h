@@ -27,7 +27,9 @@ struct pv2_payload {
     const struct pv2_payload_hook *hooks; uint32_t hook_count;
     struct pv2_symref config, session, disc_config, read_impl, base_impl, file_step, sector_step,
         redirect_step, redirect, load_exec, bios_cd_init, idle_thunk, stream_config, vblank, reset_callback,
-        game_gp;   /* stream: mmce_game_gp (gp for game callbacks from the VBlank worker) */
+        game_gp,   /* stream: mmce_game_gp (gp for game callbacks from the VBlank worker) */
+        image_info,   /* pv2_image_info: image id, entry-install cell (mmce_pipe.c) */
+        entry_install;   /* pv2_entry_install (v2_idle.S), root with PV2_NEED_ENTRY_INSTALL */
 #ifdef PV2_TEST_RETURN_EXEC
     struct pv2_symref returning_exec, irq_entry, exec_manifest;
 #endif
@@ -43,6 +45,7 @@ struct pv2_range { uint32_t start, end; };
 #define PV2_NEED_LOAD_EXEC 4  /* BIOS LoadExec replacement (with REDIRECT) */
 #define PV2_NEED_IDLE 8       /* VSync wait idle-poll thunk */
 #define PV2_NEED_STREAM 16    /* stream variant: cd_stream_config (buffer set by the launcher) */
+#define PV2_NEED_ENTRY_INSTALL 64   /* serves stub modules (payload PV2_REDIRECT_STUB) */
 #ifdef PV2_TEST_RETURN_EXEC
 #define PV2_NEED_RETURN_EXEC 32
 #endif

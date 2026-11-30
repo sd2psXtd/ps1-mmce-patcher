@@ -31,6 +31,7 @@ uint32_t pv2_payload_needed(const struct pv2_payload *p, const uint16_t *names, 
     if (mode & PV2_NEED_LOAD_EXEC) { cfg[roots++] = &p->load_exec; cfg[roots++] = &p->bios_cd_init; }
     if (mode & PV2_NEED_IDLE) cfg[roots++] = &p->idle_thunk;
     if (mode & PV2_NEED_STREAM) { cfg[roots++] = &p->stream_config; cfg[roots++] = &p->vblank; }
+    if (mode & PV2_NEED_ENTRY_INSTALL) cfg[roots++] = &p->entry_install;
 #ifdef PV2_TEST_RETURN_EXEC
     if (mode & PV2_NEED_RETURN_EXEC) cfg[roots++] = &p->returning_exec;
 #endif
