@@ -560,6 +560,12 @@ static void apply_game_conf(void) {
     bios_a0(0x9d, (uint32_t)(uintptr_t)&ev, (uint32_t)(uintptr_t)&tcb, (uint32_t)(uintptr_t)&stack);
     if (ev != cnf_event || tcb != cnf_tcb) {
         bios_a0(0x9c, cnf_event, cnf_tcb, want_stack);
+        /* SetConf reinitialises the kernel, root counters included: on a real
+         * BIOS the next MMCE reads then failed (MiSTer .150: every game stopped
+         * at ISO VOLUME DESCRIPTOR READ FAILED). Timer 2 is the MMCE library's
+         * clock (util_time: CPU/8); set it up again, and mask interrupts as at start. */
+        util_time_init();
+        *(volatile uint16_t *)0xbf801074 = 0; *(volatile uint32_t *)0xbf801070 = 0;
         hex_message("KERNEL CONF SET, EVENT ", cnf_event);
     }
 }
