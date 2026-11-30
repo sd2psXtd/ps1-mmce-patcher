@@ -749,7 +749,9 @@ static void kernel_ranges(const struct pv2_target *t) {
     }
     for (uint32_t i = 0; i < kernel_free_count; ++i)
         if (kernel_free[i].start <= PV2_KI_BASE && kernel_free[i].end >= 0x80010000u) kernel_cell = 1;
+#ifndef PV2_TEST_NO_CELL_CUT
     if (kernel_cell) { cut_exact(PV2_CELL & ~15u, PV2_CELL + 8u); total -= 16u; }
+#endif
     /* The ranges are free only without the BIOS CD driver; the game removes
      * it in libcd's CdInit, which is replaced: remove it now, before any of
      * the resident lands there (its interrupt handler and buffers would
@@ -822,7 +824,7 @@ static struct pv2_range share_window;   /* the boot's stack window: never shared
 #define LOADER_BOOT 0x100u
 #define LOADER_BOOT_RELAXED 0x200u   /* only the installer clear of the module (payload) */
 static uint8_t entry_module[PV2_REDIRECTS];
-static uint32_t cell_modules = 1, cur_entry;
+static uint32_t cell_modules = 1;
 static uint32_t rcut(struct pv2_range *r, uint32_t n, uint32_t cap, uint32_t lo, uint32_t hi) {
     for (uint32_t i = 0, m = n; i < m; ++i) {
         if (hi <= r[i].start || lo >= r[i].end) continue;
@@ -831,14 +833,6 @@ static uint32_t rcut(struct pv2_range *r, uint32_t n, uint32_t cap, uint32_t lo,
         else r[i].start = hi < r[i].end ? hi : r[i].end;
     }
     return n;
-}
-/* [lo, hi) misses the text and segments of the module in redirect entry i. */
-static int clear_of_entry(uint32_t i, uint32_t lo, uint32_t hi) {
-    uint32_t m = entry_module[i];
-    if (lo < module_text[m].end && hi > module_text[m].start) return 0;
-    for (uint32_t k = 0; k < MODULE_SEGS; ++k)
-        if (module_seg[m][k].end > module_seg[m][k].start && lo < module_seg[m][k].end && hi > module_seg[m][k].start) return 0;
-    return 1;
 }
 static struct pv2_range stub_boot;   /* the boot's text: stub modules loaded over it are not its to serve */
 static int boot_may_serve(uint32_t i) {
@@ -1576,13 +1570,12 @@ static const char *patch_target(struct pv2_target *t, int mode) {
         int idle0 = placement.use_idle, le0 = placement.load_exec;
         uint32_t (*live)(void *, struct pv2_range *, uint32_t, uint32_t) = request.reserve_live;
         boot_live = live; request.reserve_live = boot_reserve;
-        for (boot_strict = 1; boot_strict >= 0 && !ki_boot; --boot_strict) {
-            placed = pv2_resident_place(&request, needed, chunk_addr, &placement);
-            if (!placed && placement.use_idle == idle0 && placement.load_exec == le0) ki_boot = 1;
-        }
+        boot_strict = 0;   /* clear of the stub modules' texts; the installer traps their return */
+        placed = pv2_resident_place(&request, needed, chunk_addr, &placement);
+        if (!placed && placement.use_idle == idle0 && placement.load_exec == le0) ki_boot = 1;
         request.reserve_live = live;
         if (!ki_boot) placed = pv2_resident_place(&request, needed, chunk_addr, &placement);
-        else message(boot_strict < 0 ? "RESIDENT CLEAR OF STUB MODULE TEXTS" : "RESIDENT CLEAR OF STUB MODULES");
+        else message("RESIDENT CLEAR OF STUB MODULE TEXTS");
     }
 #if defined(PV2_TEST_CUE) && defined(PV2_TRACE_PLACEMENT)
     if (!t->module) log_placement_result(&request, &placement, placed);
@@ -1661,23 +1654,16 @@ static const char *patch_target(struct pv2_target *t, int mode) {
     for (uint32_t i = 0; !t->module && i < redirect.count && i < PV2_REDIRECTS; ++i) {
         redirect.e[i].flags &= ~(LOADER_BOOT | LOADER_BOOT_RELAXED);
         if (!boot_may_serve(i) || !ki_boot) continue;
+        /* every piece clear of the module's text (the module may not return:
+         * the kernel installer traps that) */
         int clear = 1;
-        for (uint32_t c = 0; c <= payload->chunk_count && clear; ++c) {
-            uint32_t a = c < payload->chunk_count ? chunk_addr[c] : placement.scratch;
-            uint32_t size = c < payload->chunk_count ? (needed[c] ? payload->chunks[c].size : 0u) : scratch_bytes + tramp_bytes;
-            if (size && !clear_of_entry(i, a, a + size)) clear = 0;
-        }
-        if (clear) { redirect.e[i].flags |= LOADER_BOOT; hex_message("BOOT MAY LOAD STUB MODULE, ENTRY ", i); continue; }
-        /* relaxed: every piece clear of the module's text (the module may then
-         * not return: the kernel installer traps that) */
-        clear = 1;
         uint32_t m = entry_module[i];
         for (uint32_t c = 0; c <= payload->chunk_count && clear; ++c) {
             uint32_t a = c < payload->chunk_count ? chunk_addr[c] : placement.scratch;
             uint32_t size = c < payload->chunk_count ? (needed[c] ? payload->chunks[c].size : 0u) : scratch_bytes + tramp_bytes;
             if (size && a < module_text[m].end && a + size > module_text[m].start) clear = 0;
         }
-        if (clear) { redirect.e[i].flags |= LOADER_BOOT_RELAXED; hex_message("BOOT MAY START STUB MODULE (NO RETURN), ENTRY ", i); }
+        if (clear) { redirect.e[i].flags |= LOADER_BOOT; hex_message("BOOT MAY START STUB MODULE, ENTRY ", i); }
     }
     /* Fail closed: no two placed pieces (chunks, extra block) may overlap. */
     for (uint32_t c = 0; c <= payload->chunk_count; ++c) {
@@ -1883,15 +1869,14 @@ static const char *patch_target(struct pv2_target *t, int mode) {
         uint32_t table = pv2_payload_address(&payload->redirect, needed, chunk_addr);
         if (!rstep || !base_at || !table) return "PAYLOAD REDIRECT MISSING";
         tput32(t, impl_at, rstep); tput32(t, base_at, step);
+        /* this resident's copy: the stub modules it may serve get flags 0 */
         for (uint32_t w = 0; w < sizeof redirect / 4u; ++w) tput32(t, table + 4u * w, ((uint32_t *)&redirect)[w]);
+        for (uint32_t i = 0; !t->module && i < redirect.count; ++i)
+            if (redirect.e[i].flags & LOADER_BOOT)
+                tput32(t, table + 4u + i * sizeof redirect.e[0] + offsetof(struct pv2_redirect_entry, flags), 0);
         t->redirect_at = table;
     } else {
         tput32(t, impl_at, step);
-    }
-    uint32_t info = pv2_payload_address(&payload->image_info, needed, chunk_addr);
-    if (info) {
-        tput32(t, info, t->module ? cur_entry + 1u : 0u);
-        tput32(t, info + 4u, kernel_cell && (t->module || ki_boot) ? PV2_CELL : 0u);
     }
     uint32_t disc = pv2_payload_address(&payload->disc_config, needed, chunk_addr);
     if (disc) {
@@ -2258,7 +2243,7 @@ static void build_pack(uint32_t boot_lba) {
         e->lba = modules[m].lba; e->count = (total + 2047u) / 2048u; e->pack_offset = pack_off;
         e->config_off = e->session_off = 0; e->flags = 1; /* refused until patched */
         e->name_hash = modules[m].hash; e->hi_addr = e->hi_size = 0;
-        entry_module[redirect.count - 1] = (uint8_t)m; cur_entry = redirect.count - 1;
+        entry_module[redirect.count - 1] = (uint8_t)m;
         redirect_table_off[redirect.count - 1] = 0;
         ++kept;
         if (base < 0x80010000u || base >= 0x80200000u || tsize > 0x80200000u - base || (tsize & 3u) ||
@@ -2404,7 +2389,11 @@ static void build_pack(uint32_t boot_lba) {
             hex_message("  ERROR / RESULT ", ((uint32_t)(se & 0xffff) << 16) | result);
             die("PACK TABLE SEEK FAILED");
         }
-        if (write_all(fd, (const uint8_t *)&redirect, sizeof redirect)) {
+        /* module i's copy: the stub modules it may serve (bit 16 + i) get flags 0 */
+        static __typeof__(redirect) copy;
+        copy = redirect;
+        for (uint32_t k = 0; k < copy.count; ++k) if ((copy.e[k].flags >> (16u + i)) & 1u) copy.e[k].flags = 0;
+        if (write_all(fd, (const uint8_t *)&copy, sizeof copy)) {
             hex_message("PACK TABLE WRITE ERROR ", write_fail);
             die("PACK TABLE WRITE FAILED");
         }

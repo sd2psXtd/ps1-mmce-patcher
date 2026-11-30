@@ -181,7 +181,7 @@ static uint32_t install(uint32_t index, uint32_t *ra_slot) {
         off += len;
     }
     R32(pc0) = seg[1u + 2u * (PV2_KI_SEGS - 1u)]; R32(pc0 + 4u) = seg[2u + 2u * (PV2_KI_SEGS - 1u)];
-    if (!R32(PV2_KI_CELL + 4u)) {   /* the loader may be overwritten: no return into it */
+    {   /* the loader may be overwritten by the segments: no return into it */
         uint32_t stub = (pc0 & 0xf0000000u) | ((jump & 0x03ffffffu) << 2);
         R32(stub) = 0x1000ffffu; R32(stub + 4u) = 0;
         *ra_slot = stub;

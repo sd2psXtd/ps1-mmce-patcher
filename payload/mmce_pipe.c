@@ -711,26 +711,13 @@ int crash_mmce_prefetch(unsigned slot, uint8_t fd, uint32_t offset, void *destin
  * code: lui t9; lw t9,cell; ori t8,zero,index; 1: beqz t9,1b; nop; jr t9; nop)
  * that calls the kernel installer (payload/kinstall.c, fixed in reserved
  * kernel RAM): it installs the module's segments and restores its two entry
- * words (kept in the last segment slot of the blob). Served by CdRead only to residents the launcher found
- * clear of the module's text and segments: bit 8 the boot's, bit 16 + k the
- * resident of the module in entry k. */
+ * words (kept in the last segment slot of the blob). The launcher's loader
+ * bits (8: boot, 16 + k: module k) say which residents may serve it by
+ * CdRead; each such resident's own table copy has the entry's flags 0. */
 #define PV2_REDIRECT_STUB 4u
-#define PV2_LOADER_BOOT 0x100u
-/* Boot resident with only its installer clear of the module (chain loaders;
- * module loaders, bits 16 + k, are always of this kind):
- * the install may overwrite the rest of it, so the module must not return to
- * it: its return address becomes a halt loop (fail closed). */
-#define PV2_LOADER_BOOT_RELAXED 0x200u
-/* This image's identity (0: boot, k + 1: module in entry k) and the kernel
- * word the serving resident publishes pv2_entry_install in (0: none). Written
- * by the launcher per image; not a fixup. */
-struct pv2_image_info { uint32_t id, cell; };
-volatile struct pv2_image_info pv2_image_info;
-static int loader_allowed(uint32_t flags) {
-    uint32_t id = pv2_image_info.id;
-    if (!pv2_image_info.cell || (flags & PV2_REDIRECT_REFUSED) || !(flags & PV2_REDIRECT_STUB)) return 0;
-    return id ? (int)((flags >> (15u + id)) & 1u) : (flags & (PV2_LOADER_BOOT | PV2_LOADER_BOOT_RELAXED)) != 0;
-}
+/* A stub module this resident may serve has flags 0 in its own table copy
+ * (the launcher writes one per image): served like any module; any other
+ * flagged entry is refused. */
 /* hi_size: bytes of the module's resident outside its text (reclaimed kernel
  * RAM, high window), stored in the pack right after the text (file offset
  * 2048 + t_size) as: segment count, (address, bytes) x MODULE_SEGS, segment bytes.
@@ -766,12 +753,7 @@ int pv2_redirect_step(unsigned slot, uint8_t fd, uint32_t offset, void *destinat
 #ifdef PV2_TEST_RETURN_EXEC
             if (e->flags && e->flags != PV2_REDIRECT_RETURNING) return MMCE_FS_REPLY;
 #else
-            if (e->flags) {
-                if (!loader_allowed(e->flags)) return MMCE_FS_REPLY;
-                /* the kernel installer (payload/kinstall.c) starts it: may it return here? */
-                ((volatile uint32_t *)(uintptr_t)pv2_image_info.cell)[1] =
-                    !pv2_image_info.id && (e->flags & PV2_LOADER_BOOT);
-            }
+            if (e->flags) return MMCE_FS_REPLY;
 #endif
             if (in < user || in - user >= 2048u) {   /* header / trailer bytes: from the image */
                 uint32_t cut = in < user ? user - in : stride - in;

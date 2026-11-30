@@ -27,8 +27,7 @@ struct pv2_payload {
     const struct pv2_payload_hook *hooks; uint32_t hook_count;
     struct pv2_symref config, session, disc_config, read_impl, base_impl, file_step, sector_step,
         redirect_step, redirect, load_exec, bios_cd_init, idle_thunk, stream_config, vblank, reset_callback,
-        game_gp,   /* stream: mmce_game_gp (gp for game callbacks from the VBlank worker) */
-        image_info;   /* pv2_image_info: image id, kernel installer cell (mmce_pipe.c) */
+        game_gp;   /* stream: mmce_game_gp (gp for game callbacks from the VBlank worker) */
 #ifdef PV2_TEST_RETURN_EXEC
     struct pv2_symref returning_exec, irq_entry, exec_manifest;
 #endif

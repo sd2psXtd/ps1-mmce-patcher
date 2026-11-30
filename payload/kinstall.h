@@ -8,7 +8,7 @@
 /* Reserved kernel RAM [PV2_KI_BASE, 0x80010000), cut from every image's kernel
  * RAM: the blob (code, then ki_params), and the cell at its top. */
 #define PV2_KI_BASE 0x8000f200u   /* 3.5 KiB: ~3 KiB code, ki_params, the cell */
-#define PV2_KI_CELL 0x8000fff8u    /* [0] installer entry (launcher), [1] module may return (resident) */
+#define PV2_KI_CELL 0x8000fff8u    /* installer entry (launcher); 0 = none (the stub halts) */
 #define PV2_KI_SEGS 8u             /* = launcher MODULE_SEGS (pack segment blob) */
 #define PV2_KI_ENTRIES 16u         /* = PV2_REDIRECTS */
 struct pv2_ki_entry { uint32_t pack_offset, config_off, session_off; };   /* pack_offset 0 + config_off 0: none */
