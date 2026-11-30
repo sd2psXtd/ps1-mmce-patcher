@@ -21,7 +21,16 @@ static uint32_t range_cut(struct pv2_range *r, uint32_t n, uint32_t cap, uint32_
 /* Chunks that run while BIOS LoadExec's replacement copies a module
  * (pv2_load_exec and everything it references): only these must stay clear
  * of the modules; the rest of the resident is dead once the module starts. */
-static uint8_t load_exec_keep[PV2_MAX_CHUNKS];
+/* Temporaries (~1.75 KiB). The launcher builds with PV2_PLACE_WORK = the
+ * address of a buffer that is free during placement (its image is full). */
+struct place_work { uint32_t a_addr[PV2_MAX_CHUNKS]; uint8_t keep[PV2_MAX_CHUNKS], a_need[PV2_MAX_CHUNKS], b_need[PV2_MAX_CHUNKS]; };
+#ifdef PV2_PLACE_WORK
+extern uint8_t PV2_PLACE_WORK[];
+#define work (*(struct place_work *)(uintptr_t)PV2_PLACE_WORK)
+#else
+static struct place_work work;
+#endif
+#define load_exec_keep work.keep
 static void load_exec_closure(const struct pv2_payload *p, int load_exec, int install) {
     int changed;
     for (uint32_t i = 0; i < PV2_MAX_CHUNKS; ++i) load_exec_keep[i] = 0;
@@ -39,8 +48,8 @@ static void load_exec_closure(const struct pv2_payload *p, int load_exec, int in
 static int place_split(const struct pv2_payload *p, const uint8_t *needed, struct pv2_range *safe, uint32_t ns,
                        struct pv2_range *all, uint32_t na, uint32_t cap, uint32_t extra,
                        uint32_t *addr, uint32_t *extra_addr) {
-    static uint8_t a_need[PV2_MAX_CHUNKS], b_need[PV2_MAX_CHUNKS];
-    static uint32_t a_addr[PV2_MAX_CHUNKS];
+    uint8_t *a_need = work.a_need, *b_need = work.b_need;
+    uint32_t *a_addr = work.a_addr;
     uint32_t unused;
     for (uint32_t i = 0; i < PV2_MAX_CHUNKS; ++i) {
         a_need[i] = needed[i] && load_exec_keep[i];

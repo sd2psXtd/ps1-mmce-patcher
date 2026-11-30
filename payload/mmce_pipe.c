@@ -716,7 +716,8 @@ int crash_mmce_prefetch(unsigned slot, uint8_t fd, uint32_t offset, void *destin
  * resident of the module in entry k. */
 #define PV2_REDIRECT_STUB 4u
 #define PV2_LOADER_BOOT 0x100u
-/* Boot resident with only its installer clear of the module (chain loaders):
+/* Boot resident with only its installer clear of the module (chain loaders;
+ * module loaders, bits 16 + k, are always of this kind):
  * the install may overwrite the rest of it, so the module must not return to
  * it: its return address becomes a halt loop (fail closed). */
 #define PV2_LOADER_BOOT_RELAXED 0x200u
@@ -880,7 +881,7 @@ uint32_t pv2_entry_install_c(uint32_t index, uint32_t *ra_slot) {
     pv2_irq_detach();   /* this resident stops here; the module's hooks the vector itself */
     uint32_t jump = *(volatile uint32_t *)(uintptr_t)hdr[4];   /* j stub (restored below) */
     if (install_segs(e, hdr[7], seg, hdr[4])) return 0;
-    if (!pv2_image_info.id && !(e->flags & PV2_LOADER_BOOT)) {
+    if (pv2_image_info.id || !(e->flags & PV2_LOADER_BOOT)) {   /* relaxed loader (modules: always) */
         volatile uint32_t *stub = (volatile uint32_t *)(uintptr_t)((hdr[4] & 0xf0000000u) | ((jump & 0x03ffffffu) << 2));
         stub[0] = 0x1000ffffu; stub[1] = 0;           /* b . ; nop */
         *ra_slot = (uint32_t)(uintptr_t)stub;

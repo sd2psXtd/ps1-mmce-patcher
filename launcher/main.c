@@ -91,7 +91,10 @@ static char cue_name[NAME_CAP], boot_name[NAME_CAP], game_id[MMCE_GAME_ID_MAX + 
  * the high window later used by the layout workspace. */
 #define CUE_TEXT_BYTES 8193u
 #define cue_text ((char *)(uintptr_t)0x801f0000u)
-static uint8_t header[2048], reread[4096] __attribute__((aligned(4)));
+static uint8_t header[2048];
+/* Boot re-read buffer; also the placement temporaries (resident_place.c,
+ * PV2_PLACE_WORK) and the shared trampoline words, each at its own time. */
+uint8_t reread[4096] __attribute__((aligned(4)));
 static struct iso disc;
 static uint32_t selected_ack;
 /* The detection workspace (20 KiB) lives between the fallback window and the
@@ -447,6 +450,7 @@ struct pv2_target {
     uint32_t seg_count;
     int shared;            /* out (modules): calls the boot resident through trampolines */
     uint32_t stub_at;      /* out (modules): 20 bytes reserved for an entry-install stub */
+    int installer;         /* out (modules): its resident carries the entry installer */
 };
 /* High window: the low part of the game's Psy-Q stack reserve, between its
  * heap end and $sp minus the stack margin. A game whose start-up is not
@@ -808,7 +812,7 @@ static struct pv2_range share_window;   /* the boot's stack window: never shared
 #define REDIRECT_STUB 4u
 #define LOADER_BOOT 0x100u
 #define LOADER_BOOT_RELAXED 0x200u   /* only the installer clear of the module (payload) */
-static uint8_t entry_module[PV2_REDIRECTS];
+static uint8_t entry_module[PV2_REDIRECTS], entry_installer[PV2_REDIRECTS];
 static uint32_t cell_modules = 1, cur_entry;
 static uint32_t rcut(struct pv2_range *r, uint32_t n, uint32_t cap, uint32_t lo, uint32_t hi) {
     for (uint32_t i = 0, m = n; i < m; ++i) {
@@ -1010,6 +1014,18 @@ struct resident_context { const struct pv2_target *target; uint16_t modules; };
 static uint32_t resident_exclude_modules(void *ctx, struct pv2_range *ranges, uint32_t count, uint32_t cap) {
     const struct resident_context *c = ctx;
     return avoid_modules(c->target, c->modules, ranges, count, cap);
+}
+/* Module resident with the entry installer: its closure only in the module's
+ * own text (never where another module's segments go). */
+static uint32_t own_text_exclude(void *ctx, struct pv2_range *r, uint32_t count, uint32_t cap) {
+    const struct pv2_target *t = ((const struct resident_context *)ctx)->target;
+    count = resident_exclude_modules(ctx, r, count, cap);
+    for (uint32_t i = 0; i < count; ++i) {
+        if (r[i].start < t->base) r[i].start = t->base;
+        if (r[i].end > t->base + t->size) r[i].end = t->base + t->size;
+        if (r[i].end < r[i].start) r[i].end = r[i].start;
+    }
+    return count;
 }
 
 #ifdef PV2_TEST_RESERVE_MODULES
@@ -1613,6 +1629,21 @@ static const char *patch_target(struct pv2_target *t, int mode) {
         hex_message("  STACK WINDOW ", t->win.end - t->win.start);
         return "NO ROOM FOR RESIDENT";
     }
+    /* Module: the entry installer too (it may then start stub modules loaded by
+     * CdRead), if that drops nothing the plain placement keeps. */
+    t->installer = 0;
+    if (t->module && kernel_cell) {
+        int idle0 = placement.use_idle, le0 = placement.load_exec;
+        request.mode |= PV2_NEED_ENTRY_INSTALL; request.install_split = 1; request.exclude_modules = own_text_exclude;
+        placed = pv2_resident_place(&request, needed, chunk_addr, &placement);
+        request.install_split = 0; request.exclude_modules = resident_exclude_modules;
+        if (!placed && placement.use_idle == idle0 && placement.load_exec == le0) t->installer = 1;
+        else {
+            request.mode &= ~PV2_NEED_ENTRY_INSTALL;
+            placed = pv2_resident_place(&request, needed, chunk_addr, &placement);
+            if (placed) return "NO ROOM FOR RESIDENT";
+        }
+    }
     t->in_libcd = placement.in_libcd;
     use_idle = use_idle && placement.use_idle;   /* the boot's own VSync wait (sharing may need the thunk only) */
     if (!placement.load_exec) le_sites = 0;
@@ -2200,6 +2231,7 @@ static void build_pack(uint32_t boot_lba) {
         e->config_off = e->session_off = 0; e->flags = 1; /* refused until patched */
         e->name_hash = modules[m].hash; e->hi_addr = e->hi_size = 0;
         entry_module[redirect.count - 1] = (uint8_t)m; cur_entry = redirect.count - 1;
+        entry_installer[redirect.count - 1] = 0;
         redirect_table_off[redirect.count - 1] = 0;
         ++kept;
         if (base < 0x80010000u || base >= 0x80200000u || tsize > 0x80200000u - base || (tsize & 3u) ||
@@ -2231,7 +2263,7 @@ static void build_pack(uint32_t boot_lba) {
         uint8_t *hi = buf + staged + ((SEG_HEADER + HI_STAGE + K_STAGE + 2047u) & ~2047u);
         for (uint32_t b = 0; b < HI_STAGE + K_STAGE; ++b) hi[b] = 0;
         uint32_t pc0 = module_kuseg ? kuseg_fold(le32(buf + 0x10)) : le32(buf + 0x10), eo = 2048u + (pc0 - base);
-        struct pv2_target t = {base, tsize, buf + 2048, 1, 0, 0, 0, 0, hi, 0, 0, (int)m, pc0, {0, 0}, 0, {{0, 0}}, 0, 0, 0};
+        struct pv2_target t = {base, tsize, buf + 2048, 1, 0, 0, 0, 0, hi, 0, 0, (int)m, pc0, {0, 0}, 0, {{0, 0}}, 0, 0, 0, 0};
         const char *why = patch_target(&t, read_mode(1));
         if (why && overlay_entry(buf, base, tsize, pc0)) {
             /* A module without start-up code (lui gp; addiu gp; j main) runs
@@ -2252,6 +2284,7 @@ static void build_pack(uint32_t boot_lba) {
             ++shared_count;
         } else {
             e->flags = 0;
+            entry_installer[redirect.count - 1] = (uint8_t)t.installer;
             if (t.seg_count) {
                 /* blob: count, (address, bytes) x MODULE_SEGS, segment bytes */
                 e->flags = 2; /* LoadExec only */
@@ -2312,18 +2345,26 @@ static void build_pack(uint32_t boot_lba) {
         pack_off += padded;
     }
     if (!kept) { write_pack_index(1); return; }
-    /* Which module residents may serve each stub module: a resident (its text
-     * and segments, conservatively) clear of the module's text and segments.
-     * Shared modules are served by the boot resident (bit set per launch). */
+    /* Which module residents may start each stub module (always relaxed: the
+     * installer, in the loader's own text, survives; the module must not
+     * return): a loader carrying the installer whose text and segments miss
+     * the module's text, and whose text the module's segments miss. Shared
+     * modules are served by the boot resident (bit set per launch). */
     for (uint32_t i = 0; i < redirect.count; ++i) {
         if (!(redirect.e[i].flags & REDIRECT_STUB) || !cell_modules) continue;
+        uint32_t mi = entry_module[i];
         for (uint32_t j = 0; j < redirect.count; ++j) {
-            uint32_t mj = entry_module[j], ok = j != i && !(redirect.e[j].flags & 1u) && !shared[j].count &&
-                clear_of_entry(i, module_text[mj].start, module_text[mj].end);
-            for (uint32_t k = 0; ok && k < MODULE_SEGS; ++k)
-                if (module_seg[mj][k].end > module_seg[mj][k].start && !clear_of_entry(i, module_seg[mj][k].start, module_seg[mj][k].end)) ok = 0;
+            uint32_t mj = entry_module[j];
+            int ok = j != i && entry_installer[j] && !(redirect.e[j].flags & 1u) && !shared[j].count &&
+                (module_text[mj].end <= module_text[mi].start || module_text[mj].start >= module_text[mi].end);
+            for (uint32_t k = 0; ok && k < MODULE_SEGS; ++k) {
+                struct pv2_range a = module_seg[mj][k], b = module_seg[mi][k];
+                if (a.end > a.start && a.start < module_text[mi].end && a.end > module_text[mi].start) ok = 0;
+                if (b.end > b.start && b.start < module_text[mj].end && b.end > module_text[mj].start) ok = 0;
+            }
             if (ok) redirect.e[i].flags |= 1u << (16u + j);
         }
+        hex_message("STUB MODULE LOADERS (BIT 16+K) ", redirect.e[i].flags);
     }
     /* Final redirect table into every patched module copy. */
     for (uint32_t i = 0; i < redirect.count; ++i) {
@@ -2508,7 +2549,7 @@ void launcher_main(void) {
 
         /* --- PS1-side detection, hook set and resident placement --- */
         g.baud = baud;
-        boot_target = (struct pv2_target){h.base, h.size, (uint8_t *)(uintptr_t)exe_load, 0, 0, 0, 0, 0, 0, 0, 0, -1, h.entry, {0, 0}, 0, {{0, 0}}, 0, 0, 0};
+        boot_target = (struct pv2_target){h.base, h.size, (uint8_t *)(uintptr_t)exe_load, 0, 0, 0, 0, 0, 0, 0, 0, -1, h.entry, {0, 0}, 0, {{0, 0}}, 0, 0, 0, 0};
         why = patch_target(&boot_target, read_mode(redirect.count != 0) |
                                                          (redirect.count ? PV2_NEED_REDIRECT : 0));
         if (why == REPACK && !kfree_repacked) { kfree_repacked = 1; continue; }
