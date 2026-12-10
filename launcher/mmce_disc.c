@@ -2,7 +2,9 @@
 #include "mmce/mmce.h"
 #include "mmce/mmce_disc.h"
 
-/* Library return + device result -> launcher convention. */
+/* Library return + device result -> launcher convention. Call the library
+ * first and pass its return value: an argument list that both makes the call
+ * and reads `result` has no defined evaluation order. */
 static int status(int error, uint8_t result) {
     if (error == MMCE_FS_UNSUPPORTED) return PV2_DISC_UNSUPPORTED;
     if (error) return error < 0 ? error : -1;
@@ -11,19 +13,22 @@ static int status(int error, uint8_t result) {
 
 int pv2_disc_open(const sio_bus_t *bus, unsigned slot, const char *image_path, uint8_t *handle) {
     uint8_t result = MMCE_FS_RESULT_INTERNAL;
-    return status(mmce_fs_open_disc(bus, slot, image_path, handle, &result), result);
+    int error = mmce_fs_open_disc(bus, slot, image_path, handle, &result);
+    return status(error, result);
 }
 
 int pv2_disc_close(const sio_bus_t *bus, unsigned slot, uint8_t handle) {
     uint8_t result = MMCE_FS_RESULT_INTERNAL;
-    return status(mmce_fs_close_disc(bus, slot, handle, &result), result);
+    int error = mmce_fs_close_disc(bus, slot, handle, &result);
+    return status(error, result);
 }
 
 int pv2_disc_toc(const sio_bus_t *bus, unsigned slot, uint8_t handle, uint8_t track,
                  uint8_t *a, uint8_t *b, uint32_t *lba) {
     uint8_t result = MMCE_FS_RESULT_INTERNAL;
     mmce_fs_toc_t toc;
-    int e = status(mmce_fs_get_toc(bus, slot, handle, track, &toc, &result), result);
+    int e = mmce_fs_get_toc(bus, slot, handle, track, &toc, &result);
+    e = status(e, result);
     if (e) return e;
     *a = toc.first; *b = toc.last; *lba = toc.lba;
     return 0;
@@ -49,8 +54,9 @@ int pv2_disc_read(const sio_bus_t *bus, unsigned slot, uint8_t handle, uint32_t 
     uint8_t result = MMCE_FS_RESULT_INTERNAL;
     uint32_t received = 0;
     if (!count || count > 0xffffu) return -30;
-    int e = status(mmce_fs_read_sectors(bus, slot, handle, lba, (uint16_t)count, MMCE_FS_SECTOR_DATA,
-                                        dst, &received, &result), result);
+    int e = mmce_fs_read_sectors(bus, slot, handle, lba, (uint16_t)count, MMCE_FS_SECTOR_DATA,
+                                 dst, &received, &result);
+    e = status(e, result);
     if (e) return e;
     return received == count * 2048u ? 0 : 0x100 | MMCE_FS_RESULT_EOF;
 }
