@@ -1,5 +1,5 @@
-#ifndef PATCHER_V2_IDLE_DETECT_H
-#define PATCHER_V2_IDLE_DETECT_H
+#ifndef MMCE_GAME_PATCHER_IDLE_DETECT_H
+#define MMCE_GAME_PATCHER_IDLE_DETECT_H
 /* Psy-Q libetc VSync wait helper (from the Crash 2 proof of concept, verified 39-word
  * SDK helper with relocation fields decoded). The foreground wait loop's
  * "lw v0,16(sp); nop" at hook is replaced by "jal cd_idle_poll_thunk; nop",

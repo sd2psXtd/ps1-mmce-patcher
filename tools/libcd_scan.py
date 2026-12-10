@@ -12,10 +12,12 @@ import argparse
 import collections
 import copy
 import json
+import os
 import pathlib
 import sys
 
-DEFAULT_SIGS = pathlib.Path.home() / '.cache/ps1-sdk-indexer/psx_psyq_signatures'
+# The signature set stays outside the repository (PSYQ_SIGNATURES overrides the path).
+DEFAULT_SIGS = pathlib.Path(os.environ.get('PSYQ_SIGNATURES', pathlib.Path.home() / '.cache/ps1-sdk-indexer/psx_psyq_signatures'))
 
 
 def parse_sig(text):

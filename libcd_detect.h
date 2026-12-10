@@ -1,5 +1,5 @@
-#ifndef PATCHER_V2_LIBCD_DETECT_H
-#define PATCHER_V2_LIBCD_DETECT_H
+#ifndef MMCE_GAME_PATCHER_LIBCD_DETECT_H
+#define MMCE_GAME_PATCHER_LIBCD_DETECT_H
 /* Guest-side Psy-Q libcd function locator. Freestanding, allocation-free; the
  * caller owns the image view and the bounded workspace. Recognition is not
  * authorization: a resolved address names an SDK function body, it does not

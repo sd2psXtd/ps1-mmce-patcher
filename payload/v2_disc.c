@@ -40,7 +40,7 @@ struct cd_file *cd_search_file(struct cd_file *out, const char *path) {
     cd_disc_config.scratch_capacity = 2048u;
 #else
     /* No extra block in this variant: the caller's stack (a game searching
-     * from a small thread stack would overrun it; see NEXT_SESSION item 64). */
+     * from a small thread stack would overrun it). */
     uint32_t sector[512];
     /* the 2 MiB alias: games whose crt0 uses an 8 MiB _ramsize run their
      * stack in a mirror (Test Drive 4: sp 0x807fffxx), which the PoC's

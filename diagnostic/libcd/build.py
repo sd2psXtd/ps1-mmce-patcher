@@ -13,13 +13,14 @@ import pathlib
 import struct
 import subprocess
 import sys
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+from toolchain import llvm_bin, lld  # noqa: E402
+LLVM = llvm_bin()
+LLD = lld()
 
-ROOT = pathlib.Path(__file__).resolve().parents[3]
+PV2 = pathlib.Path(__file__).resolve().parents[2]
+ROOT = PV2.parent
 HERE = pathlib.Path(__file__).resolve().parent
-PV2 = ROOT / 'patcher_v2'
-LLVM = pathlib.Path(os.environ.get('LLVM_BIN', '/opt/homebrew/opt/llvm/bin'))
-LLD = os.environ.get('LLD', '~/.rustup/toolchains/stable-aarch64-apple-darwin/lib/rustlib/'
-                            'aarch64-apple-darwin/bin/gcc-ld/ld.lld')
 
 
 def run(*args, **kw):

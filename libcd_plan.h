@@ -1,5 +1,5 @@
-#ifndef PATCHER_V2_LIBCD_PLAN_H
-#define PATCHER_V2_LIBCD_PLAN_H
+#ifndef MMCE_GAME_PATCHER_LIBCD_PLAN_H
+#define MMCE_GAME_PATCHER_LIBCD_PLAN_H
 /* Turn a libcd detection into a staged entry-veneer plan. Every requested hook
  * name must resolve to exactly one address; otherwise no plan is produced.
  * The plan is still subject to patch_plan_validate and the guarded commit. */

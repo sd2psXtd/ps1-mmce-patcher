@@ -1,5 +1,5 @@
-#ifndef PATCHER_V2_IMAGE_H
-#define PATCHER_V2_IMAGE_H
+#ifndef MMCE_GAME_PATCHER_IMAGE_H
+#define MMCE_GAME_PATCHER_IMAGE_H
 #include <stddef.h>
 #include <stdint.h>
 

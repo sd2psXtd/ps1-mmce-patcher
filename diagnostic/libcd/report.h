@@ -1,5 +1,5 @@
-#ifndef PATCHER_V2_LIBCD_REPORT_H
-#define PATCHER_V2_LIBCD_REPORT_H
+#ifndef MMCE_GAME_PATCHER_LIBCD_REPORT_H
+#define MMCE_GAME_PATCHER_LIBCD_REPORT_H
 #include <stdint.h>
 /* Fixed-layout numeric report, extracted from guest RAM by the harness. */
 #define P3_REPORT_MAGIC 0x434c3350u   /* "P3LC" */

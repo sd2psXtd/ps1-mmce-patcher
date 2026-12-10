@@ -1,5 +1,5 @@
-#ifndef PATCHER_V2_GUARDED_COMMIT_H
-#define PATCHER_V2_GUARDED_COMMIT_H
+#ifndef MMCE_GAME_PATCHER_GUARDED_COMMIT_H
+#define MMCE_GAME_PATCHER_GUARDED_COMMIT_H
 
 #include <stdint.h>
 #include "../plan.h"

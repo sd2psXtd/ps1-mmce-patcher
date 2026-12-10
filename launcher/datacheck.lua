@@ -1,4 +1,4 @@
--- Data check for every CD read path (NEXT_SESSION item 58). Loaded by
+-- Data check for every CD read path. Loaded by
 -- monitor.lua. Read-only: it never writes guest memory or registers.
 --
 -- Entry points come from the game's own call sites (E.call_sites, the host
@@ -23,7 +23,7 @@ local function byte(a) return tonumber(ffi.cast('uint8_t*', mem + bit.band(a, 0x
 local function bcd(v) return bit.rshift(v, 4) * 10 + bit.band(v, 15) end
 local out = assert(io.open('data.log', 'w'))
 -- events.log: one line per sector the game received (frame since game entry,
--- path, disc LBA) and per CdRead request, for bench/compare.py.
+-- path, disc LBA) and per CdRead request, for offline comparison.
 local ev = assert(io.open('events.log', 'w'))
 local frame_no = 0
 local function event(kind, lba, n) ev:write(string.format('%d %s %d %d\n', frame_no, kind, lba, n or 1)) end

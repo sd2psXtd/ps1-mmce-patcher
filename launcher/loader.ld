@@ -1,4 +1,4 @@
-/* patcher_v2 launcher layout: the Crash 2 proof-of-concept launcher layout plus one
+/* MMCE Game Patcher launcher layout: the Crash 2 proof-of-concept launcher layout plus one
  * relocation. The calibration buffers (20 KiB) are only used before the
  * module pack or the boot EXE is read, so they live in the still free top of
  * the game area instead of the launcher image. */

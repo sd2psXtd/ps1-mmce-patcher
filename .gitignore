@@ -13,3 +13,8 @@ __pycache__/
 *.mcd
 *.raw
 *.zip
+# Maintainer-local bench scripts and working notes (kept on disk, not published)
+/bench/
+/HANDOFF.md
+/NEXT_SESSION.md
+/STATUS.md

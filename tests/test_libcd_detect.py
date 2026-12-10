@@ -3,13 +3,14 @@
 Checks the hand-verified tests/profiles whose EXE is available (PV2_TEST_EXE). Set PV2_CORPUS to a
 directory produced by tools/boot_exe.py to compare the whole corpus."""
 import ctypes, json, os, pathlib, subprocess, sys, tempfile, unittest
-ROOT = pathlib.Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / 'patcher_v2/tools'))
+PV2 = pathlib.Path(__file__).resolve().parents[1]
+ROOT = PV2.parent
+sys.path.insert(0, str(PV2 / 'tools'))
 from boot_exe import exe_text
 from libcd_scan import DEFAULT_SIGS, function_signatures, scan_functions
 import check_profiles
 
-NAMES = [l.split('"')[1] for l in (ROOT / 'patcher_v2/families/libcd_names.inc').read_text().splitlines() if '"' in l]
+NAMES = [l.split('"')[1] for l in (PV2 / 'families/libcd_names.inc').read_text().splitlines() if '"' in l]
 
 class Image(ctypes.Structure):
     _fields_ = [('bytes', ctypes.c_void_p), ('size', ctypes.c_size_t), ('base', ctypes.c_uint32)]
@@ -20,17 +21,19 @@ class Result(ctypes.Structure):
 def build(tmp):
     lib = pathlib.Path(tmp) / 'libcd.so'
     subprocess.run(['cc', '-std=c99', '-O2', '-Wall', '-Wextra', '-Werror', '-shared', '-fPIC',
-                    str(ROOT / 'patcher_v2/libcd_detect.c'), '-o', str(lib)], check=True)
+                    str(PV2 / 'libcd_detect.c'), '-o', str(lib)], check=True)
     return ctypes.CDLL(str(lib))
 
 class LibcdDetectTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        if not DEFAULT_SIGS.is_dir():
+            raise unittest.SkipTest('no psx_psyq_signatures set (PSYQ_SIGNATURES)')
         cls.tmp = tempfile.TemporaryDirectory()
         cls.lib = build(cls.tmp.name)
         cls.ws = ctypes.create_string_buffer(2048 * 8 + 512 * 8)
         cls.fs = function_signatures(DEFAULT_SIGS, {'LIBCD.LIB'})
-        raw = json.loads((ROOT / 'patcher_v2/families/libcd_call_rules.json').read_text())
+        raw = json.loads((PV2 / 'families/libcd_call_rules.json').read_text())
         cls.rules = {tuple(k.split('|')): [tuple(x) for x in v] for k, v in raw.items()}
 
     @classmethod

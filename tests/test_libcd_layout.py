@@ -2,8 +2,9 @@
 profiles (tests/profiles): identical call-site sets, and the resident range must lie inside the
 profile's reviewed SDK window."""
 import json, pathlib, subprocess, sys, tempfile, unittest
-ROOT = pathlib.Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / 'patcher_v2/tools'))
+PV2 = pathlib.Path(__file__).resolve().parents[1]
+ROOT = PV2.parent
+sys.path.insert(0, str(PV2 / 'tools'))
 import check_profiles
 
 class LayoutProfileTests(unittest.TestCase):
@@ -12,8 +13,8 @@ class LayoutProfileTests(unittest.TestCase):
             tool = pathlib.Path(tmp) / 'layout'
             subprocess.run(['cc', '-std=c99', '-O1', '-Wall', '-Wextra', '-Werror',
                             '-fsanitize=address,undefined',
-                            str(ROOT / 'patcher_v2/libcd_detect.c'), str(ROOT / 'patcher_v2/libcd_layout.c'),
-                            str(ROOT / 'patcher_v2/tests/libcd_layout_tool.c'), '-o', str(tool)], check=True)
+                            str(PV2 / 'libcd_detect.c'), str(PV2 / 'libcd_layout.c'),
+                            str(PV2 / 'tests/libcd_layout_tool.c'), '-o', str(tool)], check=True)
             checked = 0
             for path in sorted((check_profiles.PROFILES).glob('*.json')):
                 prof = json.loads(path.read_text())

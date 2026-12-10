@@ -1,4 +1,4 @@
-# PS1 patcher v2
+# MMCE Game Patcher
 
 A generic, in-RAM CD-library patcher that boots unmodified PlayStation games
 from the SD card of an MMCE device (sd2psXtd, or the MiSTer core's virtual
@@ -8,8 +8,15 @@ with a small resident that reads sectors from the image instead of the CD
 drive, and starts the game. The only thing it writes into the image is its own
 module pack (see below); nothing game-specific is stored in the patcher.
 
-Status: in development. See `NEXT_SESSION.md` for the current state, coverage
-results and open work, and `STATUS.md`/`HANDOFF.md` for the history.
+Status: in development. A game or module the patcher cannot handle stops with a
+message; it never runs unpatched.
+
+The MMCE Suite (`ps1-mmce-suite`) embeds the launcher: Cross on a `.mmcd` image
+in its file browser boots the game through the patcher.
+
+Internal identifiers keep the `pv2`/`PV2` prefix of the project's working
+name: the payload file `PV2PAYLD.BIN`, the image blob tags `PV2P`/`PV2I` and
+the C symbols. They are part of the on-card format and stay as they are.
 
 ## Layout
 
@@ -24,7 +31,7 @@ results and open work, and `STATUS.md`/`HANDOFF.md` for the history.
 | `tests/`, `test.sh` | Host tests (sanitizers), placement and layout tools |
 | `common/` | Code shared by launcher and payload |
 | `tests/profiles/` | Hand-verified libcd addresses of four games (addresses only, no game data) |
-| `tools/`, `bench/` | Investigation tooling, MiSTer/Redux bench scripts, Redux settings template (`bench/TOOLS.md`) |
+| `tools/` | Investigation tooling (signature learning, corpus coverage, kernel survey), toolchain discovery (`toolchain.py`), Redux settings template |
 
 ## Disc image and ps1-mmce
 
@@ -45,20 +52,32 @@ the patcher (the `ps1-mmce` documents define only the container):
 
 The first launch of a game writes both through replace views; later launches
 read them through read views, and the raw sectors through the read-only `SECT`
-view. A pack built offline (`bench/make_pack.py`) is added with
+view. A pack built elsewhere is added with
 `mmce_disc.py put GAME.mmcd PV2P GAME.PV2` and `... PV2I GAME.PVI`. The
 launcher looks for `GAME.MMCD`, or the only `*.MMCD` at a card root, or takes
 the path from a launch request.
 
-## Dependencies
+## Building
 
-Checked out beside this directory: `ps1-mmce` (MMCE client library) and, for
-tests and Redux runs, `pcsx-redux` with its MMCE device. Builds need LLVM/Clang with the MIPS
-target and Python 3.
+Checked out beside this repository (its folder name does not matter):
+`ps1-mmce` (MMCE client library, 1.x) and, for the disc client test and Redux
+runs, `pcsx-redux` with its MMCE device. Builds need LLVM/Clang with the MIPS
+target, `ld.lld` and Python 3; `tools/toolchain.py` finds them (override with
+`LLVM_BIN` and `LLD`).
 
 ```sh
-patcher_v2/test.sh          # from the workspace root
+python3 launcher/build.py   # launcher/build/loader.bin and PV2PAYLD.BIN
+sh test.sh                  # host tests; the disc client test needs pcsx-redux
 ```
+
+Or with Docker, from this directory (`ps1-mmce` beside it):
+
+```sh
+docker build -t mmce-game-patcher-builder .
+docker run --rm -v "$PWD/..:/work" -w "/work/$(basename "$PWD")" mmce-game-patcher-builder
+```
+
+CI (`.github/workflows/build.yml`) runs the same build and tests on every push.
 
 Optional game-based checks run when `PV2_TEST_EXE`, `PV2_PROFILE_DIR` or
 `PV2_CORPUS` point at boot EXEs outside the repository (see `test.sh`).

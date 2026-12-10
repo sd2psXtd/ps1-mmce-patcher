@@ -13,13 +13,14 @@ import pathlib
 import struct
 import sys
 
-ROOT = pathlib.Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / 'patcher_v2/tools'))
+PV2 = pathlib.Path(__file__).resolve().parents[2]
+ROOT = PV2.parent
+sys.path.insert(0, str(PV2 / 'tools'))
 from boot_exe import exe_text  # noqa: E402
 from libcd_scan import DEFAULT_SIGS, function_signatures, scan_functions  # noqa: E402
 import check_profiles  # noqa: E402
 
-NAMES = [l.split('"')[1] for l in (ROOT / 'patcher_v2/families/libcd_names.inc').read_text().splitlines()
+NAMES = [l.split('"')[1] for l in (PV2 / 'families/libcd_names.inc').read_text().splitlines()
          if '"' in l]
 HEADER = 14
 HOOKS = 8
@@ -56,12 +57,12 @@ def verify(build_dir):
     expect('game_base', head['game_base'], base)
     expect('game sha256 (guest-computed)', head['sha256'], hashlib.sha256(text).hexdigest())
     expect('detect_status', head['detect_status'], 0)
-    rules_raw = json.loads((ROOT / 'patcher_v2/families/libcd_call_rules.json').read_text())
+    rules_raw = json.loads((PV2 / 'families/libcd_call_rules.json').read_text())
     rules = {tuple(k.split('|')): [tuple(x) for x in v] for k, v in rules_raw.items()}
     acc, _, _ = scan_functions(text, base, function_signatures(DEFAULT_SIGS, {'LIBCD.LIB'}), rules)
     profile = None
     sha = hashlib.sha256(exe).hexdigest()
-    for p in (ROOT / 'patcher_v2/tests/profiles').glob('*.json'):
+    for p in (PV2 / 'tests/profiles').glob('*.json'):
         prof = json.loads(p.read_text())
         if prof['executable_sha256'] == sha:
             profile = {check_profiles.API[f]: int(a, 16) for a, f in prof['functions'].items()}

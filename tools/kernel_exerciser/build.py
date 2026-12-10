@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Build the kernel RAM exerciser PS-X EXE (investigation only)."""
-import pathlib, struct, subprocess, os
+import pathlib
+import sys, struct, subprocess, os
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
+from toolchain import llvm_bin, lld  # noqa: E402
+LLVM = llvm_bin()
+LLD = lld()
 HERE = pathlib.Path(__file__).resolve().parent
-LLVM = pathlib.Path(os.environ.get('LLVM_BIN', '/opt/homebrew/opt/llvm/bin'))
-LLD = '~/.rustup/toolchains/stable-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/gcc-ld/ld.lld'
 out = HERE / 'build'; out.mkdir(exist_ok=True)
 flags = ['--target=mipsel-none-elf', '-march=mips1', '-mabi=32', '-msoft-float', '-mno-abicalls', '-fno-pic',
          '-G0', '-O1', '-ffreestanding', '-fno-builtin', '-Wall', '-Wextra']

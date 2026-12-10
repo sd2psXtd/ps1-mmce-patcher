@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT
  *
- * Patcher v2 resident MMCE read transport: pipeline-with-ACK only.
+ * MMCE Game Patcher resident MMCE read transport: pipeline-with-ACK only.
  *
  * A specialised copy of exactly the path the resident hooks use, derived from
  *   PoC transport/mmce_transport.c   (SIO ownership, pipelined block)

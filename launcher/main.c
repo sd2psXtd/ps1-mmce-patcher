@@ -1,7 +1,7 @@
-/* Generic MMCE launcher (patcher v2).
+/* MMCE Game Patcher: launcher.
  *
  * Adapted from the Crash 2 proof-of-concept launcher: same MMCE boot, calibration,
- * CUE/ISO/SYSTEM.CNF handling and hand-off. Instead of a per-SHA target
+ * disc image (.mmcd), SYSTEM.CNF handling and hand-off. Instead of a per-SHA target
  * table, the PS1 itself detects Psy-Q libcd in the loaded original EXE,
  * decides the hook set and resident location, relocates the shared MMCE
  * payload, retargets every live direct call and commits under guard.
@@ -2544,7 +2544,7 @@ void launcher_main(void) {
     for (unsigned i = 0; i < 7; ++i) *(volatile uint32_t *)(0xbf801088u + i * 16) = 0;
     *(volatile uint16_t *)0xbf801daa = 0;
     screen_init();
-    message("GENERIC MMCE LAUNCHER (PATCHER V2)");
+    message("MMCE GAME PATCHER");
     message("ORIGINAL EXE - PS1-SIDE LIBCD DETECTION");
     uint16_t timer_count = *(volatile uint16_t *)0xbf801120, timer_mode = *(volatile uint16_t *)0xbf801124,
              timer_target = *(volatile uint16_t *)0xbf801128;

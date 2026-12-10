@@ -18,6 +18,7 @@ static enum p2_commit_result fatal_result(const struct p2_commit_ops *ops,
     ops->fatal(ops->context, (uint32_t)result);
     /* A broken fatal hook must still never resume partially patched code. */
     for (;;) { }
+    return result; /* unreachable; keeps GCC's -Wreturn-type quiet */
 }
 
 enum p2_commit_result p2_guarded_commit(const patch_image *image,

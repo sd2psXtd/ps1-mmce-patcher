@@ -1,5 +1,5 @@
-#ifndef PATCHER_V2_EXEC_DESCRIPTOR_H
-#define PATCHER_V2_EXEC_DESCRIPTOR_H
+#ifndef MMCE_GAME_PATCHER_EXEC_DESCRIPTOR_H
+#define MMCE_GAME_PATCHER_EXEC_DESCRIPTOR_H
 
 #include <stdint.h>
 #include <stddef.h>

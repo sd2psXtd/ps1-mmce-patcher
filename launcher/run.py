@@ -17,9 +17,9 @@ import subprocess
 import sys
 import zipfile
 
-ROOT = pathlib.Path(__file__).resolve().parents[2]
+PV2 = pathlib.Path(__file__).resolve().parents[1]   # this repository (any folder name)
+ROOT = PV2.parent                                     # its parent: ps1-mmce, pcsx-redux beside it
 HERE = pathlib.Path(__file__).resolve().parent
-PV2 = ROOT / 'patcher_v2'
 sys.path.insert(0, str(PV2 / 'tools'))
 sys.path.insert(0, str(ROOT / 'ps1-cd-harness'))
 import boot_exe  # noqa: E402
@@ -136,7 +136,7 @@ def main():
         on_card = card / image_file
         if subprocess.run(['cp', '-c', str(image), str(on_card)], capture_output=True).returncode:
             shutil.copyfile(image, on_card)
-        # Pre-seeded module pack (from an earlier run or bench/make_pack.py):
+        # Pre-seeded module pack (from an earlier run):
         # PV2_CARD_SEED=dir with GAME.PV2 / GAME.PVI, put into the image as the
         # PV2P / PV2I blobs; other files are copied beside it.
         seed = os.environ.get('PV2_CARD_SEED')
@@ -213,7 +213,7 @@ def main():
     elif a.subdir:  # the host menu's request: slot 1 (sd-card2), CUE path on that card
         path = '%s/%s' % (a.subdir, image_file)
         (out / 'request.lua').write_text('return { slot = 1, cue = %s }\n' % json.dumps(path))
-    template = ROOT / 'patcher_v2/bench/redux-template'   # Redux settings + UI shaders
+    template = PV2 / 'tools/redux-template'   # Redux settings + UI shaders
     profile = json.loads((template / 'pcsx.json').read_text())
     for name in ('offscreen.frag', 'offscreen.vert',
                  'offscreen.lua', 'output.frag', 'output.vert', 'output.lua'):

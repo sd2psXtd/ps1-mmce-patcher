@@ -16,8 +16,6 @@ import re
 import sys
 import zipfile
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'ps1-cd-harness'))
-import catalog  # noqa: E402
 
 MAX_EXE = 2 * 1024 * 1024
 
@@ -86,6 +84,10 @@ def lookup(track, path):
 
 
 def open_track(archive):
+    # Disc archives need the ps1-cd-harness checkout beside this repository;
+    # exe_text() does not.
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'ps1-cd-harness'))
+    import catalog  # noqa: E402
     z = zipfile.ZipFile(archive)
     idx = catalog.zip_index(z)
     cues = [info for key, info in idx.items() if key.endswith('.cue')]

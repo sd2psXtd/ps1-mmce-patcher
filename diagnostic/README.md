@@ -1,7 +1,7 @@
-# Patcher v2 guest diagnostic support
+# MMCE Game Patcher guest diagnostic support
 
 This directory contains the guarded commit used by the launcher to apply a
-validated `patcher_v2/plan.h` patch plan, its host tests, and the libcd
+validated `plan.h` patch plan, its host tests, and the libcd
 diagnostic (`libcd/`, built around a user-supplied original EXE at build time;
 its outputs contain game code and must not be committed).
 
@@ -27,4 +27,4 @@ patch.
 
 ## Tests
 
-Run `python3 patcher_v2/diagnostic/test_guarded_commit.py` for the host checks.
+Run `python3 diagnostic/test_guarded_commit.py` for the host checks.

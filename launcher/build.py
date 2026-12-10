@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the generic MMCE launcher PS-X EXE (no game data embedded)."""
+"""Build the MMCE Game Patcher launcher (no game data embedded)."""
 import hashlib
 import json
 import os
@@ -7,14 +7,15 @@ import pathlib
 import struct
 import subprocess
 import sys
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'tools'))
+from toolchain import llvm_bin, lld  # noqa: E402
+LLVM = llvm_bin()
+LLD = lld()
 
-ROOT = pathlib.Path(__file__).resolve().parents[2]
+PV2 = pathlib.Path(__file__).resolve().parents[1]   # this repository (any folder name)
+ROOT = PV2.parent                                     # its parent: ps1-mmce, pcsx-redux beside it
 HERE = pathlib.Path(__file__).resolve().parent
-PV2 = ROOT / 'patcher_v2'
 SDK = ROOT / 'ps1-mmce' / 'src'   # PS1 MMCE reference library (SIO, util, MMCE FS)
-LLVM = pathlib.Path(os.environ.get('LLVM_BIN', '/opt/homebrew/opt/llvm/bin'))
-LLD = os.environ.get('LLD', '~/.rustup/toolchains/stable-aarch64-apple-darwin/lib/rustlib/'
-                            'aarch64-apple-darwin/bin/gcc-ld/ld.lld')
 
 
 def run(*a, **k):

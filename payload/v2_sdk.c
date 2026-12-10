@@ -1,4 +1,4 @@
-/* Patcher v2 libcd state/compat hooks layered over the unchanged PoC payload.
+/* MMCE Game Patcher libcd state/compat hooks layered over the unchanged PoC payload.
  *
  * The PoC's cd_init / cd_control / cd_control_f / cd_control_b are compiled
  * under the names poc_* (payload/build.py renames them), so every command the

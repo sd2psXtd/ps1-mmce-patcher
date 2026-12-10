@@ -1,5 +1,5 @@
-#ifndef PATCHER_V2_PAYLOAD_RELOC_H
-#define PATCHER_V2_PAYLOAD_RELOC_H
+#ifndef MMCE_GAME_PATCHER_PAYLOAD_RELOC_H
+#define MMCE_GAME_PATCHER_PAYLOAD_RELOC_H
 /* Scatterable resident payload: every input section of the payload is a
  * chunk that can be placed independently. Tables are generated and verified
  * by payload/build.py (per-chunk relocation reproduces a real scattered

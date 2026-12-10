@@ -17,7 +17,8 @@ sys.path.insert(0, str(pathlib.Path(__file__).parent))
 from boot_exe import exe_text  # noqa: E402
 from libcd_scan import DEFAULT_SIGS, function_signatures, scan_functions  # noqa: E402
 
-ROOT = pathlib.Path(__file__).resolve().parents[2]
+PV2 = pathlib.Path(__file__).resolve().parents[1]
+ROOT = PV2.parent
 # Mirrors the Crash 2 proof of concept's BASE_HOOKS (cd_debug/pos_to_lba optional).
 CORE = ['CdInit', 'CdControl', 'CdControlF', 'CdSync', 'CdDataSync', 'CdIntToPos',
         'CdRead', 'CdReadSync']
@@ -38,7 +39,7 @@ _RULES = None
 def _init():
     global _FS, _RULES
     _FS = function_signatures(DEFAULT_SIGS, {'LIBCD.LIB'})
-    path = ROOT / 'patcher_v2/families/libcd_call_rules.json'
+    path = PV2 / 'families/libcd_call_rules.json'
     raw = json.loads(path.read_text()) if path.exists() else {}
     _RULES = {tuple(k.split('|')): [tuple(x) for x in v] for k, v in raw.items()}
 

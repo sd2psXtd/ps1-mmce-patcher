@@ -1,5 +1,5 @@
-#ifndef PATCHER_V2_LIBCD_LAYOUT_H
-#define PATCHER_V2_LIBCD_LAYOUT_H
+#ifndef MMCE_GAME_PATCHER_LIBCD_LAYOUT_H
+#define MMCE_GAME_PATCHER_LIBCD_LAYOUT_H
 /* Hook-set completeness and resident-region analysis for a detected libcd.
  *
  * Given detected libcd function bodies and the set of names an adapter

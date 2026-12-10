@@ -1,0 +1,36 @@
+name: Build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+env:
+  # Dependency ref; the sibling repository is private, so it is checked out
+  # with the SD2PSXTD_REPO_TOKEN secret (read access to sd2psXtd/ps1-mmce).
+  PS1_MMCE_REF: v1.0.0
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ps1-mmce-patcher
+      - uses: actions/checkout@v4
+        with:
+          repository: sd2psXtd/ps1-mmce
+          ref: ${{ env.PS1_MMCE_REF }}
+          token: ${{ secrets.SD2PSXTD_REPO_TOKEN }}
+          path: ps1-mmce
+      - name: Build and test in Docker
+        run: |
+          docker build -t mmce-game-patcher-builder ps1-mmce-patcher
+          docker run --rm -v "$GITHUB_WORKSPACE:/work" -w /work/ps1-mmce-patcher mmce-game-patcher-builder
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mmce-game-patcher
+          path: |
+            ps1-mmce-patcher/launcher/build/loader.bin
+            ps1-mmce-patcher/launcher/build/PV2PAYLD.BIN
+            ps1-mmce-patcher/launcher/build/loader.map

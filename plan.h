@@ -1,5 +1,5 @@
-#ifndef PATCHER_V2_PLAN_H
-#define PATCHER_V2_PLAN_H
+#ifndef MMCE_GAME_PATCHER_PLAN_H
+#define MMCE_GAME_PATCHER_PLAN_H
 
 #include <stdint.h>
 

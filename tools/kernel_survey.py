@@ -20,7 +20,8 @@ import subprocess
 import sys
 import zipfile
 
-ROOT = pathlib.Path(__file__).resolve().parents[2]
+PV2 = pathlib.Path(__file__).resolve().parents[1]
+ROOT = PV2.parent
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(ROOT / 'ps1-cd-harness'))
@@ -63,7 +64,7 @@ def run(a):
     entry = struct.unpack_from('<I', exe, 0x10)[0]
     pal = b'Europe' in pathlib.Path(a.archive).name.encode()
     (out / 'survey_cfg.lua').write_text('return { entry = 0x%08x, frames = %d }\n' % (entry, int(a.seconds * (50 if pal else 60))))
-    template = ROOT / 'patcher_v2/bench/redux-template'   # Redux settings + UI shaders
+    template = PV2 / 'tools/redux-template'   # Redux settings + UI shaders
     profile = json.loads((template / 'pcsx.json').read_text())
     for name in ('offscreen.frag', 'offscreen.vert',
                  'offscreen.lua', 'output.frag', 'output.vert', 'output.lua'):
