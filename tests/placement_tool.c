@@ -175,7 +175,7 @@ int main(int argc, char **argv) {
     req.entries = hooks.entries; req.entry_count = hooks.entry_count; req.window = (struct pv2_range){w.start, w.end};
     req.mode = stream ? PV2_NEED_STREAM : PV2_NEED_DISC;
     req.use_idle = idle_found == 1; req.allow_window = w.end > w.start;
-    req.scratch_bytes = stream ? 2352u + 1536u : 0;
+    req.scratch_bytes = stream ? 2352u + 1280u : 0;   /* launcher main.c STREAM_BUFFER + IRQ_STACK */
     req.notify = notice; req.context = &decisions;
     if (argc == 3) return replay(argv[2], &req, file, len, needed, addr);
     struct pv2_resident_result result = {0};

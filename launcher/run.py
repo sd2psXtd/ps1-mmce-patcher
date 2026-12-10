@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Run the generic launcher in the custom PCSX-Redux with an MMCE SD card.
 
-The game's original CUE/BIN is copied (from its ZIP) to the MMCE root as
-GAME.CUE + BIN. No optical image is mounted and nothing is preloaded. The
+The game's original CUE/BIN (from its ZIP) is packed into a single-file image
+(ps1-mmce/doc/ps1-mmce-image.md) on the MMCE root as GAME.MMCD. No optical
+image is mounted and nothing is preloaded. The
 host computes the expected resident address only for the read-only
 verification monitor.
 """
@@ -63,9 +64,7 @@ def main():
     ap.add_argument('--seconds', type=float, default=120.0, help='guest seconds to run')
     ap.add_argument('--timeout', type=int, default=3600, help='host seconds')
     ap.add_argument('--layout-tool', required=True, help='host build of tests/libcd_layout_tool.c')
-    ap.add_argument('--no-disc', dest='disc', action='store_false',
-                    help='emulated MMCE lacks the disc extension (file mode)')
-    ap.add_argument('--subdir', help='put the game in this MMCE directory under its own CUE name and '
+    ap.add_argument('--subdir', help='put the game in this MMCE directory under its own name (.mmcd) and '
                                      'pass it as a launch request (pv2_request.h), as the MMCE Suite does')
     ap.add_argument('--suite', help='MMCE Suite EXE with the embedded launcher: boot it and open the '
                                     'CUE in its MMCE File Browser by pad input (needs --subdir, one level)')
@@ -96,34 +95,59 @@ def main():
             raise SystemExit('need exactly one CUE')
         cue = z.read(cues[0])
         files, _ = catalog.cue_files(catalog.decode_cue(cue))
-        if len(files) != 1 and not a.disc:
-            raise SystemExit('file mode supports one FILE only (use the disc extension)')
         # Track files are extracted once into a cache next to the run
-        # directories and hard-linked into each card (no copy per run).
+        # directories and hard-linked into the run's source directory (the
+        # optical reference run and the monitor read them there).
         cache = pathlib.Path(os.environ.get('PV2_BIN_CACHE', out.parent / '.bincache'))
         cache.mkdir(parents=True, exist_ok=True)
-        for name in files:  # every track file (the device mounts the CUE)
-            info = catalog.zip_member(idx, catalog.archive_path(cues[0].filename, name))
-            key = cache / ('%s-%d-%s' % (pathlib.Path(a.archive).stem, info.CRC, pathlib.PurePosixPath(name).name))
+        src = out / 'source'
+        src.mkdir()
+        stem = pathlib.PurePosixPath(cues[0].filename).stem
+        extra = [i for k, i in idx.items() if k.endswith(('.sbi', '.lsd')) and
+                 pathlib.PurePosixPath(i.filename).stem == stem]
+        crcs = []
+        members = [(pathlib.PurePosixPath(n).name, catalog.zip_member(idx, catalog.archive_path(cues[0].filename, n)))
+                   for n in files] + [(pathlib.PurePosixPath(i.filename).name, i) for i in extra]
+        for name, info in members:
+            crcs.append(info.CRC)
+            key = cache / ('%s-%d-%s' % (pathlib.Path(a.archive).stem, info.CRC, name))
             if not key.exists() or key.stat().st_size != info.file_size:
                 tmp = key.with_suffix('.part')
-                with z.open(info) as src, tmp.open('wb') as dst:
-                    shutil.copyfileobj(src, dst, 1 << 20)
+                with z.open(info) as src_f, tmp.open('wb') as dst:
+                    shutil.copyfileobj(src_f, dst, 1 << 20)
                 tmp.rename(key)
-            dst = card / pathlib.PurePosixPath(name).name
             try:
-                os.link(key, dst)
+                os.link(key, src / name)
             except OSError:
-                shutil.copyfile(key, dst)
-        cue_file = pathlib.PurePosixPath(cues[0].filename).name if a.subdir else 'GAME.CUE'
-        (card / cue_file).write_bytes(cue)
-        # Pre-seeded card files (e.g. a GAME.PV2 / GAME.PVI module pack from an
-        # earlier run or a host tool): PV2_CARD_SEED=dir, copied next to the CUE.
+                shutil.copyfile(key, src / name)
+        cue_file = pathlib.PurePosixPath(cues[0].filename).name
+        (src / cue_file).write_bytes(cue)
+        # The packed image is cached too (keyed by the CUE and its files) and
+        # cloned onto the card: the launcher writes its module pack into it.
+        sys.path.insert(0, str(ROOT / 'ps1-mmce/tools'))
+        import mmce_disc
+        image = cache / ('%s-%08x.mmcd' % (pathlib.Path(a.archive).stem,
+                                           mmce_disc.crc32(cue + b''.join(c.to_bytes(4, 'little') for c in crcs))))
+        if not image.exists():
+            tmp = image.with_suffix('.part')
+            mmce_disc.pack(src / cue_file, tmp)
+            tmp.rename(image)
+        image_file = stem + '.mmcd' if a.subdir else 'GAME.MMCD'
+        on_card = card / image_file
+        if subprocess.run(['cp', '-c', str(image), str(on_card)], capture_output=True).returncode:
+            shutil.copyfile(image, on_card)
+        # Pre-seeded module pack (from an earlier run or bench/make_pack.py):
+        # PV2_CARD_SEED=dir with GAME.PV2 / GAME.PVI, put into the image as the
+        # PV2P / PV2I blobs; other files are copied beside it.
         seed = os.environ.get('PV2_CARD_SEED')
         if seed:
-            for f in pathlib.Path(seed).iterdir():
-                if f.is_file():
-                    shutil.copyfile(f, card / f.name)
+            with open(on_card, 'r+b') as f:
+                for g in pathlib.Path(seed).iterdir():
+                    tag = {'GAME.PV2': 'PV2P', 'GAME.PVI': 'PV2I'}.get(g.name.upper())
+                    if tag:
+                        mmce_disc.put_blob(f, tag, g.read_bytes())
+                    elif g.is_file():
+                        shutil.copyfile(g, card / g.name)
     boot, exe = boot_exe.boot_exe(a.archive)
     (out / 'original.exe').write_bytes(exe)
     lay = json.loads(subprocess.run([a.layout_tool, str(out / 'original.exe')], capture_output=True,
@@ -146,7 +170,7 @@ def main():
     idle = vs is not None and not a.no_idle
     vsync_fn, vsync_counter = (vs[1], vs[2]) if vs else (0, 0)
     stream = variant == 'stream'   # raw sectors from the data-track file, + sector buffer
-    need = place.needed(meta, sorted(called), a.disc and not stream, idle=idle, stream=stream)
+    need = place.needed(meta, sorted(called), not stream, idle=idle, stream=stream)
     extra = 2352 + 1536 if stream else 0  # CdSearchFile buffer is on the stack (payload/v2_disc.c)
     addr, scratch = place.place(meta, need, [(int(a, 16), int(b, 16)) for a, b in lay['ranges']], extra)
     where = 'libcd area'
@@ -171,7 +195,7 @@ def main():
  cd_control_b = 0x%08x, cd_read_sync = 0x%08x, cd_sync = 0x%08x, current_lba = 0x%08x,
  hz = %d, frames = %d, watch = %s, idle_thunk = 0x%08x, idle_stats = 0x%08x, vsync_fn = 0x%08x, vsync_counter = 0x%08x,
  call_sites = { %s }, vram_every = %d, modules = { %s } }
-''' % (json.dumps(str(card / pathlib.PurePosixPath(files[0]).name)), stride, offset, entry, resident,
+''' % (json.dumps(str(src / pathlib.PurePosixPath(files[0]).name)), stride, offset, entry, resident,
        at('mmce_config'), at(hooks['CdRead']), at(hooks['CdControl']),
        at(hooks['CdControlF']), at(hooks['CdControlB']), at(hooks['CdReadSync']),
        at(hooks['CdSync']), at('current_lba'), hz,
@@ -180,14 +204,14 @@ def main():
        ', '.join('{ name = %s, pc = 0x%08x, words = { %s }, sites = { %s } }' % (
            json.dumps(m['name']), m['pc'], ', '.join('0x%08x' % w for w in m['words']),
            ', '.join('{0x%s, "%s"}' % (pc, nm) for pc, nm in m['calls'])) for m in modules)))
-    if a.suite:  # SELECT (slot 2), file browser, enter the directory, BIN < CUE: DOWN, CROSS
+    if a.suite:  # SELECT (slot 2), file browser, enter the directory, the image is its only file: CROSS
         seq, t = [], 5 * hz
-        for button in ('SELECT', 'DOWN', 'DOWN', 'CROSS', 'CROSS', 'DOWN', 'CROSS'):
+        for button in ('SELECT', 'DOWN', 'DOWN', 'CROSS', 'CROSS', 'CROSS'):
             seq += ['{%d, "down", "%s"}' % (t, button), '{%d, "up", "%s"}' % (t + 6, button)]
             t += 2 * hz
         (out / 'pad.lua').write_text('return {\n %s\n}\n' % ',\n '.join(seq))
     elif a.subdir:  # the host menu's request: slot 1 (sd-card2), CUE path on that card
-        path = '%s/%s' % (a.subdir, cue_file)
+        path = '%s/%s' % (a.subdir, image_file)
         (out / 'request.lua').write_text('return { slot = 1, cue = %s }\n' % json.dumps(path))
     template = ROOT / 'patcher_v2/bench/redux-template'   # Redux settings + UI shaders
     profile = json.loads((template / 'pcsx.json').read_text())
@@ -214,7 +238,7 @@ def main():
     # PSX_fpsxboot's SNAC port. 0 / unset = Redux's normal, fast link.
     emu['MMCEByteCycles'] = int(os.environ.get('PV2_MMCE_BYTE_CYCLES', '0'), 0)
     if a.optical:
-        emu.update(MMCE1Enabled=False, MMCE2Enabled=False, IsoPath=str(card / cue_file))
+        emu.update(MMCE1Enabled=False, MMCE2Enabled=False, IsoPath=str(src / cue_file))
     emu['Debug'].update(Debug=True, GdbServer=False, WebServer=False, FirstChanceException=0)
     profile['SPU']['Mute'] = True
     (out / 'pcsx.json').write_text(json.dumps(profile, indent=2) + '\n')
@@ -227,7 +251,7 @@ def main():
     cmd = [str(redux), '-portable', '-bios', str(bios), '-exe', str(out / launcher.name), '-run', '-stdout',
            '-no-kiosk', '-interpreter', '-debugger', '-dofile', str(out / 'monitor.lua')]
     if a.optical:
-        cmd[cmd.index('-exe'):cmd.index('-exe') + 2] = ['-iso', str(card / cue_file)]
+        cmd[cmd.index('-exe'):cmd.index('-exe') + 2] = ['-iso', str(src / cue_file)]
     if a.headless:
         cmd.insert(1, '-no-ui')
     (out / 'setup.json').write_text(json.dumps(dict(archive=a.archive, boot=boot, layout=lay,

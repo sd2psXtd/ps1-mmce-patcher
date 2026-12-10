@@ -32,32 +32,11 @@ LLD = os.environ.get('LLD', '~/.rustup/toolchains/stable-aarch64-apple-darwin/li
                             'aarch64-apple-darwin/bin/gcc-ld/ld.lld')
 LINK_A, LINK_B = 0x80100000, 0x80134564   # B - A deliberately not 64 KiB aligned
 
-# libcd public name -> implementation symbol. The 'core' variant is the PoC
-# base + control modules unchanged; 'full' adds the PoC disc module and the
-# v2 state/callback wrappers (v2_sdk.c). The launcher picks the smallest
-# variant that implements every name the game actually calls.
-CORE_HOOKS = ['CdInit', 'CdSetDebug', 'CdControl', 'CdControlF', 'CdControlB', 'CdSync', 'CdDataSync',
-              'CdIntToPos', 'CdPosToInt', 'CdRead', 'CdReadSync', 'CdStatus']
-HOOKS = {
-    'CdInit': 'cd_init', 'CdSetDebug': 'cd_debug', 'CdControl': 'cd_control',
-    'CdControlF': 'cd_control_f', 'CdControlB': 'cd_control_b', 'CdSync': 'cd_sync',
-    'CdDataSync': 'cd_data_sync', 'CdIntToPos': 'cd_lba_to_pos', 'CdPosToInt': 'cd_pos_to_lba',
-    'CdRead': 'cd_read', 'CdReadSync': 'cd_read_sync', 'CdStatus': 'cd_status',
-    # PoC disc module (configured by the launcher from the CUE).
-    'CdSearchFile': 'cd_search_file', 'CdGetToc': 'cd_get_toc', 'CdDiskReady': 'cd_disk_ready',
-    'CdMix': 'cd_mix', 'CdReadFile': 'pv2_cd_read_file', 'CdGetDiskType': 'pv2_cd_get_disk_type',
-    # patcher_v2/payload/v2_sdk.c
-    'CdMode': 'pv2_cd_mode', 'CdLastCom': 'pv2_cd_last_com', 'CdLastPos': 'pv2_cd_last_pos',
-    'CdFlush': 'pv2_cd_flush', 'CdReset': 'pv2_cd_reset', 'CdSyncCallback': 'pv2_cd_sync_callback',
-    'CdReadyCallback': 'pv2_cd_ready_callback', 'CdDataCallback': 'pv2_cd_data_callback', 'CdComstr': 'pv2_cd_comstr', 'CdIntstr': 'pv2_cd_intstr', 'CdPlay': 'pv2_cd_play',
-}
-DISC_HOOKS = ['CdSearchFile', 'CdGetToc', 'CdDiskReady', 'CdMix', 'CdReadFile', 'CdGetDiskType']
-# 'stream' variant: PoC streaming (forked as v2_stream.c) + PoC VBlank worker.
-STREAM_HOOKS = {'CdReady': 'cd_ready', 'CdGetSector': 'cd_get_sector', 'CdGetSector2': 'cd_get_sector2',
-                'CdReadCallback': 'cd_read_callback', 'CdReadyCallback': 'cd_ready_callback',
-                'CdDataCallback': 'cd_data_callback', 'dma_execute': 'pv2_dma_execute'}
-STATE_HOOKS = ([] if 'PV2_NO_SILENT_CDDA' in os.environ.get('PV2_PAYLOAD_DEFINES', '') else ['CdPlay']) + ['CdMode', 'CdLastCom', 'CdLastPos', 'CdFlush', 'CdReset', 'CdSyncCallback', 'CdReadyCallback',
-               'CdDataCallback', 'CdComstr', 'CdIntstr']
+# The libcd names each variant serves come from PV2_STUB declarations in the
+# C sources (pv2_stub.h), collected by stub_declarations() from the same
+# preprocessed code that is compiled: 'full' = PoC base + control modules,
+# PoC disc module and the v2 state/callback wrappers (v2_sdk.c); 'stream'
+# adds the PoC streaming (forked as v2_stream.c) and the VBlank worker.
 # Smallest first: the launcher uses the first variant implementing every
 # name the game calls. (name, v2_sdk state wrappers, PoC disc module)
 # 'core' (PoC base) and 'state' (+ v2_sdk) are no longer shipped: with the
@@ -83,33 +62,56 @@ def run(*args, **kw):
     return subprocess.run([str(a) for a in args], check=True, **kw)
 
 
+STUB_MARK = re.compile(r'@pv2_stub\s+(\w+)\s+"(\w+)"\s+(\d+)\s*@')
+
+
+def stub_declarations(compiled):
+    """libcd name -> symbol from the PV2_STUB declarations (pv2_stub.h) of the
+    given translation units, preprocessed exactly as compiled. A name served
+    by two symbols takes the higher priority; a tie stops the build."""
+    best = {}
+    for source, flags in compiled:
+        text = subprocess.run([str(LLVM / 'clang'), *[f for f in flags if f != '-flto'], '-DPV2_STUB_SCAN',
+                               '-E', '-P', str(source)], check=True, capture_output=True, text=True).stdout
+        for name, symbol, prio in STUB_MARK.findall(text):
+            prio = int(prio)
+            have = best.get(name)
+            if have and have[0] == symbol:
+                best[name] = (symbol, max(prio, have[1]), have[2])
+            elif have and have[1] == prio:
+                raise SystemExit('stub %s: %s (%s) and %s (%s) at the same priority' % (
+                    name, have[0], have[2], symbol, source.name))
+            elif not have or prio > have[1]:
+                best[name] = (symbol, prio, source.name)
+    names = set(re.findall(r'PV2_LIBCD_(\w+) = \d+', (HERE.parent / 'families/libcd_names.h').read_text()))
+    unknown = sorted(set(best) - names)
+    if unknown:
+        raise SystemExit('PV2_STUB names that are not libcd names: %s' % ', '.join(unknown))
+    return {n: best[n][0] for n in sorted(best)}
+
+
 def compile_lto(out, poll_bytes, state, disc, stream=False):
     flags = ['--target=mipsel-none-elf', '-march=mips1', '-mno-check-zero-division', '-mabi=32',
              '-msoft-float', '-mno-abicalls', '-fno-pic', '-fno-pie', '-G0', '-Oz', '-ffreestanding',
              '-fno-builtin', '-ffunction-sections', '-fdata-sections', '-fno-stack-protector',
-             '-Wall', '-Wextra', '-Werror', '-DMC_LINK_LOADER', '-flto', '-DMMCE_EXTRA_SDK',
+             '-Wall', '-Wextra', '-Werror', '-flto', '-DMMCE_EXTRA_SDK',
              *os.environ.get('PV2_PAYLOAD_DEFINES', '').split(),
              '-DMMCE_READ_POLL_BYTES=%d' % poll_bytes, '-I' + str(SDK), '-I' + str(HERE), '-I' + str(LIBCD)]
     # Transport: mmce_pipe.c (pipeline-with-ACK only).
     sources = [LIBCD / 'hooks.c', COMMON / 'memory.c', LIBCD / 'sdk_services.c']
     renames = ['-D%s=poc_%s' % (n, n) for n in IDLE_RENAMES]
-    names = list(CORE_HOOKS)
     if disc:
         flags.append('-DMMCE_DISC_SERVICES')
         sources.append(LIBCD / 'disc_services.c')
-        names += DISC_HOOKS
     if state:
         renames += ['-D%s=poc_%s' % (n, n) for n in RENAMES + (['cd_search_file'] if disc else [])]
-        names += STATE_HOOKS
-    hooks = {n: HOOKS[n] for n in names}
-    config = (CONFIG[:13] if disc else CONFIG[:12])
+    config = (CONFIG[:13] + ['pv2_subq_find'] if disc else CONFIG[:12])
     if stream:
         flags += ['-DMMCE_STREAM', '-DMMCE_PACKET_WORKER', '-DMMCE_BIOS_IRQ_WORKER']
         sources.append(LIBCD / 'packet_worker.c')
         renames.append('-Dmmce_baud=pv2_worker_baud')   # mmce_pipe.c alias of pv2_session.baud
-
-        hooks.update(STREAM_HOOKS)
-        config = CONFIG + ['mmce_game_gp'] + RETURN_EXEC
+        config = CONFIG + ['mmce_game_gp'] + (['pv2_subq_find'] if disc else []) + RETURN_EXEC
+    compiled = []   # (source, flags) of every C translation unit, for the stub scan
     objs = []
     for name in sources:
         obj = out / (name.stem + '.o')
@@ -119,22 +121,15 @@ def compile_lto(out, poll_bytes, state, disc, stream=False):
             if name.name == 'packet_worker.c' else []
         run(LLVM / 'clang', *flags, *renames, *own, '-c', name, '-o', obj)
         objs.append(obj)
-    obj = out / 'mmce_pipe.o'
-    run(LLVM / 'clang', *flags, '-c', HERE / 'mmce_pipe.c',
-        '-o', obj)
-    objs.append(obj)
-    if disc:
-        obj = out / 'v2_disc.o'
-        run(LLVM / 'clang', *flags, '-c', HERE / 'v2_disc.c', '-o', obj)
+        compiled.append((name, flags + renames + own))
+    v2 = [HERE / 'mmce_pipe.c'] + ([HERE / 'v2_disc.c'] if disc else []) + \
+        ([HERE / 'v2_stream.c'] if stream else []) + ([HERE / 'v2_sdk.c'] if state else [])
+    for name in v2:
+        obj = out / (name.stem + '.o')
+        run(LLVM / 'clang', *flags, '-c', name, '-o', obj)
         objs.append(obj)
-    if stream:
-        obj = out / 'v2_stream.o'
-        run(LLVM / 'clang', *flags, '-c', HERE / 'v2_stream.c', '-o', obj)
-        objs.append(obj)
-    if state:
-        obj = out / 'v2_sdk.o'
-        run(LLVM / 'clang', *flags, '-c', pathlib.Path(__file__).parent / 'v2_sdk.c', '-o', obj)
-        objs.append(obj)
+        compiled.append((name, flags))
+    hooks = stub_declarations(compiled)
     # idle_poll.S thunk (not LTO): it references read_remaining and cd_idle_poll.
     asm = [('idle', pathlib.Path(__file__).parent / 'v2_idle.S')] + \
         ([('worker', LIBCD / 'packet_worker.S'), ('irq', pathlib.Path(__file__).parent / 'v2_irq.S')] if stream else [])
@@ -322,10 +317,10 @@ def build_variant(out, poll_bytes, name, state, disc, stream):
     h.append('};')
     h.append('static const struct pv2_reloc %s_relocs[%d] = {' % (p, len(entries)))
     for k, c, off, tc, toff, pair in entries:
-        if not (0 <= off < 0x10000 and -0x8000 <= toff < 0x8000 and c < 256 and tc < 256 and pair < 0x2000
+        if not (0 <= off < 0x4000 and -0x8000 <= toff < 0x8000 and c < 512 and tc < 512 and pair < 0x2000
                 and 1 <= k <= 4):
             raise SystemExit('relocation does not fit the packed table: %r' % ((k, c, off, tc, toff, pair),))
-        h.append('    {%du, %d, %du, %du, 0x%04xu},' % (off, toff, c, tc, (k << 13) | pair))
+        h.append('    {%du, %du, %du, %d, 0x%04xu},' % (off, c, tc, toff, (k << 13) | pair))
     h.append('};')
     h.append('static const struct pv2_payload_hook %s_hooks[%d] = {' % (p, len(hooks)))
     h.extend('    {PV2_LIBCD_%s, {%d, %du}},' % ((n,) + tuple(refs[s])) for n, s in sorted(hooks.items()))
@@ -335,7 +330,7 @@ def build_variant(out, poll_bytes, name, state, disc, stream):
     config_fields = ['mmce_config', 'pv2_session', 'cd_disc_config', 'mmce_read_impl',
                                    'pv2_base_impl', 'pv2_file_step', 'pv2_sector_step', 'pv2_redirect_step',
                                    'pv2_redirect', 'pv2_load_exec', 'pv2_bios_cd_init', 'cd_idle_poll_thunk',
-                                   'cd_stream_config', 'pv2_irq', 'pv2_reset_callback', 'mmce_game_gp']
+                                   'cd_stream_config', 'pv2_irq', 'pv2_reset_callback', 'mmce_game_gp', 'pv2_subq_find']
     desc = '    {"%s", PV2_BYTES(%s_bytes), @FILE_OFFSET@u, %s_chunks, %d, %s_relocs, %d, %s_hooks, %d, %s},' % (
         name, p, p, len(table), p, len(entries), p, len(hooks),
         ', '.join(cfg(n) for n in config_fields + RETURN_EXEC))

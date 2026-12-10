@@ -21,7 +21,8 @@ def main():
     order = re.findall(r'"([^"]+)"', names)
     name = order.index('dma_execute')
     sigs = []
-    for m in re.finditer(r'\{0x([0-9a-f]+)u, 0x([0-9a-f]+)u, (\d+), \d+, \d+, (\d+), (\d+), \d+, \d+\}, /\* (.*?) \*/', text):
+    # pv2_body: hash1, hash2, words, anchor, fixed, class_start, rule_start, name, rule_count
+    for m in re.finditer(r'\{0x([0-9a-f]+)u, 0x([0-9a-f]+)u, (\d+), \d+, \d+, (\d+), \d+, (\d+), \d+\}, /\* (.*?) \*/', text):
         h1, h2, words, start, nm, comment = m.groups()
         if int(nm) != name:
             continue

@@ -13,7 +13,28 @@
  * streaming reads (CdlReadN/ReadS) are rejected by the PoC backend and fail
  * visibly, and CdGetSector stays unhooked (refused at launch if reachable).
  */
+#include "pv2_stub.h"
+#include "pv2_event.h"
 #include <stdint.h>
+
+/* Stubs served by this file (pv2_stub.h). */
+PV2_STUB(CdInit, cd_init)
+PV2_STUB(CdControl, cd_control)
+PV2_STUB(CdControlF, cd_control_f)
+PV2_STUB(CdControlB, cd_control_b)
+#ifndef PV2_NO_SILENT_CDDA
+PV2_STUB(CdPlay, pv2_cd_play)
+#endif
+PV2_STUB(CdMode, pv2_cd_mode)
+PV2_STUB(CdLastCom, pv2_cd_last_com)
+PV2_STUB(CdLastPos, pv2_cd_last_pos)
+PV2_STUB(CdFlush, pv2_cd_flush)
+PV2_STUB(CdReset, pv2_cd_reset)
+PV2_STUB(CdSyncCallback, pv2_cd_sync_callback)
+PV2_STUB(CdReadyCallback, pv2_cd_ready_callback)
+PV2_STUB(CdDataCallback, pv2_cd_data_callback)
+PV2_STUB(CdComstr, pv2_cd_comstr)
+PV2_STUB(CdIntstr, pv2_cd_intstr)
 
 typedef void (*pv2_cd_callback)(int, uint8_t *);
 
@@ -126,10 +147,33 @@ static void complete(int accepted, uint8_t *result) {
  * interrupts off: no VBlank, no VSync. Repeated calls are harmless (games
  * call it from ResetGraph and CdInit). */
 volatile uint32_t pv2_reset_callback;
-/* CdInit installs libcd's default (no-op) callbacks and clears state. */
+/* libcd's default sync callback (def_cbsync, installed by CdInit) is not a
+ * no-op: it posts DeliverEvent(HwCdRom 0xf0000003, EvSpCOMP 0x20). Games that
+ * wait for command completion with WaitEvent depend on it (Wipeout: CdlSeekL
+ * by CdControlF, then WaitEvent). The original lies in replaced libcd code,
+ * so the payload posts the event itself (BIOS B0:07). The default read
+ * callback is emulated in the stream variant (libcd/hooks.c); the default ready
+ * callback (EvSpDR 0x40) is not: a registered ready callback changes how the
+ * stream variant paces sectors. */
+static void default_sync(int status, uint8_t *result) {
+    (void)status; (void)result;
+    pv2_deliver_event(0xf0000003u, 0x20u);
+}
+/* Stream variant only (libcd/hooks.c): CdReadCallback's default, libcd's
+ * def_cbread = DeliverEvent(HwCdRom, EvSpDR 0x40) at CdRead completion. */
+#ifdef MMCE_PACKET_WORKER
+typedef void (*pv2_read_cb)(int, uint8_t *);
+pv2_read_cb cd_read_callback(pv2_read_cb callback);
+void pv2_default_read(int status, uint8_t *result);
+#endif
+/* CdInit installs libcd's default callbacks and clears state. */
 int cd_init(void) {
     if (pv2_reset_callback) ((void (*)(void))(uintptr_t)pv2_reset_callback)();
-    sync_callback = ready_callback = 0;
+#ifdef MMCE_PACKET_WORKER
+    cd_read_callback(pv2_default_read);
+#endif
+    sync_callback = default_sync;
+    ready_callback = 0;
     data_callback = 0;
     last_command = mode = 0;
     for (unsigned i = 0; i < 4; ++i) last_position[i] = 0;

@@ -16,12 +16,18 @@
  * Interface (mmce_transport.h): crash_mmce_read_step,
  * crash_mmce_prefetch, crash_mmce_cancel_read, mmce_baud, mmce_ack.
  */
+#include "pv2_stub.h"
 #include "mmce_transport.h"
 #include "mmce/mmce_fs.h"
 #include "hooks.h"
 #ifdef PV2_TEST_RETURN_EXEC
 #include "../exec_descriptor.h"
+
 #endif
+
+/* Stubs served by this file (pv2_stub.h). */
+PV2_STUB(CdRead, cd_read)
+PV2_STUB(CdReadSync, cd_read_sync)
 
 /* State of one cooperative exact read (read_at_step): each step returns 1 at
  * a storage BUSY boundary, 0 only for an exact completed read, or an error.
@@ -44,7 +50,7 @@ typedef struct {
 #define BAUD R16(0xbf80104e)
 #define ISTAT R32(0xbf801070)
 
-enum { FS_READ_FILE = 0x03, FS_SEEK_FILE = 0x05, FS_POLL = 0x0d, FS_ABORT = 0x0e, FS_READ_AT = 0x14,
+enum { FS_READ_FILE = 0x03, FS_WRITE_FILE = 0x04, FS_SEEK_FILE = 0x05, FS_POLL = 0x0d, FS_ABORT = 0x0e, FS_READ_AT = 0x14,
        STREAM_BLOCK_READY = 0x01, STREAM_COMPLETE = 0x02, STATUS_BUSY = 0xf0 };
 
 /* Set by the launcher after exact-byte calibration. mmce_ack must remain
@@ -358,6 +364,24 @@ static uint16_t be16(const uint8_t *b) { return (uint16_t)(((uint16_t)b[0] << 8)
 static uint32_t be32(const uint8_t *b) {
     return ((uint32_t)b[0] << 24) | ((uint32_t)b[1] << 16) | ((uint32_t)b[2] << 8) | b[3];
 }
+
+#ifdef MMCE_DISC_SERVICES
+#include "disc_services.h"
+/* GET_SUBQ_AT (ps1-mmce-disc.md): the device answers in this selection from
+ * its mounted table, even between a staged read's BUSY and POLL, with the
+ * result and the 8 GetlocP bytes; asked only between the first and the last
+ * overridden LBA (a GetlocP poll elsewhere costs no transaction). Only OK replaces the computed position;
+ * anything else (NOT_FOUND, a busy bus, a device without the command) leaves
+ * it, as on a disc without overrides. */
+void pv2_subq_find(int lba, uint8_t out[8]) {
+    uint8_t r[9];   /* a transfer error must not leave a half-written position */
+    if ((uint32_t)lba < cd_disc_config.subq_first || (uint32_t)lba > cd_disc_config.subq_last ||
+        begin_transaction(mmce_config.slot, 0x17)) return;
+    int e = send_zeroed((uint8_t)mmce_config.fd) || send_u32((uint32_t)lba) || receive_fixed(r, sizeof r);
+    close_transaction();
+    if (!e && r[0] == MMCE_FS_RESULT_OK) for (unsigned i = 0; i < 8; ++i) out[i] = r[1 + i];
+}
+#endif
 
 static int abort_step(unsigned slot) {
     uint8_t response;
@@ -800,11 +824,11 @@ static uint32_t name_hash(const char *s) {
     }
     return h;
 }
-static int pack_read(uint32_t offset, uint8_t *dst, uint32_t length) {
+static int fd_read(uint8_t fd, uint32_t offset, uint8_t *dst, uint32_t length) {
     while (length) {
         uint32_t n = length > 2048u ? 2048u : length;
         for (unsigned tries = 0;; ++tries) {
-            int got = pv2_file_step(mmce_config.slot, (uint8_t)pv2_session.pack_fd, offset, dst, n, 0);
+            int got = pv2_file_step(mmce_config.slot, fd, offset, dst, n, 0);
             if (got == (int)n) break;
             if ((got != CRASH_MMCE_PENDING && got != CRASH_MMCE_BUSY) || tries > 2000000u) return -1;
             wait_us(20);
@@ -812,6 +836,9 @@ static int pack_read(uint32_t offset, uint8_t *dst, uint32_t length) {
         offset += n; dst += n; length -= n;
     }
     return 0;
+}
+static int pack_read(uint32_t offset, uint8_t *dst, uint32_t length) {
+    return fd_read((uint8_t)pv2_session.pack_fd, offset, dst, length);
 }
 static int bios_a0(uint32_t fn, uint32_t a0, uint32_t a1, uint32_t a2) {
     register uint32_t r4 __asm__("$4") = a0, r5 __asm__("$5") = a1, r6 __asm__("$6") = a2, r9 __asm__("$9") = fn;
@@ -913,6 +940,89 @@ static int abort_module_read(void) {
     }
     return 0;
 }
+/* ---- swap file: the boot resident's memory under the module's segments ----
+ * The module's resident uses RAM the boot resident occupies too (reclaimed
+ * kernel RAM): before the segments are installed, exactly their ranges are
+ * written to the swap area at the end of the pack (launcher open_swap; the
+ * pack handle is read/write), and read back after the module returns, before
+ * the boot's IRQ handler can run again. Blocking SEEK_FILE + WRITE_FILE
+ * (ps1-mmce-fs.md 04/05); only this handoff writes to the card, and only to
+ * that area. */
+#define SWAP_REQUEST 2048u
+static int swap_wait(uint8_t *status) {   /* POLL until not BUSY; the selection stays open */
+    for (unsigned i = 0; i < 200000u; ++i) {
+        int e = begin_transaction(mmce_config.slot, FS_POLL);
+        if (e) return e;
+        e = send_zeroed(0);
+        if (!e) e = receive_byte(status);
+        if (e) { close_transaction(); return e; }
+        if (*status != STATUS_BUSY) return 0;
+        if ((e = finish_transaction())) return e;
+        wait_us(50);
+    }
+    return MMCE_FS_REPLY;
+}
+/* Request (handle + value) that the device must accept as BUSY. */
+static int swap_request(uint8_t command, uint8_t fd, uint32_t value, int seek) {
+    uint8_t first = 0;
+    int e = begin_transaction(mmce_config.slot, command);
+    if (e) return e;
+    e = send_zeroed(fd);
+    if (!e && seek) e = send_u32(0);
+    if (!e) e = send_u32(value);
+    if (!e && seek) e = send_zeroed(0);                  /* origin: start */
+    if (!e) e = receive_byte(&first);
+    if (!e && first != STATUS_BUSY) e = MMCE_FS_REPLY;
+    if (e) { close_transaction(); return e; }
+    return finish_transaction();
+}
+static int swap_write(uint8_t fd, uint32_t offset, const uint8_t *src, uint32_t length) {
+    uint8_t status, b[8];
+    int e = swap_request(FS_SEEK_FILE, fd, offset, 1);
+    if (!e) e = swap_wait(&status);
+    if (e) return e;
+    e = receive_fixed(b, 8);
+    if (e) close_transaction(); else e = finish_transaction();
+    if (e || status || be32(b) || be32(b + 4) != offset) return e ? e : MMCE_FS_REPLY;
+    while (length) {
+        uint32_t n = length > SWAP_REQUEST ? SWAP_REQUEST : length, sent = 0;
+        uint16_t sequence = 0;
+        if ((e = swap_request(FS_WRITE_FILE, fd, n, 0))) return e;
+        for (;;) {
+            if ((e = swap_wait(&status))) return e;
+            if (status == STREAM_BLOCK_READY && sent < n) {
+                uint32_t len = n - sent > MMCE_FS_BLOCK_SIZE ? MMCE_FS_BLOCK_SIZE : n - sent;
+                e = send_u16(sequence);
+                if (!e) e = send_u16((uint16_t)len);
+                for (uint32_t i = 0; !e && i < len; ++i) e = send_zeroed(src[sent + i]);
+                if (!e) e = receive_byte(&status);
+                if (!e && status != STATUS_BUSY) e = MMCE_FS_REPLY;
+                if (e) { close_transaction(); return e; }
+                if ((e = finish_transaction())) return e;
+                sent += len; ++sequence;
+                continue;
+            }
+            if (status != STREAM_COMPLETE) { close_transaction(); return MMCE_FS_REPLY; }
+            e = receive_fixed(b, 5);
+            if (e) close_transaction(); else e = finish_transaction();
+            if (e || b[0] || be32(b + 1) != n || sent != n) return e ? e : MMCE_FS_REPLY;
+            break;
+        }
+        src += n; length -= n;
+    }
+    return 0;
+}
+/* All segment ranges in segment order, back to back in the swap file. */
+static int swap_segments(const uint32_t *seg, int out) {
+    uint8_t fd = (uint8_t)pv2_session.pack_fd;
+    for (uint32_t k = 0, off = pv2_exec_manifest.swap_off; k < seg[0]; ++k) {
+        uint8_t *at = (uint8_t *)(uintptr_t)seg[1u + 2u * k];
+        uint32_t len = seg[2u + 2u * k];
+        if (out ? swap_write(fd, off, at, len) : fd_read(fd, off, at, len)) return -1;
+        off += len;
+    }
+    return 0;
+}
 int pv2_exec_returning(uint32_t desc, uint32_t argc, uint32_t argv) {
     const pv2_exec_descriptor *expected = &pv2_exec_manifest.descriptor;
     const uint32_t *seg = pv2_exec_manifest.segments;
@@ -931,6 +1041,7 @@ int pv2_exec_returning(uint32_t desc, uint32_t argc, uint32_t argv) {
     if (*entry != PV2_EXEC_UNARMED) return 0;
     if (!return_irq_detach()) return 0;
     cursor_valid = 0;
+    if (swap_segments(seg, 1)) return_exec_stall();   /* nothing overwritten yet, but the IRQ is detached */
     uint32_t off = 2048u + text_size + 17u * sizeof(uint32_t);
     for (uint32_t k = 0; k < seg[0]; ++k) {
         uint8_t *to = (uint8_t *)(uintptr_t)seg[1u + 2u * k];
@@ -946,8 +1057,12 @@ int pv2_exec_returning(uint32_t desc, uint32_t argc, uint32_t argv) {
     *entry = seg[15];
     bios_a0(0x44, 0, 0, 0);
     int result = bios_a0(0x43, desc, argc, argv);
+    /* The boot's IRQ handler may live in the swapped ranges: CPU locked from
+     * here, vector back, the module's transfer ended, then the ranges back. */
     uint32_t sr = lock_cpu();
     if (!return_irq_restore(seg[16]) || !abort_module_read()) return_exec_stall();
+    cursor_valid = 0;
+    if (swap_segments(seg, 0)) return_exec_stall();
     *entry = PV2_EXEC_UNARMED;
     bios_a0(0x44, 0, 0, 0);
     unlock_cpu(sr);

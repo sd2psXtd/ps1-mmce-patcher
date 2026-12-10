@@ -5,6 +5,7 @@
  * Ticks come from the PoC VBlank worker (packet_worker.c, BIOS IRQ variant)
  * and from the idle hook. Sectors are read from the raw image (stride 2352)
  * so 2340/2328-byte modes return real headers. */
+#include "pv2_stub.h"
 #include "sdk_stream.h"
 #include "hooks.h"
 #include "mmce_transport.h"
@@ -16,7 +17,7 @@ extern void worker_invoke_callback(cd_stream_callback_t, int, uint8_t *);
 extern int cd_disc_location(int lba, uint8_t result[8]);
 extern int cd_disc_id(uint8_t result[8]);
 
-volatile struct cd_stream_config cd_stream_config = {0x5354524d, 0, 0, 0, 0};
+volatile struct cd_stream_config cd_stream_config = {0x5354524d, 0, 0, 0, 0, 0, 0};
 static cd_stream_callback_t sync_callback, ready_callback;
 static cd_stream_data_callback_t data_callback;
 static int data_pending;
@@ -47,7 +48,33 @@ volatile uint32_t pv2_dbg_fire[2];
 volatile uint32_t pv2_dbg_ready_fired, pv2_dbg_get_words, pv2_dbg_unannounced, pv2_dbg_get_refused, pv2_dbg_last_cb, pv2_dbg_last_ev, pv2_dbg_st_site;
 #define PV2_COLD __attribute__((noinline, minsize))
 #include "st_dma_match.h"
+
+/* Stubs served by this file (pv2_stub.h). */
+PV2_STUB(CdReady, cd_ready)
+PV2_STUB(CdGetSector, cd_get_sector)
+PV2_STUB(CdGetSector2, cd_get_sector2)
+/* over the v2_sdk.c state wrappers: these drive the stream callbacks */
+PV2_STUB_PRIO(CdReadyCallback, cd_ready_callback, 1)
+PV2_STUB_PRIO(CdDataCallback, cd_data_callback, 1)
+PV2_STUB(dma_execute, pv2_dma_execute)
 int pv2_dma_execute(int channel, void *madr, int unused, int words, uint32_t chcr, int sync, int extra);
+/* 1995-era CdRead2 (learned object SYS_95): it drives the CD controller
+ * through CD_cw itself, so unlike the SDK 3.3+ CdRead2 (CdControl only, kept
+ * in place) it is replaced. Same steps: Setmode; with the stream bit (0x100)
+ * the stream library's data_ready_callback becomes the data callback and
+ * StCdInterrupt the ready callback; then ReadS. 1 on success, 0 on failure. */
+PV2_STUB(CdRead2_95, pv2_cd_read2)
+int cd_control(uint8_t cmd, const uint8_t *param, uint8_t *result);
+int pv2_cd_read2(long read_mode) {
+    uint8_t param[4] = {(uint8_t)read_mode, 0, 0, 0};
+    if (!cd_control(0x0e, param, 0)) return 0;
+    if (read_mode & 0x100) {
+        if (!cd_stream_config.st_data_ready || !cd_stream_config.st_interrupt) return 0;
+        cd_data_callback((cd_stream_data_callback_t)cd_stream_config.st_data_ready);
+        cd_ready_callback((cd_stream_callback_t)cd_stream_config.st_interrupt);
+    }
+    return cd_control(0x1b, 0, 0) ? 1 : 0;
+}
 
 static cd_stream_callback_t *slot(uintptr_t address, cd_stream_callback_t *fallback) {
     return address ? (cd_stream_callback_t *)address : fallback;

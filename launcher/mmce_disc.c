@@ -1,5 +1,6 @@
 #include "mmce_disc.h"
 #include "mmce/mmce.h"
+#include "mmce/mmce_disc.h"
 
 /* Library return + device result -> launcher convention. */
 static int status(int error, uint8_t result) {
@@ -8,17 +9,17 @@ static int status(int error, uint8_t result) {
     return result ? 0x100 | result : 0;
 }
 
-int pv2_disc_open(const mc_link_t *bus, unsigned slot, const char *cue_path, uint8_t *handle) {
+int pv2_disc_open(const sio_bus_t *bus, unsigned slot, const char *image_path, uint8_t *handle) {
     uint8_t result = MMCE_FS_RESULT_INTERNAL;
-    return status(mmce_fs_open_disc(bus, slot, cue_path, handle, &result), result);
+    return status(mmce_fs_open_disc(bus, slot, image_path, handle, &result), result);
 }
 
-int pv2_disc_close(const mc_link_t *bus, unsigned slot, uint8_t handle) {
+int pv2_disc_close(const sio_bus_t *bus, unsigned slot, uint8_t handle) {
     uint8_t result = MMCE_FS_RESULT_INTERNAL;
     return status(mmce_fs_close_disc(bus, slot, handle, &result), result);
 }
 
-int pv2_disc_toc(const mc_link_t *bus, unsigned slot, uint8_t handle, uint8_t track,
+int pv2_disc_toc(const sio_bus_t *bus, unsigned slot, uint8_t handle, uint8_t track,
                  uint8_t *a, uint8_t *b, uint32_t *lba) {
     uint8_t result = MMCE_FS_RESULT_INTERNAL;
     mmce_fs_toc_t toc;
@@ -28,7 +29,22 @@ int pv2_disc_toc(const mc_link_t *bus, unsigned slot, uint8_t handle, uint8_t tr
     return 0;
 }
 
-int pv2_disc_read(const mc_link_t *bus, unsigned slot, uint8_t handle, uint32_t lba,
+int pv2_disc_subq(const sio_bus_t *bus, unsigned slot, uint8_t handle, uint16_t index,
+                  uint32_t *lba, uint8_t q[10], uint16_t *count) {
+    uint8_t result = MMCE_FS_RESULT_INTERNAL;
+    mmce_fs_subq_t subq;
+    int error = mmce_fs_get_subq(bus, slot, handle, index, &subq, &result);
+    *count = 0;
+    if (error == MMCE_FS_UNSUPPORTED) return PV2_DISC_UNSUPPORTED;
+    if (error) return error < 0 ? error : -1;
+    if (result == MMCE_FS_RESULT_OK || result == MMCE_FS_RESULT_RANGE) *count = subq.count;
+    if (result) return 0x100 | result;
+    *lba = subq.lba;
+    for (unsigned i = 0; i < 10; ++i) q[i] = subq.q[i];
+    return 0;
+}
+
+int pv2_disc_read(const sio_bus_t *bus, unsigned slot, uint8_t handle, uint32_t lba,
                   uint32_t count, uint8_t *dst) {
     uint8_t result = MMCE_FS_RESULT_INTERNAL;
     uint32_t received = 0;
@@ -61,10 +77,10 @@ int pv2_disc_reader_read(void *ctx, uint32_t at, void *dst, uint32_t length) {
     return 0;
 }
 
-int pv2_set_game_id(const mc_link_t *bus, unsigned slot, const char *id) {
+int pv2_set_game_id(const sio_bus_t *bus, unsigned slot, const char *id) {
     return mmce_set_game_id(bus, slot, id) ? -1 : 0;
 }
 
-int pv2_ping(const mc_link_t *bus, unsigned slot) {
+int pv2_ping(const sio_bus_t *bus, unsigned slot) {
     return mmce_control_command(bus, slot, MMCE_PING) ? -1 : 0;
 }

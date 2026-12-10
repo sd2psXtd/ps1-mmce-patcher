@@ -27,6 +27,7 @@ typedef struct {
 struct pv2_exec_manifest {
     pv2_exec_descriptor descriptor;
     uint32_t segments[17];
+    uint32_t swap_off;  /* swap area at the end of the pack (launcher open_swap) */
 };
 
 static inline int pv2_exec_stack_ok(const pv2_exec_descriptor *d) {

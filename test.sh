@@ -32,7 +32,8 @@ cc -std=c99 -Wall -Wextra -Werror -fsanitize=address,undefined -g -I"$work/paylo
 # Disc extension: launcher client against the Redux MMCE device.
 # Launcher disc adapters + the ps1-mmce reference library against the Redux MMCE device model.
 for src in patcher_v2/launcher/mmce_disc.c ps1-mmce/src/mmce/mmce_fs.c ps1-mmce/src/mmce/mmce.c; do
-  cc -std=c11 -c -g -fsanitize=address,undefined -Ips1-mmce/src -DMC_LINK_LOADER "$src" -o "$work/$(basename "$src" .c).o"
+  cc -std=c11 -c -g -fsanitize=address,undefined -Ips1-mmce/src "$src" -o "$work/$(basename "$src" .c).o"
 done
-c++ -std=c++2b -g -fsanitize=address,undefined -Ipcsx-redux -Ipcsx-redux/src -Ipatcher_v2/launcher -Ips1-mmce/src patcher_v2/tests/test_disc_client.cc pcsx-redux/src/core/mmce.cc "$work/mmce_disc.o" "$work/mmce_fs.o" "$work/mmce.o" -o "$work/test_disc_client"
+cc -std=c11 -c -g -fsanitize=address,undefined -Ips1-mmce/src ps1-mmce/src/mmce/mmce_disc.c -o "$work/mmce_disc_sdk.o"
+c++ -std=c++2b -g -fsanitize=address,undefined -Ipcsx-redux -Ipcsx-redux/src -Ipatcher_v2/launcher -Ips1-mmce/src patcher_v2/tests/test_disc_client.cc pcsx-redux/src/core/mmce.cc "$work/mmce_disc.o" "$work/mmce_fs.o" "$work/mmce_disc_sdk.o" "$work/mmce.o" -o "$work/test_disc_client"
 "$work/test_disc_client"

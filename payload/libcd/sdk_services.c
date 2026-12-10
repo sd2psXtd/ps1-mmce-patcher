@@ -1,6 +1,11 @@
 /* Optional synchronous libcd services; no optical-controller accesses. */
+#include "pv2_stub.h"
 #include "hooks.h"
 #include "sdk_services.h"
+
+/* Stubs served by this file (pv2_stub.h). */
+PV2_STUB(CdControlB, cd_control_b)
+PV2_STUB(CdStatus, cd_status)
 
 int cd_control_b(uint8_t command, const uint8_t *parameter, uint8_t *result) {
     if (!cd_control(command, parameter, result)) return 0;

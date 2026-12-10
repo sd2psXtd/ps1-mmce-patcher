@@ -4,11 +4,18 @@
  * sectors into cd_disc_config.scratch. That buffer only lives for one call,
  * so it is taken from the caller's stack here instead of a 2 KiB block the
  * launcher had to reserve next to the resident. */
+#include "pv2_stub.h"
 #include <stdint.h>
 #include "disc_services.h"
 #ifdef MMCE_STREAM
 #include "sdk_stream.h"
+
 #endif
+
+/* Stubs served by this file (pv2_stub.h). */
+PV2_STUB(CdSearchFile, cd_search_file)
+PV2_STUB(CdReadFile, pv2_cd_read_file)
+PV2_STUB(CdGetDiskType, pv2_cd_get_disk_type)
 
 struct cd_file *poc_cd_search_file(struct cd_file *, const char *);
 

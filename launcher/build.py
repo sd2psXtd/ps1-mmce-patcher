@@ -32,22 +32,40 @@ def main():
     flags = ['--target=mipsel-none-elf', '-march=mips1', '-mno-check-zero-division', '-mabi=32', '-msoft-float',
              '-mno-abicalls', '-fno-pic', '-fno-pie', '-G0', '-Oz', '-ffreestanding', '-fno-builtin',
              '-ffunction-sections', '-fdata-sections', '-fno-stack-protector', '-Wall', '-Wextra', '-Werror',
-             '-DMC_LINK_LOADER', '-DPV2_PLACE_WORK=reread', '-I' + str(HERE), '-I' + str(SDK),
+             '-DPV2_PLACE_WORK=reread', '-I' + str(HERE), '-I' + str(SDK),
              '-I' + str(PV2), '-I' + str(payload_out), '-DPV2_PAYLOAD_EXTERNAL'] + os.environ.get('PV2_LAUNCHER_DEFINES', '').split()
     sources = [HERE / 'start.S', HERE / 'main.c', HERE / 'calibration.c', HERE / 'core.c', HERE / 'sha256.c',
                HERE / 'screen.c', SDK / 'sio/sio.c', SDK / 'sio/transport.c', SDK / 'util/time.c',
-               SDK / 'mmce/mmce_fs.c', SDK / 'mmce/mmce.c', PV2 / 'common/memory.c',
+               SDK / 'mmce/mmce_fs.c', SDK / 'mmce/mmce_disc.c', SDK / 'mmce/mmce.c', PV2 / 'common/memory.c',
                PV2 / 'libcd_detect.c', PV2 / 'libcd_layout.c', PV2 / 'crt0.c', PV2 / 'idle_detect.c', PV2 / 'plan.c', PV2 / 'payload_reloc.c',
                PV2 / 'resident_place.c',
                PV2 / 'diagnostic/guarded_commit.c', HERE / 'memcpy.c', HERE / 'mmce_disc.c', HERE / 'hi_copy.S']
-    objs = []
+    # Whole-program build (as the payload): the C sources become one LTO
+    # object; only launcher_main is called from assembly (start.S), memcpy /
+    # memset / memmove / memcmp stay public for the calls llc emits itself. The
+    # launcher must end below 0x801f0000 (loader.ld); with the learned libcd
+    # tables the separate-object build no longer fits (2026-12-05).
+    bcs, asm_objs = [], []
     for i, src in enumerate(sources):
-        obj = out / ('%d-%s.o' % (i, src.name))
-        run(LLVM / 'clang', *flags, '-c', src, '-o', obj)
-        objs.append(obj)
+        if src.suffix == '.S':
+            obj = out / ('%d-%s.o' % (i, src.name))
+            run(LLVM / 'clang', *flags, '-c', src, '-o', obj)
+            asm_objs.append(obj)
+        else:
+            bc = out / ('%d-%s.bc' % (i, src.name))
+            run(LLVM / 'clang', *flags, '-flto', '-c', src, '-o', bc)
+            bcs.append(bc)
+    run(LLVM / 'llvm-link', *bcs, '-o', out / 'launcher-linked.bc')
+    # -Oz functions carry minsize; opt has no Oz pipeline of its own
+    run(LLVM / 'opt', '-passes=internalize,globaldce,default<O2>', '-internalize-public-api-list=launcher_main,memcpy,memset,memmove,memcmp',
+        out / 'launcher-linked.bc', '-o', out / 'launcher-optimized.bc')
+    run(LLVM / 'llc', '-mtriple=mipsel-none-elf', '-mcpu=mips1', '-float-abi=soft', '-mno-check-zero-division',
+        '-mips-ssection-threshold=0', '-mgpopt=false', '-relocation-model=static', '-mattr=+noabicalls',
+        '-function-sections', '-data-sections', '-filetype=obj', '-O=2',
+        out / 'launcher-optimized.bc', '-o', out / 'launcher-lto.o')
     elf = out / 'PV2-MMCE-LAUNCHER.elf'
     run(LLD, '-m', 'elf32ltsmip', '-T', HERE / 'loader.ld', '--gc-sections', '-Map=' + str(out / 'loader.map'),
-        *objs, '-o', elf)
+        asm_objs[0], out / 'launcher-lto.o', *asm_objs[1:], '-o', elf)
     run(sys.executable, PV2 / 'tools/verify_isa.py', elf)
     raw = out / 'loader.bin'
     run(LLVM / 'llvm-objcopy', '-O', 'binary', elf, raw)

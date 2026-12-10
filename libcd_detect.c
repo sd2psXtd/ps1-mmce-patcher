@@ -12,12 +12,17 @@
  *     the unique accepted address of the named callee (iterated to fixpoint);
  *  4. each name resolves only if exactly one address was accepted for it. */
 
-struct pv2_body {
+struct pv2_body {   /* 20 bytes: the launcher image is tight (loader.ld) */
     uint32_t hash1, hash2;
-    uint16_t words, anchor, fixed, class_start, name, rule_start, rule_count;
+    uint16_t words, anchor, fixed, class_start, rule_start;
+    uint8_t name, rule_count;
 };
-struct pv2_anchor { uint32_t key; uint16_t body; };   /* key: anchor_key(anchor word) */
-struct pv2_member { uint16_t object, offset, body; };
+/* key: anchor_key(anchor word), 20 bits; body < 4096 (gen_libcd.py checks).
+ * One word each: the launcher image is tight. */
+struct pv2_anchor { uint32_t key : 20, body : 12; };
+/* 4 bytes (bitfields): object < 256, byte offset < 16384, body < 1024;
+ * families/gen_libcd.py checks the ranges. */
+struct pv2_member { uint32_t object : 8, offset : 14, body : 10; };
 struct pv2_range { uint16_t start, count; };
 struct pv2_rule { uint16_t offset, callee; };
 
@@ -122,6 +127,16 @@ static int accept(struct pv2_libcd_workspace *ws, struct pv2_libcd_result *out,
 /* Accept the contiguous run of object members around hit i (every member
  * matched in full at its exact object offset) for each object holding its
  * body. Returns 1 if anything new was accepted, -1 on overflow. */
+/* An opaque body (fixed == 0: a learned object's short function, stored as
+ * name, offset and length only, families/libcd_learned.json) never hits; it
+ * continues a run and is accepted only where real members of the same run
+ * enclose it. */
+static int opaque(uint16_t body) { return pv2_bodies[body].fixed == 0; }
+static int present(const struct pv2_libcd_workspace *ws, uint32_t n, uint32_t base,
+                   const struct pv2_member *p) {
+    return opaque(p->body) || find_hit(ws, n, base + p->offset, p->body) >= 0;
+}
+
 static int place_runs(struct pv2_libcd_workspace *ws, struct pv2_libcd_result *out, uint32_t n, uint32_t i) {
     const struct pv2_range *br = &pv2_body_members[ws->hits[i].body];
     uint32_t j, k, before = out->accepted_count;
@@ -131,21 +146,17 @@ static int place_runs(struct pv2_libcd_workspace *ws, struct pv2_libcd_result *o
         const struct pv2_range *or_ = &pv2_object_members[m->object];
         uint32_t base = ws->hits[i].address - m->offset;
         uint32_t first = pv2_body_member_list[br->start + j] - or_->start, last = first;
-        while (first > 0) {
-            const struct pv2_member *p = &pv2_members[or_->start + first - 1u];
-            if (find_hit(ws, n, base + p->offset, p->body) < 0) break;
-            --first;
-        }
-        while (last + 1u < or_->count) {
-            const struct pv2_member *p = &pv2_members[or_->start + last + 1u];
-            if (find_hit(ws, n, base + p->offset, p->body) < 0) break;
-            ++last;
-        }
+        while (first > 0 && present(ws, n, base, &pv2_members[or_->start + first - 1u])) --first;
+        while (last + 1u < or_->count && present(ws, n, base, &pv2_members[or_->start + last + 1u])) ++last;
+        while (opaque(pv2_members[or_->start + first].body)) ++first;   /* enclosed only */
+        while (opaque(pv2_members[or_->start + last].body)) --last;
         for (k = first; k <= last; ++k) {
             const struct pv2_member *p = &pv2_members[or_->start + k];
-            int h = find_hit(ws, n, base + p->offset, p->body);
-            if (!ws->hits[h].accepted) grew = 1;
-            ws->hits[h].accepted = 1;
+            if (!opaque(p->body)) {
+                int h = find_hit(ws, n, base + p->offset, p->body);
+                if (!ws->hits[h].accepted) grew = 1;
+                ws->hits[h].accepted = 1;
+            }
             if (!accept(ws, out, pv2_bodies[p->body].name, base + p->offset, pv2_bodies[p->body].words))
                 return -1;
         }
@@ -326,6 +337,88 @@ static void status_by_control(const pv2_image *im, struct pv2_libcd_workspace *w
     tally(ws, out);
 }
 
+/* Step 3: accept a remaining hit when every J/JAL listed in its call rules
+ * lands on the unique accepted address of the named callee, to a fixpoint.
+ * Returns -1 on overflow. */
+static int call_rules(const pv2_image *image, struct pv2_libcd_workspace *ws, uint32_t n,
+                      struct pv2_libcd_result *out) {
+    uint32_t i;
+    int changed;
+    do {
+        changed = 0;
+        tally(ws, out);
+        for (i = 0; i < n; ++i) {
+            const struct pv2_body *b = &pv2_bodies[ws->hits[i].body];
+            uint32_t r, ok = b->rule_count != 0;
+            if (ws->hits[i].accepted || !ok) continue;
+            for (r = 0; r < b->rule_count && ok; ++r) {
+                const struct pv2_rule *rule = &pv2_rules[b->rule_start + r];
+                uint32_t pc = ws->hits[i].address + rule->offset;
+                uint32_t w = load(image->bytes + (pc - image->base));
+                uint32_t target = ((pc + 4u) & 0xf0000000u) | ((w & 0x03ffffffu) << 2);
+                ok = (w >> 26 == 2u || w >> 26 == 3u) && out->count[rule->callee] == 1 &&
+                     out->address[rule->callee] == target;
+            }
+            if (ok) {
+                ws->hits[i].accepted = 1;
+                if (!accept(ws, out, b->name, ws->hits[i].address, b->words)) {
+                    return -1;
+                }
+                /* A body confirmed by its calls and found in only one
+                 * object places its object neighbours like an anchor (Psy-Q
+                 * 4.1-4.7 EVENT.OBJ: CdInit and its default callbacks, all
+                 * below the anchor size). Bodies shared by several objects
+                 * (the identical callback setters) would label twins by
+                 * position. */
+                if (pv2_body_members[ws->hits[i].body].count == 1 && place_runs(ws, out, n, i) < 0) {
+                    return -1;
+                }
+                changed = 1;
+            }
+        }
+    } while (changed);
+    return 0;
+}
+
+/* Step 3d: an opaque member at either end of a learned object cannot be
+ * enclosed. It is accepted where its object neighbour is accepted at the
+ * matching offset and every call rule of the opaque body holds (its JALs land
+ * on the uniquely resolved callees): e.g. a CdReset whose one call is CD_init. */
+static int opaque_edges(const pv2_image *image, struct pv2_libcd_workspace *ws, uint32_t n,
+                        struct pv2_libcd_result *out) {
+    uint32_t o, e, i, r;
+    tally(ws, out);
+    for (o = 0; o < PV2_LIBCD_OBJECTS; ++o) {
+        const struct pv2_range *or_ = &pv2_object_members[o];
+        if (or_->count < 2) continue;
+        for (e = 0; e < 2; ++e) {
+            const struct pv2_member *m = &pv2_members[or_->start + (e ? or_->count - 1u : 0u)];
+            const struct pv2_member *nb = &pv2_members[or_->start + (e ? or_->count - 2u : 1u)];
+            const struct pv2_body *b = &pv2_bodies[m->body];
+            if (!opaque(m->body) || !b->rule_count || opaque(nb->body)) continue;
+            for (i = 0; i < n; ++i) {
+                uint32_t base, a, ok = 1, k;
+                if (ws->hits[i].body != nb->body || !ws->hits[i].accepted) continue;
+                base = ws->hits[i].address - nb->offset;
+                a = base + m->offset;
+                for (k = 0, ok = 0; k < out->accepted_count; ++k)   /* neighbour placed under its name */
+                    if (ws->accepted[k].address == ws->hits[i].address &&
+                        ws->accepted[k].name == pv2_bodies[nb->body].name) ok = 1;
+                if (!ok || a < image->base || a - image->base > image->size - 4u * b->words) continue;
+                for (r = 0; r < b->rule_count && ok; ++r) {
+                    const struct pv2_rule *rule = &pv2_rules[b->rule_start + r];
+                    uint32_t pc = a + rule->offset, w = load(image->bytes + (pc - image->base));
+                    uint32_t target = ((pc + 4u) & 0xf0000000u) | ((w & 0x03ffffffu) << 2);
+                    ok = (w >> 26 == 2u || w >> 26 == 3u) && out->count[rule->callee] == 1 &&
+                         out->address[rule->callee] == target;
+                }
+                if (ok && !accept(ws, out, b->name, a, b->words)) return -1;
+            }
+        }
+    }
+    return 0;
+}
+
 /* 20-bit anchor key, identical to families/gen_libcd.py anchor_key(). */
 static uint32_t anchor_key(uint32_t w) { return (w * 0x9E3779B1u) >> 12; }
 /* One bit per hash bucket of the anchor keys, built on first use: a key
@@ -341,7 +434,6 @@ void pv2_libcd_detect(const pv2_image *image, struct pv2_libcd_workspace *ws,
                       struct pv2_libcd_result *out) {
     size_t offset;
     uint32_t n = 0, i, j;
-    int changed;
     if (!out) return;
     out->status = PV2_LIBCD_BAD_ARGUMENT;
     out->hit_count = out->accepted_count = 0;
@@ -352,7 +444,7 @@ void pv2_libcd_detect(const pv2_image *image, struct pv2_libcd_workspace *ws,
 
     /* 1. Hits, in ascending address order. */
     if (!anchor_filter_ready) {
-        for (i = 0; i < PV2_LIBCD_BODIES; ++i) {
+        for (i = 0; i < PV2_LIBCD_ANCHORS; ++i) {
             unsigned b = anchor_bucket(pv2_anchors[i].key);
             anchor_filter[b >> 5] |= 1u << (b & 31u);
         }
@@ -360,13 +452,13 @@ void pv2_libcd_detect(const pv2_image *image, struct pv2_libcd_workspace *ws,
     }
     for (offset = 0; offset + 4u <= image->size; offset += 4u) {
         uint32_t w = anchor_key(load(image->bytes + offset));
-        uint32_t lo = 0, hi = PV2_LIBCD_BODIES, b = anchor_bucket(w);
+        uint32_t lo = 0, hi = PV2_LIBCD_ANCHORS, b = anchor_bucket(w);
         if (!(anchor_filter[b >> 5] & (1u << (b & 31u)))) continue;
         while (lo < hi) {
             uint32_t mid = lo + (hi - lo) / 2u;
             if (pv2_anchors[mid].key < w) lo = mid + 1u; else hi = mid;
         }
-        for (; lo < PV2_LIBCD_BODIES && pv2_anchors[lo].key == w; ++lo) {
+        for (; lo < PV2_LIBCD_ANCHORS && pv2_anchors[lo].key == w; ++lo) {
             uint16_t bi = pv2_anchors[lo].body;
             const struct pv2_body *b = &pv2_bodies[bi];
             size_t start;
@@ -408,39 +500,7 @@ void pv2_libcd_detect(const pv2_image *image, struct pv2_libcd_workspace *ws,
                 ws->hits[i].accepted = 1;
 
     /* 3. Call rules to a fixpoint. */
-    do {
-        changed = 0;
-        tally(ws, out);
-        for (i = 0; i < n; ++i) {
-            const struct pv2_body *b = &pv2_bodies[ws->hits[i].body];
-            uint32_t r, ok = b->rule_count != 0;
-            if (ws->hits[i].accepted || !ok) continue;
-            for (r = 0; r < b->rule_count && ok; ++r) {
-                const struct pv2_rule *rule = &pv2_rules[b->rule_start + r];
-                uint32_t pc = ws->hits[i].address + rule->offset;
-                uint32_t w = load(image->bytes + (pc - image->base));
-                uint32_t target = ((pc + 4u) & 0xf0000000u) | ((w & 0x03ffffffu) << 2);
-                ok = (w >> 26 == 2u || w >> 26 == 3u) && out->count[rule->callee] == 1 &&
-                     out->address[rule->callee] == target;
-            }
-            if (ok) {
-                ws->hits[i].accepted = 1;
-                if (!accept(ws, out, b->name, ws->hits[i].address, b->words)) {
-                    out->status = PV2_LIBCD_ACCEPT_OVERFLOW; return;
-                }
-                /* A body confirmed by its calls and found in only one
-                 * object places its object neighbours like an anchor (Psy-Q
-                 * 4.1-4.7 EVENT.OBJ: CdInit and its default callbacks, all
-                 * below the anchor size). Bodies shared by several objects
-                 * (the identical callback setters) would label twins by
-                 * position. */
-                if (pv2_body_members[ws->hits[i].body].count == 1 && place_runs(ws, out, n, i) < 0) {
-                    out->status = PV2_LIBCD_ACCEPT_OVERFLOW; return;
-                }
-                changed = 1;
-            }
-        }
-    } while (changed);
+    if (call_rules(image, ws, n, out) < 0) { out->status = PV2_LIBCD_ACCEPT_OVERFLOW; return; }
 
     /* 3b. Twins: identical bodies under different names (CdGetSector /
      * CdGetSector2) differ only in their call targets, so a placement run
@@ -463,6 +523,12 @@ void pv2_libcd_detect(const pv2_image *image, struct pv2_libcd_workspace *ws,
 
     callbacks_by_cdinit(image, ws, n, out);
     status_by_control(image, ws, n, out);
+    /* 3c. The callback setters and CdStatus are resolved only now, so rules
+     * naming them could not hold in step 3 (Psy-Q 4.1-4.7 StUnSetRing: its
+     * one rule calls CdReadyCallback, a twin of the other two setters until
+     * callbacks_by_cdinit names it). Run the rules once more. */
+    if (call_rules(image, ws, n, out) < 0) { out->status = PV2_LIBCD_ACCEPT_OVERFLOW; return; }
+    if (opaque_edges(image, ws, n, out) < 0) { out->status = PV2_LIBCD_ACCEPT_OVERFLOW; return; }
 
     /* 4. Conflict check: an accepted function whose rule callee resolved
      * uniquely elsewhere contradicts the labelling. Both names become

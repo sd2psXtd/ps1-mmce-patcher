@@ -12,6 +12,7 @@
 #include "screen.h"
 #include "mmce/mmce_fs.h"
 #include "mmce/mmce.h"
+#include "mmce/mmce_disc.h"
 #include "sio/sio.h"
 #include "sio/transport.h"
 #include "util/time.h"
@@ -33,12 +34,17 @@
 #endif
 
 #include "payload_blob.h"
+#ifdef PV2_TEST_RETURN_EXEC
+#define PACK_OPEN MMCE_FS_BLOB_UPDATE   /* the swap area at its end is written by the handoff */
+#else
+#define PACK_OPEN MMCE_FS_BLOB_READ
+#endif
 #ifdef PV2_TEST_CUE
 /* Test builds: every launcher message also goes to the sd2psx USB serial
  * (MMCE command 0x26 of the patched firmware), once the SIO is set up. */
 static int serial_ready;
 static void serial_line(const char *s) {
-    const mc_link_t *bus = sio_bus_default();
+    const sio_bus_t *bus = sio_bus_default();
     uint8_t r, n = 0;
     while (s[n] && n < 60u) ++n;
     if (!serial_ready || !bus || bus->select(bus->ctx, PV2_TEST_SLOT)) return;
@@ -80,17 +86,15 @@ extern void start_game(uint32_t, uint32_t, uint32_t);
 #define FALLBACK_START PV2_STACK_WINDOW_BASE
 #define FALLBACK_END 0x801f8000u
 
-struct file { const mc_link_t *bus; unsigned slot; uint8_t fd; };
+struct file { const sio_bus_t *bus; unsigned slot; uint8_t fd; };
 struct iso_file { struct iso *iso; struct extent extent; };
-static char cue_name[NAME_CAP], boot_name[NAME_CAP], game_id[MMCE_GAME_ID_MAX + 1];
+static char image_name[NAME_CAP], boot_name[NAME_CAP], game_id[MMCE_GAME_ID_MAX + 1];
 /* SYSTEM.CNF text: only parsed before calibration, so it lives in the still
  * free game area below the calibration buffers (loader.ld, 0x801bb000). */
 #define CNF_TEXT_BYTES 4097u
 #define cnf_text ((char *)(uintptr_t)0x801b9000u)
 /* The CUE text (file mode only) is parsed before any analysis, so it shares
  * the high window later used by the layout workspace. */
-#define CUE_TEXT_BYTES 8193u
-#define cue_text ((char *)(uintptr_t)0x801f0000u)
 static uint8_t header[2048];
 /* Boot re-read buffer; also the placement temporaries (resident_place.c,
  * PV2_PLACE_WORK) and the shared trampoline words, each at its own time. */
@@ -105,6 +109,9 @@ static uint32_t selected_ack;
 #define detect_ws (*(struct pv2_libcd_workspace *)(uintptr_t)DETECT_WS_ADDR)
 _Static_assert(sizeof(struct pv2_libcd_workspace) <= 0x801fd000u - DETECT_WS_ADDR, "detect workspace window");
 static struct pv2_libcd_result detected;
+/* Subchannel Q overrides the device holds for the mounted disc (GET_SUBQ). */
+static uint16_t disc_subq_count;              /* overrides on the device (0: none) */
+static uint32_t disc_subq_first, disc_subq_last;
 /* The layout workspace (~27 KiB) is only needed before any placement; it
  * lives in the high-RAM window that the fallback resident uses afterwards
  * (below the launcher stack, above the launcher image). */
@@ -122,18 +129,10 @@ static _Noreturn void die(const char *s) {
     message(s);   /* reason last, so it stays visible after scrolling */
     for (;;) { }
 }
-/* Files beside the CUE (it may sit in a directory chosen in a host menu):
- * the CUE's FILE entries and the module pack GAME.PV2/GAME.PVI. */
-static char pack_name[NAME_CAP], index_name[NAME_CAP];
-static void beside_cue(char *out, const char *name) {
-    char tmp[NAME_CAP]; unsigned d = 0, n = 0;
-    for (unsigned k = 0; cue_name[k]; ++k) if (cue_name[k] == '/') d = k + 1;
-    while (name[n]) ++n;
-    if (d + n >= NAME_CAP) die("PATH BESIDE CUE TOO LONG");
-    for (unsigned k = 0; k < d; ++k) tmp[k] = cue_name[k];
-    for (unsigned k = 0; k <= n; ++k) tmp[d + k] = name[k];
-    for (unsigned k = 0; k <= d + n; ++k) out[k] = tmp[k];
-}
+/* The module pack and its index are blobs of the mounted image
+ * (ps1-mmce-image.md: PV2P, PV2I), opened as views on the disc handle; they
+ * take no file handle of their own. */
+static uint8_t disc_handle;
 /* Launch request from a host menu (pv2_request.h); 1 taken, 0 none, -1 bad. */
 static int take_request(unsigned *slot) {
     volatile struct pv2_request *r = (volatile struct pv2_request *)(uintptr_t)PV2_REQUEST_ADDRESS;
@@ -142,8 +141,8 @@ static int take_request(unsigned *slot) {
 #ifdef PV2_TEST_CUE   /* test builds only: boot this CUE as if the Suite had asked */
         static const char test_cue[] = PV2_TEST_CUE;
         unsigned n = 0;
-        while (n < NAME_CAP - 1u && (cue_name[n] = test_cue[n])) ++n;
-        cue_name[n] = 0;
+        while (n < NAME_CAP - 1u && (image_name[n] = test_cue[n])) ++n;
+        image_name[n] = 0;
         *slot = PV2_TEST_SLOT;
         return 1;
 #endif
@@ -151,7 +150,7 @@ static int take_request(unsigned *slot) {
     }
     r->magic = 0;
     unsigned i = 0;
-    while (i < NAME_CAP && (cue_name[i] = r->cue[i])) ++i;
+    while (i < NAME_CAP && (image_name[i] = r->cue[i])) ++i;
     if (i == NAME_CAP) return -1;
     *slot = r->slot;
     return 1;
@@ -177,12 +176,12 @@ static int close_file(struct file *f) {
  * at install each needed chunk is read straight to its resident address. */
 static const char payload_name[] = "PV2PAYLD.BIN";
 static const uint8_t payload_sha[32] = PV2_PAYLOAD_FILE_SHA256;
-static const mc_link_t *payload_bus;
+static const sio_bus_t *payload_bus;
 static unsigned payload_slot;
 #ifdef PV2_TEST_PAYLOAD_RAM
 /* Test builds only: the EXE also carries the payload file at this address;
  * if it is this build's (SHA-256), it is written to the card first. */
-static void install_test_payload(const mc_link_t *bus, unsigned slot) {
+static void install_test_payload(const sio_bus_t *bus, unsigned slot) {
     const uint8_t *blob = (const uint8_t *)(uintptr_t)PV2_TEST_PAYLOAD_RAM;
     uint8_t hash[32], fd = 0, result = 0xff;
     struct sha256 sha; sha_init(&sha); sha_update(&sha, blob, PV2_PAYLOAD_FILE_SIZE); sha_final(&sha, hash);
@@ -211,7 +210,7 @@ static void install_test_payload(const mc_link_t *bus, unsigned slot) {
     message("TEST PAYLOAD WRITTEN");
 }
 #endif
-static void check_payload_file(const mc_link_t *bus, unsigned slot) {
+static void check_payload_file(const sio_bus_t *bus, unsigned slot) {
     struct file f = {bus, slot, 0}; uint8_t result = 0xff, hash[32]; uint32_t size = 0;
 #ifdef PV2_TEST_PAYLOAD_RAM
     install_test_payload(bus, slot);
@@ -235,7 +234,7 @@ static void check_payload_file(const mc_link_t *bus, unsigned slot) {
  * press does not reset the card). The device has four handle slots and one
  * disc mount (OPEN_DISC answers NO_HANDLES while a disc is mounted), so a
  * second boot after a reset failed with MMCE DISC OPEN ERROR 0000010C. */
-static void release_stale_handles(const mc_link_t *bus, unsigned slot) {
+static void release_stale_handles(const sio_bus_t *bus, unsigned slot) {
     unsigned closed = 0;
     /* A reset during a transfer can leave the device's filesystem side
      * mid-operation (further opens fail): abort it first. */
@@ -292,12 +291,12 @@ static int same(const char *a, const char *b) {
     while (*a && upper(*a) == upper(*b)) { ++a; ++b; }
     return !*a && !*b;
 }
-static int is_cue(const char *s) {
+static int is_image(const char *s) {
     unsigned n = 0; while (s[n]) ++n;
-    return n >= 5 && same(s + n - 4, ".CUE");
+    return n >= 6 && same(s + n - 5, ".MMCD");
 }
-/* Any root *.CUE; GAME.CUE wins; several others are ambiguous. */
-static int find_cue(const mc_link_t *bus, unsigned slot) {
+/* Any root *.MMCD; GAME.MMCD wins; several others are ambiguous. */
+static int find_image(const sio_bus_t *bus, unsigned slot) {
     uint8_t handle = 0, result = 0xff; int found = 0, preferred = 0, failed = 0;
     if (mmce_fs_open_dir(bus, slot, "", &handle, &result) || result) return 0;
     for (unsigned count = 0; count < 4096; ++count) {
@@ -305,11 +304,11 @@ static int find_cue(const mc_link_t *bus, unsigned slot) {
         int e = mmce_fs_read_dir(bus, slot, handle, &ent, name, sizeof name, &result);
         if (!e && result == MMCE_FS_RESULT_EOF) break;
         if (e || result) { failed = 1; break; }
-        if (ent.type == MMCE_FS_TYPE_FILE && is_cue(name)) {
-            if (same(name, "GAME.CUE")) { preferred = 1; found = 1; }
+        if (ent.type == MMCE_FS_TYPE_FILE && is_image(name)) {
+            if (same(name, "GAME.MMCD")) { preferred = 1; found = 1; }
             else if (preferred) continue;
             else ++found;
-            if (found == 1) { unsigned i = 0; do { cue_name[i] = name[i]; } while (name[i++]); }
+            if (found == 1) { unsigned i = 0; do { image_name[i] = name[i]; } while (name[i++]); }
         }
         if (count == 4095) failed = 1;
     }
@@ -401,7 +400,7 @@ static _Noreturn void fatal(void *c, uint32_t reason) {
 static void fatal_wrapper(void *c, uint32_t reason) { fatal(c, reason); }
 static const struct p2_commit_ops commit_ops = { 0, irq_save, irq_restore, read_word, flush_code, fatal_wrapper };
 
-static uint8_t disc_handle, disc_tracks;
+static uint8_t disc_tracks;
 static uint32_t disc_leadout;
 static struct pv2_disc_reader disc_reader;
 static struct pv2_resident_hooks resident_hooks;
@@ -428,8 +427,16 @@ static struct {
      * pack the residents read game data through it, so they carry only the
      * file read path (which the pack needs anyway). */
     uint8_t data_fd; uint32_t data_stride, data_offset;
-    const mc_link_t *bus;
+    const sio_bus_t *bus;
 } g;
+/* 0 open, 1 the device has no blob views (OPEN_DISC_BLOB unknown), -1 error. */
+static int no_blob_views;
+static int open_blob(const char tag[4], uint8_t access, uint8_t *fd) {
+    uint8_t result = 0xff;
+    int e = mmce_fs_open_disc_blob(g.bus, g.slot, disc_handle, tag, access, fd, &result);
+    if (e == MMCE_FS_UNSUPPORTED) return 1;
+    return e || result ? -1 : 0;
+}
 /* A module's resident outside its own text: one segment per used free range
  * (kernel RAM pieces, high window), stored after the text in the pack. */
 #define MODULE_SEGS 8u
@@ -1039,6 +1046,34 @@ static uint32_t resident_reserve_modules(void *ctx, struct pv2_range *ranges, ui
     return avoid_modules(c->target, 0xffffu, ranges, count, cap);
 }
 #endif
+#ifdef PV2_TEST_RETURN_EXEC
+/* Returning Exec with a swap file: the boot resident runs while the game's
+ * CdRead loads the module's text (clear of every module text); only the
+ * handoff (keep_root closure) must also stay clear of the module's segments,
+ * the rest of the resident under them is swapped out and back. */
+static uint32_t resident_reserve_texts(void *ctx, struct pv2_range *ranges, uint32_t count, uint32_t cap) {
+    (void)ctx;
+    for (uint32_t m = 0; m < module_text_count; ++m)
+        count = rcut(ranges, count, cap, module_text[m].start, module_text[m].end);
+    return count;
+}
+/* Swap area: the last bytes of GAME.PV2 (appended when the pack is built, so
+ * a cached pack has it too; the card allows only 4 open handles). Its size
+ * is the module's segment blob rounded up to whole sectors; the handoff
+ * writes only there, through the pack handle opened read/write. */
+static uint32_t swap_bytes(const struct pv2_redirect_entry *e) { return (e->hi_size + 2047u) & ~2047u; }
+static int open_swap(struct pv2_exec_manifest *m) {
+    const struct pv2_redirect_entry *e = &redirect.e[0];
+    struct file f = {g.bus, g.slot, (uint8_t)g.pack_fd};
+    uint32_t size = 0, need = swap_bytes(e), used = 0;
+    for (uint32_t k = 0; k < m->segments[0]; ++k) used += m->segments[2u + 2u * k];
+    if (file_size(&f, &size) || size < need || size - need < 2048u + m->descriptor.text_size + e->hi_size ||
+        used > need) return -1;
+    m->swap_off = size - need;
+    hex_message("SWAP AREA IN PACK AT ", m->swap_off);
+    return 0;
+}
+#endif
 
 static void resident_notice(void *ctx, enum pv2_resident_notice notice) {
     const struct resident_context *c = ctx;
@@ -1298,7 +1333,7 @@ static const char *share_fixup(const struct pv2_payload *payload, uint32_t thunk
             if (wfd == 0xff) {
                 if (close_file(&pf)) return "PACK CLOSE FAILED";
                 g.pack_fd = 0xff;
-                if (mmce_fs_open_file(g.bus, g.slot, MMCE_FS_OPEN_READWRITE, pack_name, &wfd, &result) || result)
+                if (open_blob("PV2P", MMCE_FS_BLOB_UPDATE, &wfd))
                     return "PACK OPEN FOR WRITE FAILED";
             }
             uint64_t pos;
@@ -1310,7 +1345,7 @@ static const char *share_fixup(const struct pv2_payload *payload, uint32_t thunk
         if (pass == 0) {
             uint8_t fd = 0;
             if (mmce_fs_close_file(g.bus, g.slot, wfd, &result) || result) return "PACK CLOSE FAILED";
-            if (mmce_fs_open_file(g.bus, g.slot, 0, pack_name, &fd, &result) || result) return "PACK OPEN FAILED";
+            if (open_blob("PV2P", PACK_OPEN, &fd)) return "PACK OPEN FAILED";
             g.pack_fd = fd;
             message("SHARED TRAMPOLINES WRITTEN");
         }
@@ -1321,7 +1356,17 @@ static const char *share_fixup(const struct pv2_payload *payload, uint32_t thunk
 /* Analyse, place, install and configure one image. For the boot EXE the call
  * retargets are left in `plan` for the guarded commit; for modules they are
  * applied to the scratch copy. Returns NULL or a refusal reason. */
+/* patch_target's result for an image that passes the layout check but calls
+ * no libcd function: a refusal for the boot EXE, while a module (a stage
+ * overlay using the boot EXE's code, Jumping Flash!) needs no patch and is
+ * served unchanged. Its calls into the boot EXE's replaced libcd functions
+ * land on their entry jumps; own CD hardware access fails the layout check. */
+static const char no_libcd_calls[] = "NO LIBCD CALLS";
+/* Launcher-only mode bit (payload functions ignore it): retry of a target
+ * whose resident did not fit with the subchannel table. */
+enum { MODE_NO_SUBQ = 0x4000 };
 static const char *patch_target(struct pv2_target *t, int mode) {
+    const int mode_in = mode;
     pv2_image text = {t->data, t->size, t->base};
     const struct pv2_payload *full = &pv2_payloads[PV2_PAYLOAD_VARIANTS - 1], *payload = 0;
     uint8_t hooked[PV2_LIBCD_NAMES] = {0};
@@ -1335,7 +1380,7 @@ static const char *patch_target(struct pv2_target *t, int mode) {
         if (layout.detail_name < PV2_LIBCD_NAMES) message(pv2_libcd_name_text[layout.detail_name]);
         return "UNSUPPORTED LIBCD USE";
     }
-    if (!layout.call_count) return "NO LIBCD CALLS";
+    if (!layout.call_count) return no_libcd_calls;
     /* libetc ResetCallback for our CdInit (payload v2_sdk.c): the first
      * direct call in libcd's CD_initintr (else CD_init) that leaves libcd.
      * Read now: that code is dead and the resident overwrites it. */
@@ -1470,7 +1515,7 @@ static const char *patch_target(struct pv2_target *t, int mode) {
     struct pv2_exec_manifest exec_manifest;
     if (!t->module && redirect.count == 1 && redirect.e[0].flags == PV2_REDIRECT_RETURNING) {
         if (!le_sites && (mode & PV2_NEED_REDIRECT) && payload->returning_exec.chunk < payload->chunk_count &&
-            !read_exec_manifest(&exec_manifest))
+            !read_exec_manifest(&exec_manifest) && !open_swap(&exec_manifest))
             returning_sites = find_exec_sites(t, 0x43u);
         if (returning_sites) mode |= PV2_NEED_RETURN_EXEC;
         else {
@@ -1485,7 +1530,10 @@ static const char *patch_target(struct pv2_target *t, int mode) {
      * from the raw image so 2340/2328-byte modes carry real headers: in disc
      * mode from the data track's own file. Its sector buffer is the extra
      * block placed with the resident. */
-    enum { STREAM_BUFFER = 2352u, IRQ_STACK = 1536u };
+    /* IRQ_STACK: the VBlank worker's stack, game callbacks included. Deepest
+     * use measured in Redux 2026-12-05: NFS III 720, Primal Rage 428, PO'ed /
+     * Discworld 368 bytes (was 1536; 256 bytes mattered for Spyro YotD). */
+    enum { STREAM_BUFFER = 2352u, IRQ_STACK = 1280u };
     int stream = payload->stream_config.chunk != 0xffffu;
     if (stream) {
         if (g.disc_mode && g.data_fd != 0xff) mode &= ~PV2_NEED_DISC;
@@ -1493,6 +1541,8 @@ static const char *patch_target(struct pv2_target *t, int mode) {
         mode |= PV2_NEED_STREAM;
         if (!t->module) boot_stream = 1;
     }
+    if (g.disc_mode && disc_subq_count && !(mode & MODE_NO_SUBQ) &&
+        payload->subq_find.chunk < payload->chunk_count) mode |= PV2_NEED_SUBQ;
     uint32_t scratch_bytes = stream ? STREAM_BUFFER + IRQ_STACK : 0, scratch = 0;
     /* Sharing: the boot's own trampolines (its names) lead the extra block. */
     static struct shared_module boot_sm;
@@ -1547,6 +1597,14 @@ static const char *patch_target(struct pv2_target *t, int mode) {
 #ifdef PV2_TEST_RESERVE_MODULES
     if (!t->module && module_text_count) {
         request.reserve_live = resident_reserve_modules;
+#ifdef PV2_TEST_RETURN_EXEC
+        if (returning_sites) {
+            request.reserve_live = resident_reserve_texts;
+            request.keep_root = &payload->returning_exec;
+            request.exclude_keep = resident_reserve_modules;
+            message("RETURNING EXEC: HANDOFF CLEAR OF THE MODULE, REST SWAPPED");
+        } else
+#endif
         message("RESERVING MODULE MEMORY FOR BOOT PLACEMENT");
     }
 #endif
@@ -1625,6 +1683,10 @@ static const char *patch_target(struct pv2_target *t, int mode) {
         hex_message("  FREE IN DEAD LIBCD ", lib);
         hex_message("  FREE IN KERNEL RAM ", ker);
         hex_message("  STACK WINDOW ", t->win.end - t->win.start);
+        if (mode & PV2_NEED_SUBQ) {   /* the game runs as without an SBI file rather than not at all */
+            message("SUBCHANNEL OVERRIDES: NO ROOM, LIBCRYPT CHECKS WILL FAIL");
+            return patch_target(t, (mode_in & ~PV2_NEED_SUBQ) | MODE_NO_SUBQ);
+        }
         return "NO ROOM FOR RESIDENT";
     }
     /* Module with segments: clear of the kernel installer's RAM (it may then
@@ -1640,7 +1702,13 @@ static const char *patch_target(struct pv2_target *t, int mode) {
         request.reserve_live = 0;
         (void)idle0;
         if (!placed && placement.load_exec == le0) t->installer = 1;
-        else if (pv2_resident_place(&request, needed, chunk_addr, &placement)) return "NO ROOM FOR RESIDENT";
+        else if (pv2_resident_place(&request, needed, chunk_addr, &placement)) {
+            if (mode & PV2_NEED_SUBQ) {
+                message("SUBCHANNEL OVERRIDES: NO ROOM, LIBCRYPT CHECKS WILL FAIL");
+                return patch_target(t, (mode_in & ~PV2_NEED_SUBQ) | MODE_NO_SUBQ);
+            }
+            return "NO ROOM FOR RESIDENT";
+        }
         else placed = 0;
     }
     t->in_libcd = placement.in_libcd;
@@ -1838,6 +1906,15 @@ static const char *patch_target(struct pv2_target *t, int mode) {
         uint32_t irq = pv2_payload_address(&payload->vblank, needed, chunk_addr);
         if (!sc || !scratch || !irq) return "PAYLOAD STREAM CONFIG MISSING";
         tput32(t, sc + 4, scratch); tput32(t, sc + 8, STREAM_BUFFER);    /* buffer, capacity */
+        /* CdRead2_95 (1995-era CdRead2, replaced) installs the game's kept
+         * stream library callbacks: refuse a game that calls it without them. */
+        {
+            uint32_t drc = detected.count[PV2_LIBCD_data_ready_callback] == 1 ? detected.address[PV2_LIBCD_data_ready_callback] : 0;
+            uint32_t sti = detected.count[PV2_LIBCD_StCdInterrupt] == 1 ? detected.address[PV2_LIBCD_StCdInterrupt] : 0;
+            for (uint32_t k = 0; k < layout.call_count; ++k)
+                if (layout.calls[k].name == PV2_LIBCD_CdRead2_95 && (!drc || !sti)) return "CDREAD2 WITHOUT STREAM LIBRARY";
+            tput32(t, sc + 20, drc); tput32(t, sc + 24, sti);   /* st_data_ready, st_interrupt */
+        }
         /* VBlank interrupt entry (payload v2_irq.S): its private stack is the
          * rest of the extra block. */
         tput32(t, irq, (scratch + scratch_bytes - 8u) & ~7u);
@@ -1895,6 +1972,11 @@ static const char *patch_target(struct pv2_target *t, int mode) {
         tput32(t, disc + 0, 0x3144434du); tput32(t, disc + 4, count); tput32(t, disc + 8, sectors);
         tput32(t, disc + 12, data_sectors); tput32(t, disc + 16, boot_region(boot_name));
         tput32(t, disc + 416, scratch); tput32(t, disc + 420, scratch_bytes);
+        uint32_t find = (mode & PV2_NEED_SUBQ) ? pv2_payload_address(&payload->subq_find, needed, chunk_addr) : 0;
+        tput32(t, disc + 424, disc_subq_first); tput32(t, disc + 428, disc_subq_last);
+        tput32(t, disc + 432, find);
+        uint32_t n = find ? disc_subq_count : 0;
+        if (n && !t->module) hex_message("SUBCHANNEL Q OVERRIDES ", n);
         for (uint32_t b = 0; b < scratch_bytes; b += 4) tput32(t, scratch + b, 0);
     }
     if (!t->module) {
@@ -1930,31 +2012,20 @@ static int read_mode(int redirecting) {
     if (!g.disc_mode) return 0;
     return redirecting && g.data_fd != 0xff ? 0 : PV2_NEED_DISC;
 }
-/* Disc mode: find and open track 1's file from the CUE (the text up to the
- * second FILE/TRACK line must parse as a one-track CUE: data track 1 at
- * INDEX 01 00:00:00). Uses the high window, so it runs before any analysis. */
-static void open_data_track(const char *cue_path) {
-    struct file cue = {g.bus, g.slot, 0}; struct cue_image one; uint8_t result = 0xff; uint32_t length;
+/* Raw sectors for the stream reader: the image's sector data as a view
+ * (SECT: offset 0 is LBA 0). Track 1 must be data and start at LBA 0. */
+static void open_data_track(void) {
+    uint8_t type = 0, unused, fd = 0xff; uint32_t lba = 1, size = 0;
     g.data_fd = 0xff;
-    if (mmce_fs_open_file(g.bus, g.slot, 0, cue_path, &cue.fd, &result) || result) return;
-    int bad = file_size(&cue, &length) || length >= CUE_TEXT_BYTES || read_file(&cue, 0, cue_text, length);
-    close_file(&cue);
-    if (bad) return;
-    cue_text[length] = 0;
-    unsigned files = 0, tracks = 0;
-    for (char *p = cue_text; *p;) {
-        char *q = p;
-        while (*q == ' ' || *q == '\t') ++q;
-        int file = (q[0] | 32) == 'f' && (q[1] | 32) == 'i' && (q[2] | 32) == 'l' && (q[3] | 32) == 'e';
-        int track = (q[0] | 32) == 't' && (q[1] | 32) == 'r' && (q[2] | 32) == 'a' && (q[3] | 32) == 'c' && (q[4] | 32) == 'k';
-        if ((file && ++files == 2) || (track && ++tracks == 2)) { *p = 0; break; }
-        while (*p && *p != '\n') ++p;
-        while (*p == '\n' || *p == '\r') ++p;
-    }
-    if (cue_parse(cue_text, &one)) return;
-    beside_cue(one.path, one.path);
-    if (mmce_fs_open_file(g.bus, g.slot, 0, one.path, &g.data_fd, &result) || result) { g.data_fd = 0xff; return; }
-    g.data_stride = one.stride; g.data_offset = one.offset;
+    if (pv2_disc_toc(g.bus, g.slot, disc_handle, 1, &type, &unused, &lba) || lba || !type) return;
+    int e = open_blob("SECT", MMCE_FS_BLOB_READ, &fd);
+    if (e == 1) { no_blob_views = 1; message("MMCE HAS NO BLOB VIEWS: NO MODULE PACK, NO RAW STREAM"); }
+    if (e) return;
+    struct file f = {g.bus, g.slot, fd};
+    uint32_t stride = 0;
+    if (!file_size(&f, &size) && disc_leadout) stride = size / disc_leadout;
+    if ((stride != 2048 && stride != 2352) || size % disc_leadout) { (void)close_file(&f); return; }
+    g.data_fd = fd; g.data_stride = stride; g.data_offset = stride == 2048 ? 0 : type == 1 ? 16 : 24;
 }
 /* ---- module pack: every other PS-X EXE on the disc, patched on the PS1 ---- */
 #define MODULE_SCRATCH 0x80010000u  /* free until the boot EXE is loaded */
@@ -2137,8 +2208,8 @@ static uint32_t launcher_build_id(void) {
 static int load_pack_index(void) {
     uint8_t *buf = dir_buffer; /* free again after the walk */
     _Static_assert(sizeof(struct pv2_pack_index) <= 4096u, "pack index buffer");
-    struct file f = {g.bus, g.slot, 0}; uint8_t result = 0xff;
-    if (mmce_fs_open_file(g.bus, g.slot, 0, index_name, &f.fd, &result) || result) return 0;
+    struct file f = {g.bus, g.slot, 0};
+    if (open_blob("PV2I", MMCE_FS_BLOB_READ, &f.fd)) return 0;
     int bad = read_file(&f, 0, buf, sizeof pack_index);
     close_file(&f);
     for (uint32_t i = 0; !bad && i < PACK_INDEX_KEY; ++i) if (buf[i] != ((uint8_t *)&pack_index)[i]) bad = 1;
@@ -2170,7 +2241,7 @@ static int load_pack_index(void) {
 }
 static void write_pack_index(int valid) {
     uint8_t fd = 0, result = 0xff;
-    if (mmce_fs_open_file(g.bus, g.slot, 0x19, index_name, &fd, &result) || result) die("PACK INDEX WRITE FAILED");
+    if (open_blob("PV2I", MMCE_FS_BLOB_REPLACE, &fd)) die("PACK INDEX WRITE FAILED");
     if (valid) {
         pack_index.module_count = module_count;
         for (uint32_t m = 0; m < module_count; ++m) { pack_index.modules[m] = modules[m]; pack_index.text[m] = module_text[m]; pack_index.forbid[m] = module_forbid[m]; }
@@ -2206,10 +2277,15 @@ static void build_pack(uint32_t boot_lba) {
 #else
     pack_index.kernel_key = kernel_key();
 #endif
+    if (no_blob_views) {   /* nowhere to keep a pack: only discs without modules run */
+        find_modules(boot_lba);
+        if (module_count) die("MODULES NEED A PACK: MMCE FIRMWARE WITHOUT BLOB VIEWS");
+        return;
+    }
     if (!boot_kfree_known && !share_off && load_pack_index()) {
         hex_message("MODULE LIST CACHED, MODULES ", module_count);
         if (redirect.count) {
-            if (mmce_fs_open_file(g.bus, g.slot, 0, pack_name, &fd, &result) || result) die("PACK OPEN FAILED");
+            if (open_blob("PV2P", PACK_OPEN, &fd)) die("PACK OPEN FAILED");
             g.pack_fd = fd;
             hex_message("MODULE PACK CACHED, ENTRIES ", redirect.count);
         }
@@ -2234,9 +2310,14 @@ static void build_pack(uint32_t boot_lba) {
         base = le32(buf + 0x18); tsize = le32(buf + 0x1c); total = 2048 + tsize;
         module_kuseg = base >= 0x00010000u && base < 0x00200000u;
         base = kuseg_fold(base);
+        /* A file shorter than its header's text (Jumping Flash! stages: the
+         * game reads the file, not t_size) is analysed as far as it goes; it
+         * may only be served unchanged (no libcd calls), never patched. */
+        int truncated = tsize < 0x80200000u && total > modules[m].size + 2047u && modules[m].size > 2048u;
+        if (truncated) { tsize = (modules[m].size - 2048u) & ~3u; total = 2048 + tsize; }
         uint32_t staged = (total + 2047u) & ~2047u;
         if (!kept) {
-            if (mmce_fs_open_file(g.bus, g.slot, 0x19 /* write|create|truncate */, pack_name, &fd, &result) || result)
+            if (open_blob("PV2P", MMCE_FS_BLOB_REPLACE, &fd))
                 die("PACK CREATE FAILED");
         }
         struct pv2_redirect_entry *e = &redirect.e[redirect.count++];
@@ -2277,6 +2358,8 @@ static void build_pack(uint32_t boot_lba) {
         uint32_t pc0 = module_kuseg ? kuseg_fold(le32(buf + 0x10)) : le32(buf + 0x10), eo = 2048u + (pc0 - base);
         struct pv2_target t = {base, tsize, buf + 2048, 1, 0, 0, 0, 0, hi, 0, 0, (int)m, pc0, {0, 0}, 0, {{0, 0}}, 0, 0, 0, 0};
         const char *why = patch_target(&t, read_mode(1));
+        if (why == no_libcd_calls) { message("MODULE UNCHANGED: NO LIBCD CALLS"); why = 0; }
+        else if (truncated && !why) why = "MODULE SHORTER THAN ITS HEADER";
         if (why && overlay_entry(buf, base, tsize, pc0)) {
             /* A module without start-up code (lui gp; addiu gp; j main) runs
              * as a subroutine of the program that loaded it (BIOS Exec
@@ -2358,6 +2441,13 @@ static void build_pack(uint32_t boot_lba) {
         pack_off += padded;
     }
     if (!kept) { write_pack_index(1); return; }
+#ifdef PV2_TEST_RETURN_EXEC
+    if (redirect.count == 1 && redirect.e[0].flags == PV2_REDIRECT_RETURNING) {   /* swap area (open_swap) */
+        uint32_t n = swap_bytes(&redirect.e[0]);
+        if (write_all(fd, (const uint8_t *)(uintptr_t)0x80010000u, n)) die("PACK WRITE FAILED");   /* contents irrelevant */
+        pack_off += n;
+    }
+#endif
     /* Which module residents may start each stub module (always relaxed: the
      * installer, in the loader's own text, survives; the module must not
      * return): a loader carrying the installer whose text and segments miss
@@ -2400,50 +2490,50 @@ static void build_pack(uint32_t boot_lba) {
     }
     if (mmce_fs_close_file(g.bus, g.slot, fd, &result) || result) die("PACK CLOSE FAILED");
     write_pack_index(1);
-    if (mmce_fs_open_file(g.bus, g.slot, 0, pack_name, &fd, &result) || result) die("PACK OPEN FAILED");
+    if (open_blob("PV2P", PACK_OPEN, &fd)) die("PACK OPEN FAILED");
     g.pack_fd = fd;
     hex_message("MODULES PACKED ", redirect.count);
 }
 
-/* Mount the CUE: device-side disc mount (ps1-mmce-disc.md) when supported,
- * else the single data-track image file. Returns disc mode (1) or file mode
- * (0); dies on errors. Called again after a game-ID card switch, which closes
- * every MMCE handle. */
-static int mount_image(const mc_link_t *bus, unsigned slot, struct file *image, struct cue_image *cue_layout,
-                       uint32_t *length) {
-    struct file cue = {bus, slot, 0}; uint8_t result = 0xff;
-    image->bus = bus; image->slot = slot;
-    /* Prefer the device-side disc mount (ps1-mmce-disc.md): any CUE the
-     * device accepts, including multi-track; sector reads by LBA. */
-    int disc_mode = 0, de = pv2_disc_open(bus, slot, cue_name, &disc_handle);
-    if (!de) {
-        uint8_t first, last; uint32_t leadout;
-        if (pv2_disc_toc(bus, slot, disc_handle, 0, &first, &last, &leadout) || !leadout || first != 1)
-            die("MMCE DISC TOC FAILED");
-        disc_mode = 1; disc_tracks = last; disc_leadout = leadout;
-        disc_reader = (struct pv2_disc_reader){bus, slot, disc_handle};
-        *length = leadout * 2048u; image->fd = disc_handle;
-        cue_layout->stride = 2048; cue_layout->offset = 0;
-        disc.image = (struct reader){pv2_disc_reader_read, &disc_reader, *length};
-        disc.stride = 2048; disc.offset = 0;
-        hex_message("MMCE DISC MOUNTED, TRACKS ", last);
-    } else if (de == PV2_DISC_UNSUPPORTED) {
-        if (mmce_fs_open_file(bus, slot, 0, cue_name, &cue.fd, &result) || result) die("CUE OPEN FAILED");
-        if (file_size(&cue, length) || *length >= CUE_TEXT_BYTES || read_file(&cue, 0, cue_text, *length))
-            die("CUE READ FAILED OR TOO LARGE");
-        cue_text[*length] = 0;
-        if (close_file(&cue)) die("CUE CLOSE FAILED");
-        if (cue_parse(cue_text, cue_layout)) die("CUE NEEDS ONE DATA TRACK / ZERO INDEX 01");
-        beside_cue(cue_layout->path, cue_layout->path);
-        message(cue_layout->path);
-        if (mmce_fs_open_file(bus, slot, 0, cue_layout->path, &image->fd, &result) || result) die("BACKING IMAGE OPEN FAILED");
-        if (file_size(image, length) || !*length || *length % cue_layout->stride) die("INVALID IMAGE SIZE");
-        disc.image = (struct reader){read_file, image, *length}; disc.stride = cue_layout->stride; disc.offset = cue_layout->offset;
-    } else {
-        hex_message("MMCE DISC OPEN ERROR ", (uint32_t)de);
-        die("MMCE DISC OPEN FAILED");
+/* Mount the single-file image (ps1-mmce-image.md) on the device
+ * (ps1-mmce-disc.md); sector reads by LBA. There is no file mode: firmware
+ * without the (experimental) disc image commands is refused. Dies on errors. Called again after
+ * a game-ID card switch, which closes every MMCE handle. */
+/* The device's subchannel Q overrides (the image's Q table, sorted by LBA):
+ * the resident asks the device (GET_SUBQ_AT) for a GetlocP between the first
+ * and the last overridden LBA. Firmware without GET_SUBQ_AT: no overrides. */
+static uint16_t load_subq(const sio_bus_t *bus, unsigned slot) {
+    uint8_t q[10], result = 0xff; uint16_t count, c;
+    if (pv2_disc_subq(bus, slot, disc_handle, 0, &disc_subq_first, q, &count) || !count ||
+        pv2_disc_subq(bus, slot, disc_handle, (uint16_t)(count - 1u), &disc_subq_last, q, &c)) return 0;
+    if (mmce_fs_get_subq_at(bus, slot, disc_handle, disc_subq_first, q, &result) || result) {
+        message("SUBCHANNEL OVERRIDES IGNORED: FIRMWARE WITHOUT GET_SUBQ_AT");
+        return 0;
     }
-    return disc_mode;
+    return count;
+}
+
+static int mount_image(const sio_bus_t *bus, unsigned slot, struct file *image, struct cue_image *cue_layout,
+                       uint32_t *length) {
+    image->bus = bus; image->slot = slot;
+    int de = pv2_disc_open(bus, slot, image_name, &disc_handle);
+    if (de == PV2_DISC_UNSUPPORTED) die("MMCE FIRMWARE HAS NO DISC IMAGE SUPPORT");
+    if (de) {
+        hex_message("MMCE DISC OPEN ERROR ", (uint32_t)de);
+        die(de == (0x100 | MMCE_FS_RESULT_UNSUPPORTED) ? "NOT A .MMCD IMAGE OR UNSUPPORTED VERSION" : "MMCE DISC OPEN FAILED");
+    }
+    uint8_t first, last; uint32_t leadout;
+    if (pv2_disc_toc(bus, slot, disc_handle, 0, &first, &last, &leadout) || !leadout || first != 1)
+        die("MMCE DISC TOC FAILED");
+    disc_tracks = last; disc_leadout = leadout;
+    disc_reader = (struct pv2_disc_reader){bus, slot, disc_handle};
+    *length = leadout * 2048u; image->fd = disc_handle;
+    cue_layout->stride = 2048; cue_layout->offset = 0;
+    disc.image = (struct reader){pv2_disc_reader_read, &disc_reader, *length};
+    disc.stride = 2048; disc.offset = 0;
+    hex_message("MMCE DISC MOUNTED, TRACKS ", last);
+    disc_subq_count = load_subq(bus, slot);
+    return 1;
 }
 
 void launcher_main(void) {
@@ -2465,19 +2555,18 @@ void launcher_main(void) {
     serial_ready = 1;
 #endif
     mmce_fs_set_read_ack(0, SIO_BLOCK_ACK_LAST); mmce_fs_set_read_ack(1, SIO_BLOCK_ACK_LAST);
-    const mc_link_t *bus = sio_bus_default(); unsigned slot = requested > 0 ? request_slot : 1;
-    if (requested < 0 || (requested && !is_cue(cue_name))) die("INVALID LAUNCH REQUEST");
+    const sio_bus_t *bus = sio_bus_default(); unsigned slot = requested > 0 ? request_slot : 1;
+    if (requested < 0 || (requested && !is_image(image_name))) die("INVALID LAUNCH REQUEST");
     launched_by_suite = requested > 0;
-    if (requested) message("CUE FROM LAUNCH REQUEST");
+    if (requested) message("IMAGE FROM LAUNCH REQUEST");
     else {
-        int found = find_cue(bus, slot);
-        if (!found) { slot = 0; found = find_cue(bus, slot); }
-        if (found == -2) die("MULTIPLE CUES - NAME ONE GAME.CUE");
+        int found = find_image(bus, slot);
+        if (!found) { slot = 0; found = find_image(bus, slot); }
+        if (found == -2) die("MULTIPLE IMAGES - NAME ONE GAME.MMCD");
         if (found < 0) die("MMCE ROOT DIRECTORY READ FAILED");
-        if (!found) die("NO .CUE AT EITHER MMCE ROOT");
+        if (!found) die("NO .MMCD AT EITHER MMCE ROOT");
     }
-    beside_cue(pack_name, "GAME.PV2"); beside_cue(index_name, "GAME.PVI");
-    hex_message("MMCE CONNECTOR INDEX ", slot); message(cue_name);
+    hex_message("MMCE CONNECTOR INDEX ", slot); message(image_name);
     release_stale_handles(bus, slot);
     check_payload_file(bus, slot);
     struct file image = {bus, slot, 0}; uint32_t length;
@@ -2523,7 +2612,7 @@ void launcher_main(void) {
     uint32_t baud = calibrate(&image, cue_layout, exe);
     g.disc_mode = disc_mode; g.slot = slot; g.fd = image.fd; g.stride = cue_layout.stride;
     g.offset = cue_layout.offset; g.baud = baud; g.length = length; g.bus = bus; g.pack_fd = 0xff; g.data_fd = 0xff;
-    if (disc_mode) open_data_track(cue_name);
+    open_data_track();
     /* SetConf before the module scan: it rebuilds the kernel tables, and the
      * module residents' kernel RAM must be judged on that state like the
      * boot EXE's (Dead or Alive, EVENT 16h: module placed at 0x8000e900,

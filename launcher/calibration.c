@@ -16,10 +16,10 @@ uint32_t next_read_baud(uint32_t baud){(void)baud;return 0;}
 #else
 uint32_t next_read_baud(uint32_t baud){return baud<0x88?baud+2:0;}
 #endif
-static int recover(const mc_link_t *bus,unsigned slot){
+static int recover(const sio_bus_t *bus,unsigned slot){
  mmce_fs_set_baud(slot,0x88);return mmce_fs_abort(bus,slot);
 }
-int calibrate_image(const struct reader *image,const mc_link_t *bus,unsigned slot,
+int calibrate_image(const struct reader *image,const sio_bus_t *bus,unsigned slot,
                      const uint32_t positions[4],uint32_t *baud){
  mmce_fs_set_read_ack(slot,SIO_BLOCK_ACK_LAST);mmce_fs_set_baud(slot,0x88);
  message("CALIBRATING PIPELINE WITH ACK");

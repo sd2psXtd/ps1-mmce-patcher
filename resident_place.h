@@ -44,6 +44,11 @@ struct pv2_resident_request {
      * The callback edits ranges in place and returns their new count (<= cap). */
     uint32_t (*reserve_live)(void *, struct pv2_range *, uint32_t, uint32_t);
     uint32_t (*exclude_modules)(void *, struct pv2_range *, uint32_t, uint32_t);
+    /* Without LoadExec: chunks reachable from keep_root (if set) go into the
+     * ranges left by exclude_keep, the rest as usual (returning Exec: the
+     * handoff stays clear of the module's segments, which are swapped). */
+    const struct pv2_symref *keep_root;
+    uint32_t (*exclude_keep)(void *, struct pv2_range *, uint32_t, uint32_t);
     void (*notify)(void *, enum pv2_resident_notice);
     void *context;
 };

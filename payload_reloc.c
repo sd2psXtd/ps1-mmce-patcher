@@ -11,7 +11,7 @@ uint32_t pv2_payload_needed(const struct pv2_payload *p, const uint16_t *names, 
                             int mode, uint8_t needed[PV2_MAX_CHUNKS]) {
     uint32_t i, k, total = 0;
     int changed;
-    const struct pv2_symref *cfg[16];
+    const struct pv2_symref *cfg[20];   /* up to 18 roots below */
     uint32_t roots = 0;
     if (!p || p->chunk_count > PV2_MAX_CHUNKS) return 0;
     for (i = 0; i < PV2_MAX_CHUNKS; ++i) needed[i] = 0;
@@ -31,6 +31,7 @@ uint32_t pv2_payload_needed(const struct pv2_payload *p, const uint16_t *names, 
     if (mode & PV2_NEED_LOAD_EXEC) { cfg[roots++] = &p->load_exec; cfg[roots++] = &p->bios_cd_init; }
     if (mode & PV2_NEED_IDLE) cfg[roots++] = &p->idle_thunk;
     if (mode & PV2_NEED_STREAM) { cfg[roots++] = &p->stream_config; cfg[roots++] = &p->vblank; }
+    if (mode & PV2_NEED_SUBQ) cfg[roots++] = &p->subq_find;
 #ifdef PV2_TEST_RETURN_EXEC
     if (mode & PV2_NEED_RETURN_EXEC) cfg[roots++] = &p->returning_exec;
 #endif
@@ -66,15 +67,20 @@ int pv2_payload_place(const struct pv2_payload *p, const uint8_t needed[PV2_MAX_
         if (best == 0xffffffffu) return 0;
         align = best < n ? p->chunks[best].align : 4u;
         if (!align || (align & (align - 1))) return -1;
+        /* Best fit: the range that leaves the least room after the item, so
+         * large gaps stay free for large items (first fit wasted them on small
+         * chunks: Spyro YotD lacked room with 81 bytes to spare in total). */
+        uint32_t pick = range_count, pick_left = 0, pick_a = 0;
         for (r = 0; r < range_count; ++r) {
             uint32_t a = (ranges[r].start + align - 1u) & ~(align - 1u);
             if (a >= ranges[r].start && a <= ranges[r].end && ranges[r].end - a >= best_size) {
-                if (best < n) addr[best] = a; else *extra_addr = a;
-                ranges[r].start = a + best_size;
-                break;
+                uint32_t left = ranges[r].end - a - best_size;
+                if (pick == range_count || left < pick_left) { pick = r; pick_left = left; pick_a = a; }
             }
         }
-        if (r == range_count) return -2;
+        if (pick == range_count) return -2;
+        if (best < n) addr[best] = pick_a; else *extra_addr = pick_a;
+        ranges[pick].start = pick_a + best_size;
         done[best] = 1;
     }
 }

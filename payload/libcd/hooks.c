@@ -1,4 +1,6 @@
 /* Shared foreground libcd replacement with cooperative read polling. */
+#include "pv2_stub.h"
+#include "pv2_event.h"
 #include "hooks.h"
 #ifdef MMCE_EXTRA_SDK
 #include "sdk_services.h"
@@ -45,6 +47,10 @@ volatile uint32_t pv2_dbg_readcb_calls;
 uint32_t pv2_dbg_readcb(void){return (uint32_t)(uintptr_t)read_callback;}
 #endif
 static void invalidate_completion(void){completion_pending=0;}
+/* Installed by v2_sdk.c cd_init: libcd's CdInit sets def_cbread,
+ * DeliverEvent(HwCdRom, EvSpDR) at CdRead completion. */
+void pv2_default_read(int status,uint8_t *result){(void)status;(void)result;pv2_deliver_event(0xf0000003u,0x40u);}
+PV2_STUB(CdReadCallback, cd_read_callback)
 cd_read_callback_t cd_read_callback(cd_read_callback_t callback){
  cd_read_callback_t old=read_callback;read_callback=callback;return old;
 }
@@ -66,11 +72,13 @@ void cd_dispatch_completion(void){
 #endif
 static int bcd(uint8_t v) { return (v >> 4) * 10 + (v & 15); }
 static uint8_t to_bcd(unsigned v) { return (uint8_t)((v / 10) * 16 + v % 10); }
+PV2_STUB(CdPosToInt, cd_pos_to_lba)
 int cd_pos_to_lba(const uint8_t *p) {
     if (!p || (p[0]&15)>9 || (p[0]>>4)>9 || (p[1]&15)>9 ||
         (p[2]&15)>9 || bcd(p[1])>=60 || bcd(p[2])>=75) return -1;
     return (bcd(p[0])*60+bcd(p[1]))*75+bcd(p[2])-150;
 }
+PV2_STUB(CdIntToPos, cd_lba_to_pos)
 uint8_t *cd_lba_to_pos(int lba, uint8_t *p) {
     if (!p || lba<0 || lba>=449850) return 0;
     unsigned frames=(unsigned)lba+150;
@@ -96,6 +104,7 @@ static void status(uint8_t *p, int error) {
 static void command_status(uint8_t *p) {
     if (p) for (unsigned i=0;i<8;++i) p[i]=command_result[i];
 }
+PV2_STUB(CdInit, cd_init)
 int cd_init(void) {
 #ifdef MMCE_PACKET_WORKER
  uint32_t sr=worker_lock();
@@ -121,6 +130,7 @@ int cd_init(void) {
 #endif
  return 1;
 }
+PV2_STUB(CdSetDebug, cd_debug)
 int cd_debug(int level) { int old=debug_level; debug_level=level; return old; }
 #ifdef MMCE_EXTRA_SDK
 uint8_t cd_command_status(void) { return command_result[0]; }
@@ -187,7 +197,10 @@ int cd_control(uint8_t cmd,const uint8_t *p,uint8_t *result){
  int accepted=control_impl(cmd,p,result);worker_unlock(sr);return accepted;
 }
 #endif
+PV2_STUB(CdControl, cd_control)
+PV2_STUB(CdControlF, cd_control_f)
 int cd_control_f(uint8_t cmd, const uint8_t *p) { return cd_control(cmd,p,0); }
+PV2_STUB(CdSync, cd_sync)
 int cd_sync(int mode,uint8_t *p) {
     (void)mode;
     int state=command_error?5:2;
@@ -195,6 +208,7 @@ int cd_sync(int mode,uint8_t *p) {
     command_error=0; /* SDK consumes DiskError; completion remains latched. */
     return state;
 }
+PV2_STUB(CdDataSync, cd_data_sync)
 int cd_data_sync(int mode) { (void)mode; return read_error?-1:0; }
 #ifdef MMCE_PACKET_WORKER
 int cd_worker_pump(int blocking,unsigned budget) {

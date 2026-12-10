@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import copy
 import json
 import pathlib
 import sys
@@ -301,7 +302,153 @@ def function_signatures(root, libs):
                     fs = FunctionSig(lib, obj['name'], name, bv, bm, off, obj_key, [version])
                     fs.obj_keys = {obj_key}
                     out[key] = fs
-    return list(out.values())
+    result = list(out.values())
+    if not libs or 'LIBCD.LIB' in libs:
+        result += learned_signatures(result)
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Learned objects (families/libcd_learned.json, written by learn_libcd.py):
+# libcd builds missing from the public signature set, learned from games and
+# stored without instruction words. A slot is either an SDK function body
+# (by name and FunctionSig.key) placed at a new object offset, or a learned
+# body given only as its length, per-word mask classes, anchor word index,
+# 20-bit anchor key and 64-bit masked hash (families/gen_libcd.py).
+
+LEARNED = pathlib.Path(__file__).resolve().parents[1] / 'families/libcd_learned.json'
+CLASS_MASK = (0xffffffff, 0xffff0000, 0xff000000, 0)
+
+
+def anchor_key(w):
+    """20-bit anchor key (families/gen_libcd.py, libcd_detect.c)."""
+    return ((w * 0x9E3779B1) & 0xffffffff) >> 12
+
+
+def body_hash(words, classes):
+    """64-bit masked body hash (families/gen_libcd.py, libcd_detect.c)."""
+    h1, h2 = 0x811c9dc5, 0x9747b28c
+    for w, c in zip(words, classes):
+        m = w & CLASS_MASK[c]
+        for k in range(4):
+            h1 = ((h1 ^ ((m >> (8 * k)) & 0xff)) * 0x01000193) & 0xffffffff
+        h2 = (h2 ^ m) & 0xffffffff
+        h2 = (h2 * 0x5bd1e995) & 0xffffffff
+        h2 ^= h2 >> 15
+    return h1, h2
+
+
+_KEY_INDEX = [None, None]   # (data, {anchor key: [word offsets]}) of the last image
+
+
+def _key_index(data):
+    """Word offsets by 20-bit anchor key, built once per image for all hash-only bodies."""
+    if _KEY_INDEX[0] is not data:
+        import array
+        words = array.array('I', bytes(data[:len(data) & ~3]))
+        if sys.byteorder != 'little':
+            words.byteswap()
+        index = collections.defaultdict(list)
+        for i, w in enumerate(words):
+            index[((w * 0x9E3779B1) & 0xffffffff) >> 12].append(i)
+        _KEY_INDEX[0], _KEY_INDEX[1] = data, (index, words)
+    return _KEY_INDEX[1]
+
+
+class _HashSig:
+    """Signature.find_all for a hash-only body."""
+    def __init__(self, classes, anchor, key, hashes):
+        self.classes, self.anchor_index, self.anchor_key, self.hashes = classes, anchor, key, tuple(hashes)
+
+    def find_all(self, data):
+        index, words = _key_index(data)
+        n, a = len(self.classes), self.anchor_index
+        hits = []
+        for i in index.get(self.anchor_key, ()):
+            start = i - a
+            if start < 0 or start + n > len(words):
+                continue
+            if body_hash(words[start:start + n], self.classes) == self.hashes:
+                hits.append(4 * start)
+        return sorted(hits)
+
+
+class LearnedSig:
+    """FunctionSig interface for a learned body (no value / mask bytes)."""
+    def __init__(self, obj_name, slot, obj_key):
+        self.lib, self.obj, self.name = 'LIBCD.LIB', obj_name, slot['name']
+        self.classes = [int(c) for c in slot['classes']]
+        self.anchor = slot['anchor']
+        self.anchor_key = slot['anchor_key']
+        self.hash = tuple(int(h, 16) for h in slot['hash'])
+        self.key = 'L%08x%04x' % (self.hash[0], self.hash[1] >> 16)
+        self.fixed_words = sum(1 for c in self.classes if c == 0)
+        self.obj_offset, self.obj_key, self.obj_keys = slot['offset'], obj_key, {obj_key}
+        self.versions = ['learned']
+        self.rules = [tuple(r) for r in slot.get('rules', [])]
+        self.sig = _HashSig(self.classes, self.anchor, self.anchor_key, self.hash)
+        self.value = self.mask = None
+
+    @property
+    def size(self):
+        return 4 * len(self.classes)
+
+
+class _NoHits:
+    @staticmethod
+    def find_all(data):
+        return []
+
+
+class OpaqueSig(LearnedSig):
+    """A learned short function: name, object offset and length only. It never
+    hits; placement accepts it where real members of its run enclose it."""
+    def __init__(self, obj_name, slot, obj_key):  # noqa: D107 (no LearnedSig fields)
+        self.lib, self.obj, self.name = 'LIBCD.LIB', obj_name, slot['name']
+        self.words = slot['words']
+        self.classes, self.hash = [], (0, 0)
+        self.rules = [tuple(r) for r in slot.get('rules', [])]
+        self.key = 'O%d' % self.words
+        self.fixed_words = 0
+        self.obj_offset, self.obj_key, self.obj_keys = slot['offset'], obj_key, {obj_key}
+        self.versions = ['learned', 'opaque']
+        self.opaque = True
+        self.sig = _NoHits()
+        self.value = self.mask = None
+
+    @property
+    def size(self):
+        return 4 * self.words
+
+
+OPAQUE = {}   # obj_key -> {offset: name} of opaque members
+
+
+def learned_signatures(sdk, path=LEARNED):
+    if not path.exists():
+        return []
+    by_key = {}
+    for fs in sdk:
+        by_key.setdefault((fs.name, fs.key), fs)
+    out = []
+    for obj in json.loads(path.read_text())['objects']:
+        obj_key = ('LIBCD.LIB', 'LEARNED/' + obj['name'], obj['name'])
+        layout = []
+        for slot in obj['slots']:
+            if slot.get('opaque'):
+                fs = OpaqueSig('LEARNED/' + obj['name'], slot, obj_key)
+                OPAQUE.setdefault(obj_key, {})[slot['offset']] = slot['name']
+            elif 'sdk' in slot:
+                ref = by_key[(slot['name'], slot['sdk'])]
+                fs = copy.copy(ref)
+                fs.obj, fs.obj_offset, fs.obj_key, fs.obj_keys = 'LEARNED/' + obj['name'], slot['offset'], obj_key, {obj_key}
+                fs.versions = ['learned']
+            else:
+                fs = LearnedSig('LEARNED/' + obj['name'], slot, obj_key)
+            out.append(fs)
+            layout.append((slot['offset'], slot['name']))
+        OBJECT_LAYOUT[obj_key] = sorted(layout)
+    return out
 
 
 MIN_STANDALONE_FIXED_WORDS = 20
@@ -341,60 +488,88 @@ def scan_functions(text, base, fsigs, call_rules=None):
         for ok in fs.obj_keys:
             m = placements[(ok, addr - fs.obj_offset)]
             m[fs.obj_offset] = max(m.get(fs.obj_offset, 0), fs.fixed_words)
+    # Objects holding each body (libcd_detect.c pv2_body_members): one body
+    # may sit in several objects through several signature entries.
+    body_objects = collections.Counter()
+    for fs in fsigs:
+        body_objects[(fs.name, fs.key)] += len(fs.obj_keys)
     strong_at = set()  # (name, address)
+    strong_opaque = set()
     for (ok, obj_base), matched in placements.items():
         if max(matched.values()) < MIN_STANDALONE_FIXED_WORDS:
             continue
         # Accept maximal runs of consecutive layout functions that all matched
         # and that contain an anchor. A gap (unmatched function) breaks a run.
+        # Opaque members (learned, no body) continue a run; only enclosed ones count.
+        opq = OPAQUE.get(ok, {})
         run, has_anchor = [], False
         for off, name in OBJECT_LAYOUT[ok] + [(None, None)]:
-            if off is not None and off in matched:
+            if off is not None and (off in matched or off in opq):
                 run.append((off, name))
-                has_anchor |= matched[off] >= MIN_STANDALONE_FIXED_WORDS
+                has_anchor |= matched.get(off, 0) >= MIN_STANDALONE_FIXED_WORDS
                 continue
+            while run and run[0][0] in opq and run[0][0] not in matched:
+                run.pop(0)
+            while run and run[-1][0] in opq and run[-1][0] not in matched:
+                run.pop()
             if has_anchor:
                 strong_at.update((n, obj_base + o) for o, n in run)
+                strong_opaque.update((n, obj_base + o) for o, n in run if o in opq and o not in matched)
             run, has_anchor = [], False
     accepted = collections.defaultdict(set)
+    for n, a in strong_opaque:
+        accepted[n].add(a)
     pending = []
     for fs, addr in hits:
         if (fs.name, addr) in strong_at:
             accepted[fs.name].add(addr)
         else:
             pending.append((fs, addr))
-    changed = True
-    while changed and call_rules:
-        changed = False
-        for fs, addr in list(pending):
-            rules = call_rules.get((fs.name, fs.key))
-            if not rules:
-                continue
-            calls = dict(_calls(text, base, addr, fs.size))
-            ok = all(o in calls and accepted.get(target) and len(accepted[target]) == 1
-                     and calls[o] in accepted[target] for o, target in rules)
-            if ok:
-                accepted[fs.name].add(addr)
-                pending.remove((fs, addr))
-                changed = True
-                # Confirmed by its calls and in only one object, it places its
-                # object neighbours like an anchor (libcd_detect.c place_runs).
-                for ok_key in (fs.obj_keys if len(fs.obj_keys) == 1 else ()):
-                    obj_base = addr - fs.obj_offset
-                    matched = placements[(ok_key, obj_base)]
-                    layout = [o for o, _ in OBJECT_LAYOUT[ok_key]]
-                    i = layout.index(fs.obj_offset)
-                    lo, hi = i, i
-                    while lo > 0 and layout[lo - 1] in matched:
-                        lo -= 1
-                    while hi + 1 < len(layout) and layout[hi + 1] in matched:
-                        hi += 1
-                    run = {obj_base + o for o in layout[lo:hi + 1]}
-                    for other in list(pending):
-                        if other[1] in run and ok_key in other[0].obj_keys and \
-                                other[1] - other[0].obj_offset == obj_base:
-                            accepted[other[0].name].add(other[1])
-                            pending.remove(other)
+    def rule_pass():
+        """Call rules to a fixpoint (libcd_detect.c call_rules)."""
+        changed = True
+        while changed and call_rules:
+            changed = False
+            for fs, addr in list(pending):
+                if (fs, addr) not in pending:   # placed by a rule hit earlier in this sweep
+                    continue
+                rules = call_rules.get((fs.name, fs.key)) or getattr(fs, "rules", None)
+                if not rules:
+                    continue
+                calls = dict(_calls(text, base, addr, fs.size))
+                ok = all(o in calls and accepted.get(target) and len(accepted[target]) == 1
+                         and calls[o] in accepted[target] for o, target in rules)
+                if ok:
+                    accepted[fs.name].add(addr)
+                    pending.remove((fs, addr))
+                    changed = True
+                    # Confirmed by its calls and in only one object, it places its
+                    # object neighbours like an anchor (libcd_detect.c place_runs).
+                    for ok_key in (fs.obj_keys if body_objects[(fs.name, fs.key)] == 1 else ()):
+                        obj_base = addr - fs.obj_offset
+                        matched = placements[(ok_key, obj_base)]
+                        layout = [o for o, _ in OBJECT_LAYOUT[ok_key]]
+                        opq = OPAQUE.get(ok_key, {})
+                        i = layout.index(fs.obj_offset)
+                        lo, hi = i, i
+                        while lo > 0 and (layout[lo - 1] in matched or layout[lo - 1] in opq):
+                            lo -= 1
+                        while hi + 1 < len(layout) and (layout[hi + 1] in matched or layout[hi + 1] in opq):
+                            hi += 1
+                        while layout[lo] in opq and layout[lo] not in matched:
+                            lo += 1
+                        while layout[hi] in opq and layout[hi] not in matched:
+                            hi -= 1
+                        run = {obj_base + o for o in layout[lo:hi + 1]}
+                        for o in layout[lo:hi + 1]:
+                            if o in opq and o not in matched:
+                                accepted[opq[o]].add(obj_base + o)
+                        for other in list(pending):
+                            if other[1] in run and ok_key in other[0].obj_keys and \
+                                    other[1] - other[0].obj_offset == obj_base:
+                                accepted[other[0].name].add(other[1])
+                                pending.remove(other)
+    rule_pass()
     # Twins (libcd_detect.c step 3b): identical bodies under different names
     # (CdGetSector / CdGetSector2) differ only in their call targets. A label
     # that contradicts its rules is dropped when the same address is also
@@ -406,7 +581,7 @@ def scan_functions(text, base, fsigs, call_rules=None):
         def rules_hold(name, addr):
             result = -1
             for fs, a in hits:
-                rules = call_rules.get((fs.name, fs.key))
+                rules = call_rules.get((fs.name, fs.key)) or getattr(fs, "rules", None)
                 if a != addr or fs.name != name or not rules:
                     continue
                 calls = dict(_calls(text, base, addr, fs.size))
@@ -530,13 +705,41 @@ def scan_functions(text, base, fsigs, call_rules=None):
                     for n in ('CdMode', 'CdLastCom'):
                         accepted[n] = {a for a in accepted.get(n, ()) if not accessor_var(a)}
                 accepted['CdStatus'] = cands
+    # The callback setters and CdStatus are resolved only now; rules naming
+    # them get a second pass (libcd_detect.c step 3c: Psy-Q 4.1-4.7
+    # StUnSetRing calls CdReadyCallback).
+    rule_pass()
+    # Opaque object edges (libcd_detect.c opaque_edges): an opaque member at
+    # either end of a learned object is accepted where its neighbour is
+    # accepted at the matching offset and all its call rules hold.
+    resolved = {n: next(iter(a)) for n, a in accepted.items() if len(a) == 1}
+    for ok_key, opq in OPAQUE.items():
+        layout = OBJECT_LAYOUT[ok_key]
+        if len(layout) < 2:
+            continue
+        for (m_off, m_name), (nb_off, nb_name) in ((layout[0], layout[1]), (layout[-1], layout[-2])):
+            if m_off not in opq or nb_off in opq:
+                continue
+            ofs = next(f for f in fsigs if f.obj_keys == {ok_key} and f.obj_offset == m_off)
+            if not ofs.rules:
+                continue
+            nb_sigs = [f for f in fsigs if ok_key in f.obj_keys and f.obj_offset == nb_off]
+            for fs, addr in hits:
+                if fs not in nb_sigs or addr not in accepted.get(nb_name, ()):
+                    continue
+                a = addr - nb_off + m_off
+                if a < base or a + ofs.size > base + len(text):
+                    continue
+                calls = dict(_calls(text, base, a, ofs.size))
+                if all(o in calls and t in resolved and calls[o] == resolved[t] for o, t in ofs.rules):
+                    accepted[m_name].add(a)
     # Conflict check: an accepted function whose rule callee is uniquely
     # resolved elsewhere contradicts the labelling; both names become
     # unresolved (fail closed).
     conflicted = set()
     if call_rules:
         for fs, addr in hits:
-            rules = call_rules.get((fs.name, fs.key))
+            rules = call_rules.get((fs.name, fs.key)) or getattr(fs, "rules", None)
             if not rules or addr not in accepted.get(fs.name, ()):
                 continue
             calls = dict(_calls(text, base, addr, fs.size))

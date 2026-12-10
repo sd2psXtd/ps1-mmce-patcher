@@ -5,7 +5,7 @@
 OUTPUT_ARCH(mips)
 ENTRY(_start)
 SECTIONS {
- .calibration 0x801bb000 (NOLOAD) : { *calibration.c.o(.bss.reference .bss.sample) }
+ .calibration 0x801bb000 (NOLOAD) : { *(.bss.reference .bss.sample) }   /* calibration.c (one LTO object) */
  ASSERT(. <= 0x801c0000, "calibration buffers overlap the launcher")
  . = 0x801c0000;
  __code_start = .;

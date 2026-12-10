@@ -46,6 +46,7 @@ const char *const pv2_libcd_name_text[PV2_LIBCD_NAMES] = {
     "CdPosToInt",
     "CdRead",
     "CdRead2",
+    "CdRead2_95",
     "CdReadBreak",
     "CdReadCallback",
     "CdReadExec",

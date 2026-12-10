@@ -9,6 +9,9 @@ struct cd_stream_config {
     uintptr_t buffer;
     uint32_t capacity;
     uintptr_t sync_slot, ready_slot;
+    /* the game's kept stream library (launcher, from detection): installed
+     * as data / ready callbacks by CdRead2_95 (v2_stream.c) */
+    uintptr_t st_data_ready, st_interrupt;
 };
 extern volatile struct cd_stream_config cd_stream_config;
 /* -1 means this command is not owned by the streaming service. */

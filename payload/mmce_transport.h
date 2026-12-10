@@ -14,7 +14,7 @@ enum { CRASH_MMCE_BUSY = -16, CRASH_MMCE_PENDING = 0 };
  * Call only in foreground code, never an interrupt/callback or active SIO use.
  * Reads are synchronous and briefly suspend CPU interrupts for bus ownership. */
 /* Caller-owned bus variant performs no hardware/interrupt management. */
-int crash_mmce_read_at_bus(const mc_link_t *bus, unsigned slot, uint8_t fd,
+int crash_mmce_read_at_bus(const sio_bus_t *bus, unsigned slot, uint8_t fd,
                            uint32_t offset, void *destination, uint32_t length);
 int crash_mmce_read_at(unsigned slot, uint8_t fd, uint32_t offset,
                        void *destination, uint32_t length);
@@ -22,11 +22,11 @@ int crash_mmce_read_at(unsigned slot, uint8_t fd, uint32_t offset,
  * error. Reuse identical offset/destination while pending; length may increase
  * for a blocking wait. Cancel discards a request and defers device abort. */
 int crash_mmce_read_step(unsigned slot, uint8_t fd, uint32_t offset, void *destination, uint32_t length, int blocking);
-int crash_mmce_read_step_bus(const mc_link_t *, unsigned, uint8_t, uint32_t, void *, uint32_t);
+int crash_mmce_read_step_bus(const sio_bus_t *, unsigned, uint8_t, uint32_t, void *, uint32_t);
 /* Submit seek/read metadata only; never receive payload into destination.
  * The device can fetch bytes while the game runs between foreground polls. */
 int crash_mmce_prefetch(unsigned, uint8_t, uint32_t, void *, uint32_t);
-int crash_mmce_prepare_read_bus(const mc_link_t *, unsigned, uint8_t, uint32_t, void *, uint32_t);
+int crash_mmce_prepare_read_bus(const sio_bus_t *, unsigned, uint8_t, uint32_t, void *, uint32_t);
 void crash_mmce_cancel_read(void);
-const mc_link_t *crash_mmce_bus(void);
+const sio_bus_t *crash_mmce_bus(void);
 #endif

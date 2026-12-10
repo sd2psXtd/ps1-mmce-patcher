@@ -1,4 +1,5 @@
 /* ISO9660 and TOC services shared by SDK revisions; no game-specific paths. */
+#include "pv2_stub.h"
 #include "disc_services.h"
 #include "hooks.h"
 #include "mmce_transport.h"
@@ -8,7 +9,13 @@
 #endif
 #include <limits.h>
 
-volatile struct cd_disc_config cd_disc_config = {CD_DISC_MAGIC,1,0,0,{0},{0},0,0};
+/* Stubs served by this file (pv2_stub.h). */
+PV2_STUB(CdSearchFile, cd_search_file)
+PV2_STUB(CdGetToc, cd_get_toc)
+PV2_STUB(CdDiskReady, cd_disk_ready)
+PV2_STUB(CdMix, cd_mix)
+
+volatile struct cd_disc_config cd_disc_config = {CD_DISC_MAGIC,1,0,0,{0},{0},0,0,0,0,0};
 extern volatile uint32_t read_remaining;
 extern volatile int read_pumping;
 static uint8_t *scratch(void){
@@ -55,9 +62,17 @@ static int record(const uint8_t *p,struct extent *e,uint32_t sectors){
     return p[1]||p[26]||p[27]||(p[25]&0x80)||e->lba!=be32(p+6)||e->size!=be32(p+14)||
            e->lba>sectors||n>sectors-e->lba;
 }
+/* libcd's _cmp is strncmp(record, name, 12): only the first 12 characters
+ * count (PO'ed asks for "ACCOLADL.VAG;1;1"). Accepted besides: the exact name,
+ * with or without ";1", in any case. */
 static int equal_name(const uint8_t *p,unsigned n,const char *s,unsigned length){
+    unsigned i;
+    if(n>=12&&length>=12){
+        for(i=0;i<12;++i)if(upper(p[i])!=upper((uint8_t)s[i]))break;
+        if(i==12)return 1;
+    }
     if(n!=length&&(n!=length+2||p[length]!=';'||p[length+1]!='1'))return 0;
-    for(unsigned i=0;i<length;++i)if(upper(p[i])!=upper((uint8_t)s[i]))return 0;
+    for(i=0;i<length;++i)if(upper(p[i])!=upper((uint8_t)s[i]))return 0;
     return 1;
 }
 static struct cd_file *find(struct cd_file *out,const char *path){
@@ -165,7 +180,11 @@ int cd_disc_location(int lba,uint8_t out[8]){
     unsigned frames=(unsigned)lba-cd_disc_config.track_lba[track];
     rel[0]=(uint8_t)bcd(frames/4500);rel[1]=(uint8_t)bcd(frames/75%60);rel[2]=(uint8_t)bcd(frames%75);
     out[0]=(uint8_t)bcd(track+1);out[1]=1;
-    for(unsigned i=0;i<3;++i){out[i+2]=rel[i];out[i+5]=abs[i];}return 1;
+    for(unsigned i=0;i<3;++i){out[i+2]=rel[i];out[i+5]=abs[i];}
+    /* LibCrypt: the device's Q for an overridden sector, through a pointer so
+     * the lookup is placed only for a disc that has overrides. */
+    if(cd_disc_config.subq_find)((void(*)(int,uint8_t*))cd_disc_config.subq_find)(lba,out);
+    return 1;
 }
 int cd_disc_id(uint8_t out[8]){
     if(!out||!geometry()||!cd_disc_config.region[0])return 0;
@@ -187,8 +206,10 @@ int cd_mix(const uint8_t *volumes){
     if(!volumes)return 0;
     for(unsigned i=0;i<4;++i)cd_disc_mix[i]=volumes[i];
     /* The shared PCM/CDDA backend can apply this matrix when attached.
-       Do not touch the physical optical controller's indexed registers, or
-       report successful hardware mixing before that backend exists. */
-    return 0;
+       Do not touch the physical optical controller's indexed registers.
+       libcd's CdMix always returns 1, and games retry until it does
+       (Jumping Flash!: while (!CdMix(&atv));), so the call succeeds like
+       the other silent CD-DA commands (v2_sdk.c audio_command). */
+    return 1;
 }
 void cd_disc_reset(void){search_busy=0;}

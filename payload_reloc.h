@@ -6,14 +6,20 @@
  * link); this file installs only the chunks a game needs, at any addresses. */
 #include <stdint.h>
 
-enum { PV2_MAX_CHUNKS = 250 };
+/* Chunk indices are 9 bits in struct pv2_reloc (hard maximum 511). The
+ * launcher's per-chunk arrays scale with this limit (~12 bytes per chunk).
+ * 2026-12-06: the PV2_DEBUG stream payload has 253 chunks (release 240). */
+enum { PV2_MAX_CHUNKS = 288 };
 
 /* kind: 1 = R_MIPS_32, 2 = R_MIPS_26, 3 = R_MIPS_HI16, 4 = R_MIPS_LO16.
  * The field at (chunk, offset) refers to target_chunk + target_off. A LO16's
  * pair is the HI16 entry whose new high half it must complement. */
-/* Packed to 8 bytes; payload/build.py asserts every value fits. */
-struct pv2_reloc { uint16_t offset; int16_t target_off; uint8_t chunk, target_chunk;
+/* Packed to 8 bytes; payload/build.py asserts every value fits (offset < 16 KiB,
+ * chunk indices < 512). */
+struct pv2_reloc { uint32_t offset : 14, chunk : 9, target_chunk : 9; int16_t target_off;
                    uint16_t kind_pair; /* kind << 13 | pair */ };
+_Static_assert(sizeof(struct pv2_reloc) == 8, "pv2_reloc must stay 8 bytes");
+_Static_assert(PV2_MAX_CHUNKS <= 512, "chunk indices are 9 bits");
 #define PV2_RELOC_KIND(r) ((unsigned)((r)->kind_pair >> 13))
 #define PV2_RELOC_PAIR(r) ((unsigned)((r)->kind_pair & 0x1fffu))
 struct pv2_chunk { uint32_t offset; uint16_t size; uint16_t align; };
@@ -27,7 +33,8 @@ struct pv2_payload {
     const struct pv2_payload_hook *hooks; uint32_t hook_count;
     struct pv2_symref config, session, disc_config, read_impl, base_impl, file_step, sector_step,
         redirect_step, redirect, load_exec, bios_cd_init, idle_thunk, stream_config, vblank, reset_callback,
-        game_gp;   /* stream: mmce_game_gp (gp for game callbacks from the VBlank worker) */
+        game_gp,   /* stream: mmce_game_gp (gp for game callbacks from the VBlank worker) */
+        subq_find; /* pv2_subq_find: GET_SUBQ_AT lookup (PV2_NEED_SUBQ) */
 #ifdef PV2_TEST_RETURN_EXEC
     struct pv2_symref returning_exec, irq_entry, exec_manifest;
 #endif
@@ -46,6 +53,7 @@ struct pv2_range { uint32_t start, end; };
 #ifdef PV2_TEST_RETURN_EXEC
 #define PV2_NEED_RETURN_EXEC 32
 #endif
+#define PV2_NEED_SUBQ 64      /* subchannel Q overrides on the device (image Q table) */
 uint32_t pv2_payload_needed(const struct pv2_payload *p, const uint16_t *names, uint32_t count,
                             int mode, uint8_t needed[PV2_MAX_CHUNKS]);
 

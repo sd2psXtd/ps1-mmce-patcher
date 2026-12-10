@@ -11,7 +11,16 @@ struct cd_disc_config {
     uint8_t region[4];
     uint32_t track_lba[CD_DISC_TRACKS];
     uint32_t scratch, scratch_capacity;
+    /* Subchannel Q overrides (LibCrypt, the image's Q table): first and last
+     * overridden LBA; a GetlocP inside that range asks the device
+     * (GET_SUBQ_AT). */
+    uint32_t subq_first, subq_last;
+    /* pv2_subq_find's address (own chunk, placed only for a disc with overrides) */
+    uintptr_t subq_find;
 };
+/* Replaces out (GetlocP bytes) with the device's Q when the sector has an
+ * override (mmce_pipe.c). */
+void pv2_subq_find(int lba, uint8_t out[8]);
 extern volatile struct cd_disc_config cd_disc_config;
 struct cd_file { uint8_t pos[4]; uint32_t size; char name[16]; };
 struct cd_file *cd_search_file(struct cd_file *, const char *);

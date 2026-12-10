@@ -21,7 +21,7 @@ static const uint16_t supported[] = {   /* = 'stream' payload variant (superset)
     PV2_LIBCD_CdMode, PV2_LIBCD_CdLastCom, PV2_LIBCD_CdLastPos, PV2_LIBCD_CdFlush, PV2_LIBCD_CdReset,
     PV2_LIBCD_CdSyncCallback, PV2_LIBCD_CdReadyCallback, PV2_LIBCD_CdDataCallback, PV2_LIBCD_CdComstr, PV2_LIBCD_CdIntstr,
     PV2_LIBCD_CdReady, PV2_LIBCD_CdGetSector, PV2_LIBCD_CdGetSector2, PV2_LIBCD_CdReadCallback,
-    PV2_LIBCD_dma_execute, PV2_LIBCD_CdReadFile, PV2_LIBCD_CdGetDiskType, PV2_LIBCD_CdPlay
+    PV2_LIBCD_dma_execute, PV2_LIBCD_CdReadFile, PV2_LIBCD_CdGetDiskType, PV2_LIBCD_CdPlay, PV2_LIBCD_CdRead2_95
 };
 static struct pv2_libcd_workspace dws;
 static struct pv2_layout_workspace lws;
