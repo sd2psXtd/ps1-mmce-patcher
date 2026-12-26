@@ -4,7 +4,7 @@ monitors only; the PS1 computes its own placement)."""
 CONFIG = ('mmce_config', 'pv2_session', 'mmce_read_impl', 'pv2_reset_callback', 'cd_disc_config')
 
 
-def needed(meta, names, disc_mode=False, redirect=False, load_exec=False, idle=False, stream=False):
+def needed(meta, names, disc_mode=False, redirect=False, load_exec=False, idle=False, stream=False, burst=False, load=False, change=False):
     hooks = meta['hooks']
     refs = meta['refs']
     need = set()
@@ -16,11 +16,17 @@ def needed(meta, names, disc_mode=False, redirect=False, load_exec=False, idle=F
     if redirect:
         roots += ('pv2_base_impl', 'pv2_redirect_step', 'pv2_redirect', 'pv2_file_step')
     if load_exec:
-        roots += ('pv2_load_exec', 'pv2_bios_cd_init')
+        roots += ('pv2_load_exec',)
+    if load:
+        roots += ('pv2_load',)
     if idle:
         roots += ('cd_idle_poll_thunk',)
+    if burst:
+        roots += ('pv2_burst_base', 'pv2_burst_step')
+    if change:
+        roots += ('pv2_change_tick',)
     if stream:
-        roots += ('cd_stream_config',)
+        roots += ('cd_stream_config', 'cd_overlay_check', 'cd_stream_audio', 'cd_stream_mdec', 'cd_stream_sound', 'cd_stream_music', 'cd_stream_skip')
     for c in roots:
         if c in refs:
             need.add(refs[c][0])

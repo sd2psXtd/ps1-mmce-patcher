@@ -14,8 +14,8 @@
  */
 #include "libcd_detect.h"
 
-enum { PV2_LAYOUT_MAX_FUNCS = 192, PV2_LAYOUT_MAX_REFS = 1536, PV2_LAYOUT_MAX_CALLS = 160,
-       PV2_LAYOUT_MAX_RANGES = 32 };
+enum { PV2_LAYOUT_MAX_FUNCS = 192, PV2_LAYOUT_MAX_REFS = 1536, PV2_LAYOUT_MAX_CALLS = 352,
+       PV2_LAYOUT_MAX_RANGES = 32, PV2_LAYOUT_MAX_HOOKED = 96 };
 
 enum pv2_ref_kind { PV2_REF_J = 2, PV2_REF_JAL = 3, PV2_REF_BRANCH = 4,
                     PV2_REF_LITERAL = 5, PV2_REF_ADDR = 6,
@@ -24,11 +24,13 @@ enum pv2_ref_kind { PV2_REF_J = 2, PV2_REF_JAL = 3, PV2_REF_BRANCH = 4,
 struct pv2_layout_func {
     uint32_t start, end;   /* [start, end) */
     uint16_t name;
-    uint8_t hooked, live;  /* hooked: unique name implemented by the adapter */
-    uint8_t keep, pad;     /* keep: stream library kept in place (see .c) */
+    uint8_t hooked, live;  /* hooked: implemented by the adapter; DRIVER: only if live code calls it */
+    uint8_t keep, taken;   /* keep: stream library kept in place; taken: the game uses its place (see .c) */
 };
 struct pv2_layout_ref { uint32_t pc, to; int16_t src, dst; uint8_t kind, deferred; };
-struct pv2_layout_call { uint32_t pc; uint16_t name; uint16_t reserved; };
+/* A J/JAL to a hooked function: word index in the 2 MB of KSEG0, name. */
+struct pv2_layout_call { uint32_t word : 19, name : 13; };
+static inline uint32_t pv2_call_pc(const struct pv2_layout_call *c) { return 0x80000000u + 4u * c->word; }
 
 struct pv2_layout_workspace {
     struct pv2_layout_func funcs[PV2_LAYOUT_MAX_FUNCS];
@@ -57,6 +59,9 @@ struct pv2_layout_result {
     struct { uint32_t start, end; } ranges[PV2_LAYOUT_MAX_RANGES];
     uint32_t ignored_tables;            /* libcd-private pointer tables proven dead */
     struct pv2_layout_call calls[PV2_LAYOUT_MAX_CALLS];
+    uint32_t hooked_count;              /* functions replaced: every copy of a hooked name */
+    struct pv2_layout_call hooked[PV2_LAYOUT_MAX_HOOKED];
+    uint32_t sure_hooked;               /* hooked[] from here on: dead here, but another program file may call it */
 };
 
 /* Keep libcd's streaming library (CdRead2, St*, ...) in place when present
@@ -68,7 +73,9 @@ void pv2_libcd_layout_keep_stream(int on);
  * off: in a KSEG0 image such values are mostly plain numbers). */
 void pv2_libcd_layout_kuseg(int on);
 
-/* hooked_names[i] != 0 marks name i as implemented by the adapter. */
+/* hooked_names[i] != 0 marks name i as implemented by the adapter. The names of
+ * libcd's driver (CD_cw, CD_sync ...) are hooked only where code outside libcd
+ * calls them: libds and other libraries built on it. */
 void pv2_libcd_layout(const pv2_image *image, const struct pv2_libcd_workspace *dws,
                       const struct pv2_libcd_result *detected,
                       const uint8_t hooked_names[PV2_LIBCD_NAMES],

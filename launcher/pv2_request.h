@@ -14,7 +14,7 @@
 #include <stdint.h>
 
 #define PV2_LAUNCHER_ADDRESS 0x801c0000u
-#define PV2_LAUNCHER_LIMIT 0x801f0000u     /* image + BSS end (exclusive) */
+#define PV2_LAUNCHER_LIMIT 0x801f0c00u     /* image + BSS end (exclusive) */
 #define PV2_LAUNCHER_LOW 0x801bb000u       /* NOLOAD calibration buffers */
 #define PV2_REQUEST_ADDRESS 0x801f8000u
 #define PV2_REQUEST_MAGIC 0x52325650u      /* "PV2R" */

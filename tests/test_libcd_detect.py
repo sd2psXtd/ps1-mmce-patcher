@@ -13,7 +13,8 @@ import check_profiles
 NAMES = [l.split('"')[1] for l in (PV2 / 'families/libcd_names.inc').read_text().splitlines() if '"' in l]
 
 class Image(ctypes.Structure):
-    _fields_ = [('bytes', ctypes.c_void_p), ('size', ctypes.c_size_t), ('base', ctypes.c_uint32)]
+    _fields_ = [('bytes', ctypes.c_void_p), ('size', ctypes.c_size_t), ('base', ctypes.c_uint32),
+                ('hole_at', ctypes.c_uint32), ('hole', ctypes.c_uint32)]   # image.h
 class Result(ctypes.Structure):
     _fields_ = [('status', ctypes.c_int), ('hit_count', ctypes.c_uint32), ('accepted_count', ctypes.c_uint32),
                 ('count', ctypes.c_uint32 * len(NAMES)), ('address', ctypes.c_uint32 * len(NAMES))]
@@ -31,7 +32,7 @@ class LibcdDetectTests(unittest.TestCase):
             raise unittest.SkipTest('no psx_psyq_signatures set (PSYQ_SIGNATURES)')
         cls.tmp = tempfile.TemporaryDirectory()
         cls.lib = build(cls.tmp.name)
-        cls.ws = ctypes.create_string_buffer(2048 * 8 + 512 * 8)
+        cls.ws = ctypes.create_string_buffer(1 << 16)        # struct pv2_libcd_workspace, and some
         cls.fs = function_signatures(DEFAULT_SIGS, {'LIBCD.LIB'})
         raw = json.loads((PV2 / 'families/libcd_call_rules.json').read_text())
         cls.rules = {tuple(k.split('|')): [tuple(x) for x in v] for k, v in raw.items()}

@@ -17,5 +17,5 @@ SECTIONS {
  .bss : { *(.bss*) *(.sbss*) *(COMMON) }
  . = ALIGN(4); __bss_end = .;
  /DISCARD/ : { *(.MIPS.abiflags) *(.reginfo) *(.comment) *(.pdr) *(.mdebug*) *(.eh_frame*) *(.llvm_addrsig) }
- ASSERT(. < 0x801f0000,"launcher exceeds reserved high RAM")
+ ASSERT(. <= 0x801f0c00,"launcher exceeds reserved high RAM")
 }

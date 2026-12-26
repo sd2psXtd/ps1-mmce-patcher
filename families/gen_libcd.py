@@ -49,6 +49,35 @@ def body_hash(ws, classes):
     return h1, h2
 
 
+def joined(parts, least=8):
+    """One string that holds every part, greedy by the longest overlap."""
+    found = []
+    for i, a in enumerate(parts):
+        for j, b in enumerate(parts):
+            at = a.find(b[:least], max(0, len(a) - len(b) + 1)) if i != j and len(b) >= least else -1
+            while at >= 0 and not b.startswith(a[at:]):
+                at = a.find(b[:least], at + 1)
+            if at >= 0:
+                found.append((at - len(a), i, j))
+    after, before = {}, {}
+    for _, i, j in sorted(found):
+        last = j
+        while last in after:
+            last = after[last]
+        if i not in after and j not in before and last != i:
+            after[i], before[j] = j, i
+    overlap = {(i, j): -n for n, i, j in found}
+    text = ''
+    for i in range(len(parts)):
+        if i in before:
+            continue
+        text += parts[i]
+        while i in after:
+            text += parts[after[i]][overlap[i, after[i]]:]
+            i = after[i]
+    return text
+
+
 def main():
     fsigs = function_signatures(DEFAULT_SIGS, {'LIBCD.LIB'})
     rules = json.loads((HERE / 'libcd_call_rules.json').read_text())
@@ -108,24 +137,29 @@ def main():
             members.append((object_id[ok], fs.obj_offset, b, name_id[fs.name]))
     members = sorted(set(members))
     # Object member ranges (members sorted by object then offset).
-    obj_first = {}
-    for i, (o, _, _, _) in enumerate(members):
-        obj_first.setdefault(o, i)
-    obj_ranges = [(obj_first.get(o, 0), sum(1 for m in members if m[0] == o)) for o in range(len(objects))]
+    obj_first = [sum(1 for m in members if m[0] < o) for o in range(len(objects) + 1)]
     # Member lists per body, for placement lookup from a hit.
     body_members = collections.defaultdict(list)
     for i, (o, off, b, _) in enumerate(members):
         body_members[b].append(i)
-    bm_flat, bm_range = [], []
+    bm_flat, bm_first = [], []
     for b in range(len(bodies)):
-        bm_range.append((len(bm_flat), len(body_members[b])))
+        bm_first.append(len(bm_flat))
         bm_flat.extend(body_members[b])
-    # Anchor keys sorted for binary search.
-    anchors = sorted((bodies[b]['akey'], b) for b in range(len(bodies)) if bodies[b]['fixed'])
-    classes_flat, class_start = [], []
-    for b in bodies:
-        class_start.append(len(classes_flat))
-        classes_flat.extend(b['classes'])
+    bm_first.append(len(bm_flat))
+    # Mask classes of all bodies in one string: many are part of another, of
+    # the rest the end of one is often the start of the next (longest first).
+    parts = []
+    for c in sorted({''.join(map(str, b['classes'])) for b in bodies}, key=lambda c: (-len(c), c)):
+        if not any(c in p for p in parts):
+            parts.append(c)
+    text = joined(parts)
+    classes_flat = [int(c) for c in text]
+    class_start = [text.index(''.join(map(str, b['classes']))) for b in bodies]
+    # Anchor keys sorted for binary search; bodies of the same shape side by
+    # side: libcd_detect.c hashes a candidate once for all of them.
+    anchors = sorted(((bodies[b]['akey'], b) for b in range(len(bodies)) if bodies[b]['fixed']),
+                     key=lambda a: (a[0], bodies[a[1]]['n'], bodies[a[1]]['anchor'], class_start[a[1]], a[1]))
     packed = bytearray((len(classes_flat) + 3) // 4)
     for i, c in enumerate(classes_flat):
         packed[i // 4] |= c << (2 * (i % 4))
@@ -170,12 +204,14 @@ def main():
             raise SystemExit('libcd member does not fit struct pv2_member: %d %d %d' % (o, off, b))
         out.append('    {%d, %d, %d},' % (o, off, b))
     out.append('};')
-    out.append('static const struct pv2_range pv2_object_members[PV2_LIBCD_OBJECTS] = {')
-    for (s, n), k in zip(obj_ranges, objects):
-        out.append('    {%d, %d}, /* %s */' % (s, n, k[1]))
+    out.append('/* Each range ends where the next one starts. */')
+    out.append('static const uint16_t pv2_object_first[PV2_LIBCD_OBJECTS + 1] = {')
+    for s, k in zip(obj_first, objects + [('', 'end')]):
+        out.append('    %d, /* %s */' % (s, k[1]))
     out.append('};')
-    out.append('static const struct pv2_range pv2_body_members[PV2_LIBCD_BODIES] = {')
-    out.extend('    {%d, %d},' % r for r in bm_range)
+    out.append('static const uint16_t pv2_body_first[PV2_LIBCD_BODIES + 1] = {')
+    for i in range(0, len(bm_first), 16):
+        out.append('    ' + ', '.join(str(x) for x in bm_first[i:i + 16]) + ',')
     out.append('};')
     out.append('static const uint16_t pv2_body_member_list[%d] = {' % max(1, len(bm_flat)))
     for i in range(0, len(bm_flat), 16):
@@ -199,9 +235,9 @@ def main():
     (HERE / 'libcd_names.inc').write_text(
         'const char *const pv2_libcd_name_text[PV2_LIBCD_NAMES] = {\n' +
         ''.join('    "%s",\n' % n for n in names) + '};\n')
-    size = (len(bodies) * 28 + len(packed) + len(anchors) * 8 + len(members) * 6 +
-            len(objects) * 4 + len(bodies) * 4 + len(bm_flat) * 2 + len(rule_flat) * 4)
-    print('bodies %d members %d objects %d rules %d names %d approx table bytes %d' % (
+    size = (len(bodies) * 20 + len(packed) + len(anchors) * 4 + len(members) * 4 +
+            len(obj_first) * 2 + len(bm_first) * 2 + len(bm_flat) * 2 + len(rule_flat) * 4)
+    print('bodies %d members %d objects %d rules %d names %d table bytes %d' % (
         len(bodies), len(members), len(objects), len(rule_flat), len(names), size))
 
 

@@ -16,7 +16,7 @@ int main(int argc, char **argv) {
     FILE *f;
     size_t len;
     uint32_t base, size, i, detail = 0;
-    pv2_image image;
+    pv2_image image = {0};
     patch_image words;
     struct pv2_libcd_result result;
     struct pv2_hook hooks[8];

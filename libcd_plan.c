@@ -99,14 +99,14 @@ enum pv2_libcd_plan_status pv2_libcd_make_plan(
         out->entries[n].address = entry;
         out->entries[n].expected = words->words[index];
         out->entries[n].replacement = hooks[i].target;
-        out->entries[n].binding_origin = entry;
+        out->entries[n].origin = 0;
         out->entries[n].dependencies = 1;
         out->entries[n].kind = PATCH_ENTRY_J;
         ++n;
         out->entries[n].address = entry + 4u;
         out->entries[n].expected = words->words[index + 1u];
         out->entries[n].replacement = 0;
-        out->entries[n].binding_origin = entry;
+        out->entries[n].origin = -1;
         out->entries[n].dependencies = 1;
         out->entries[n].kind = PATCH_WORD;
         ++n;

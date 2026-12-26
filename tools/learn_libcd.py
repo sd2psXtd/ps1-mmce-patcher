@@ -9,11 +9,14 @@ it holds game addresses):
                 "slots": [["80141510", "CdReset"], ["80141530", "CdSync"], ...]}]}
 
 Optional "names": {"80095104": "CD_init"} names functions outside the
-learned objects, for call rules only. Each slot runs to the next slot's address (the last to "end"); a slot named
-null only ends the previous one (code between that is left out). Output: the
-object in families/libcd_learned.json, read by tools/libcd_scan.py and
-families/gen_libcd.py. The output holds no instruction words and nothing the
-code can be rebuilt from:
+learned objects, for call rules only. Optional "low": ["8005df9c"] lists
+instructions whose low half is an address although their LUI stands on another
+path (mask_classes() below follows straight code only; two programs with the
+same build show them). Each slot runs to the next slot's address (the last to
+"end"); a slot named null only ends the previous one (code between that is
+left out). Output: the object in families/libcd_learned.json, read by
+tools/libcd_scan.py and families/gen_libcd.py. The output holds no instruction
+words and nothing the code can be rebuilt from:
 
   - a slot whose bytes match an SDK body of the same name is stored as a
     reference to that body (name + FunctionSig.key) at its object offset;
@@ -104,6 +107,7 @@ def learn(spec, sdk):
     for fs in sdk:
         if fs.value is not None and fs.versions != ['learned']:
             by_name[fs.name].append(fs)
+    low = {int(a, 16) for a in spec.get('low', [])}
     named = {int(a, 16): n for a, n in spec.get('names', {}).items()}   # address -> name, for call rules
     for obj in spec['objects']:
         for a, n in obj['slots']:
@@ -130,7 +134,7 @@ def learn(spec, sdk):
                 report.append('  %08x %-22s %4dw  SDK body %s (%s)' % (a, n, len(ws), sdk_hit.key, '/'.join(sorted(sdk_hit.versions))))
                 out.append(slot)
                 continue
-            cs = mask_classes(ws)
+            cs = [1 if a + 4 * i in low else c for i, c in enumerate(mask_classes(ws))]
             fixed = [i for i, c in enumerate(cs) if c == 0]
             rules = []
             for i, w in enumerate(ws):

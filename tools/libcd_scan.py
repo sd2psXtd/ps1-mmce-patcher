@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import argparse
 import collections
+import itertools
 import copy
 import json
 import os
 import pathlib
+import struct
 import sys
 
 # The signature set stays outside the repository (PSYQ_SIGNATURES overrides the path).
@@ -385,6 +387,9 @@ class LearnedSig:
         self.hash = tuple(int(h, 16) for h in slot['hash'])
         self.key = 'L%08x%04x' % (self.hash[0], self.hash[1] >> 16)
         self.fixed_words = sum(1 for c in self.classes if c == 0)
+        # The words with an address count, too, in a body as long as CdInit: it is mostly LUI / ADDIU / SW.
+        if len(self.classes) >= 28 and self.fixed_words >= 16:
+            self.fixed_words = max(self.fixed_words, MIN_STANDALONE_FIXED_WORDS)
         self.obj_offset, self.obj_key, self.obj_keys = slot['offset'], obj_key, {obj_key}
         self.versions = ['learned']
         self.rules = [tuple(r) for r in slot.get('rules', [])]
@@ -453,7 +458,7 @@ def learned_signatures(sdk, path=LEARNED):
     return out
 
 
-MIN_STANDALONE_FIXED_WORDS = 20
+MIN_STANDALONE_FIXED_WORDS = 18
 
 
 def _calls(text, base, addr, size):
@@ -665,34 +670,43 @@ def scan_functions(text, base, fsigs, call_rules=None):
         return v - 0x10000 if v & 0x8000 else v
     def accessor_var(a):
         w = [word(a + 4 * i) for i in range(4)]
-        if None in w or w[0] >> 16 != 0x3c02 or w[1] >> 16 != 0x9042 or w[2] != 0x03e00008 or w[3] != 0:
+        if None in w[:3] or w[0] >> 16 != 0x3c02:
             return 0
-        return (((w[0] & 0xffff) << 16) + sx(w[1] & 0xffff)) & 0xffffffff
-    def body_lbu_var(name, start):
+        low = w[1]
+        if w[1] == 0x03e00008 and w[2] >> 16 == 0x2442:   # its address
+            low = w[2]
+        elif w[1] >> 16 != 0x9042 or w[2] != 0x03e00008 or w[3] != 0:
+            return 0
+        return (((w[0] & 0xffff) << 16) + sx(low & 0xffff)) & 0xffffffff
+    def body_var(name, op):
+        """the one global a body reads with lbu (0x24) or writes with sb from s0-s7 (0x28)"""
+        start = min(accepted[name])
         size = min((fs.size for fs, a in hits if fs.name == name and a == start), default=0)
         var = 0
         for o in range(0, size, 4):
             w = word(start + o)
-            if w is None or w >> 26 != 0x24:
+            if w is None or w >> 26 != op:
                 continue
             b = (w >> 21) & 31
-            if b in (0, 29):
+            if b in (0, 29) or (op == 0x28 and (w >> 16) & 0x18 != 0x10):
                 continue
             for back in range(4, min(32, o) + 1, 4):
                 v = word(start + o - back)
-                if v is not None and v >> 16 == (0x3c00 | b):
+                if (v >> 16) & 31 != b and (v >> 26 or (v >> 11) & 31 != b):
+                    continue
+                if v >> 16 == (0x3c00 | b):
                     addr = (((v & 0xffff) << 16) + sx(w & 0xffff)) & 0xffffffff
                     if var and var != addr:
                         return 1
                     var = addr
-                    break
+                break
         return var
     if not one('CdStatus'):
         var, ok = 0, True
         for name in ('CdControl', 'CdControlF', 'CdControlB'):
             if not one(name):
                 continue
-            v = body_lbu_var(name, min(accepted[name]))
+            v = body_var(name, 0x24)
             if v <= 1 or (var and v != var):
                 ok = False
                 break
@@ -711,30 +725,48 @@ def scan_functions(text, base, fsigs, call_rules=None):
     # them get a second pass (libcd_detect.c step 3c: Psy-Q 4.1-4.7
     # StUnSetRing calls CdReadyCallback).
     rule_pass()
-    # Opaque object edges (libcd_detect.c opaque_edges): an opaque member at
-    # either end of a learned object is accepted where its neighbour is
-    # accepted at the matching offset and all its call rules hold.
+    # Opaque object edges (libcd_detect.c opaque_edges): opaque members at
+    # either end of a learned object are accepted at their offset from the
+    # nearest member with a body, where that one is accepted and all their call
+    # rules hold, or, without any, where a known body's rule names them and
+    # calls just there.
     resolved = {n: next(iter(a)) for n, a in accepted.items() if len(a) == 1}
     for ok_key, opq in OPAQUE.items():
         layout = OBJECT_LAYOUT[ok_key]
-        if len(layout) < 2:
-            continue
-        for (m_off, m_name), (nb_off, nb_name) in ((layout[0], layout[1]), (layout[-1], layout[-2])):
-            if m_off not in opq or nb_off in opq:
+        for row in (layout, layout[::-1]):
+            edge = list(itertools.takewhile(lambda m: m[0] in opq, row))
+            if len(edge) == len(row):
                 continue
-            ofs = next(f for f in fsigs if f.obj_keys == {ok_key} and f.obj_offset == m_off)
-            if not ofs.rules:
-                continue
+            nb_off, nb_name = row[len(edge)]
             nb_sigs = [f for f in fsigs if ok_key in f.obj_keys and f.obj_offset == nb_off]
-            for fs, addr in hits:
-                if fs not in nb_sigs or addr not in accepted.get(nb_name, ()):
-                    continue
-                a = addr - nb_off + m_off
-                if a < base or a + ofs.size > base + len(text):
-                    continue
-                calls = dict(_calls(text, base, a, ofs.size))
-                if all(o in calls and t in resolved and calls[o] == resolved[t] for o, t in ofs.rules):
-                    accepted[m_name].add(a)
+            for m_off, m_name in edge:
+                ofs = next(f for f in fsigs if f.obj_keys == {ok_key} and f.obj_offset == m_off)
+                for fs, addr in hits:
+                    if fs not in nb_sigs or addr not in accepted.get(nb_name, ()):
+                        continue
+                    a = addr - nb_off + m_off
+                    if a < base or a + ofs.size > base + len(text):
+                        continue
+                    calls = dict(_calls(text, base, a, ofs.size))
+                    if ofs.rules:
+                        ok = all(o in calls and t in resolved and calls[o] == resolved[t] for o, t in ofs.rules)
+                    else:
+                        ok = any(t == m_name and dict(_calls(text, base, at, by.size)).get(o) == a for by, at in hits
+                                 for o, t in (call_rules or {}).get((by.name, by.key)) or getattr(by, 'rules', None) or ())
+                    if ok:
+                        accepted[m_name].add(a)
+    rule_pass()
+    # CdLastCom, CdMode, CdLastPos by their variables (libcd_detect.c
+    # accessors_by_command): CD_cw stores the command from a saved register.
+    if one('CD_cw') and one('CdStatus'):
+        status = accessor_var(min(accepted['CdStatus']))
+        com = body_var('CD_cw', 0x28)
+        if status and com - status in (16, 17):
+            for name, var in (('CdLastPos', status + 12), ('CdMode', status + 16 if com == status + 17 else 0),
+                              ('CdLastCom', com)):
+                cands = {a for fs, a in hits if fs.name == name and accessor_var(a) == var} if var else ()
+                if not accepted.get(name) and len(cands) == 1:
+                    accepted[name] = cands
     # Conflict check: an accepted function whose rule callee is uniquely
     # resolved elsewhere contradicts the labelling; both names become
     # unresolved (fail closed).
@@ -751,6 +783,18 @@ def scan_functions(text, base, fsigs, call_rules=None):
     for name in conflicted:
         accepted[name] = set()
         accepted['!' + name] = {0}
+    # CdDataCallback / DsDataCallback: DMACallback(3, f), known by the call to
+    # libetc's DMACallback (libcd_detect.c data_callbacks); every copy counts.
+    if '!CdDataCallback' not in accepted:
+        for fs, addr in hits:
+            if fs.name != 'CdDataCallback':
+                continue
+            for _, target in sorted(_calls(text, base, addr, fs.size))[:1]:
+                if not base <= target <= base + len(text) - 20:
+                    continue
+                w = struct.unpack_from('<5I', text, target - base)
+                if (w[0] >> 16, w[1] >> 16) + w[2:] == (0x3c02, 0x8c42, 0x27bdffe8, 0xafbf0010, 0x8c420004):
+                    accepted.setdefault('CdDataCallback', set()).add(addr)
     weak = collections.defaultdict(set)
     for fs, addr in pending:
         if addr not in accepted.get(fs.name, ()):

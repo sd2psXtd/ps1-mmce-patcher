@@ -4,9 +4,6 @@
 #include <stdint.h>
 #include "sio/transport.h"
 extern volatile uint32_t mmce_baud,mmce_ack;
-#ifdef MMCE_PACKET_WORKER
-extern volatile unsigned mmce_irq_active;
-#endif
 /* No transaction was selected and no bytes transferred; a poll may defer. */
 enum { CRASH_MMCE_BUSY = -16, CRASH_MMCE_PENDING = 0 };
 /* The loader supplies an already open MFS1 file handle. No open/close or card

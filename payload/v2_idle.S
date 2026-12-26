@@ -3,7 +3,13 @@
  * C side also serves streams and keeps its VBlank anchor fresh.
  * Called from the SDK VSync foreground wait, replacing lw v0,16(sp); nop.
  * Preserve every live caller-saved integer register and HI/LO. The original
- * loop owns all timing/timeout/IRQ policy. Never run a wire read from an IRQ. */
+ * loop owns the IRQ policy. Never run a wire read from an IRQ.
+ * The loop counts its passes down (16(sp), 0x8000 or n * 0x8000) and gives up
+ * at the end. One pass with this call takes as long as about 14 of the
+ * original (478 against 33 cycles), so IDLE_PASSES more are taken off here:
+ * Rayman waits 200 times while the BIOS swallows every VBlank (InitCARD,
+ * StartPAD) and lives on this timeout, 0.5 s a time instead of 0.03 s. */
+#define IDLE_PASSES 12
 .abicalls
 .option pic0
 .set noreorder
@@ -12,6 +18,8 @@
 .globl cd_idle_poll_thunk
 .ent cd_idle_poll_thunk
 cd_idle_poll_thunk:
+    sll $v0,$sp,3       /* a stack in the scratchpad (0x1f8....): no room for us there (Asterix: Mega Madness has its */
+    bltz $v0,2f         /* film decoder's tables below it) */
     mfc0 $v0,$12
     nop
     andi $v0,$v0,1
@@ -57,7 +65,13 @@ cd_idle_poll_thunk:
     lw $v0,92($sp)
     nop
     mtlo $v0
+    lw $v0,112+16($sp)      /* the wait's pass count */
+    nop
+    addiu $v0,$v0,-IDLE_PASSES
+    bltz $v0,1f
     lw $at,16($sp)
+    sw $v0,112+16($sp)
+1:
     lw $v1,20($sp)
     lw $a0,24($sp)
     lw $a1,28($sp)
@@ -81,4 +95,32 @@ cd_idle_poll_thunk:
     jr $ra
     nop
 .end cd_idle_poll_thunk
+
+/* A pad or card transfer is going on: a selection (2), or the SIO interrupt armed by the BIOS card driver (0x80). Or
+ * the BIOS has a sector of a card to read (2) or to write (4), a byte for each card: it begins with
+ * that in the next VBlank, needs 9 ms and must be done before the one after, when the program looks at the pads. After a tick
+ * of ours there was not enough time left (Need for Speed III: "save failed"). A program that stops the card
+ * driver (StopCARD) in the middle of that leaves the state as it is for good, so the state counts only while the
+ * driver runs: a word of the BIOS 0xac before it, 0 or 1. The launcher corrects the
+ * addresses, which are those of all but the first BIOS versions. */
+.section .text.pv2_bus_taken,"ax",@progbits
+.globl pv2_bus_taken
+.ent pv2_bus_taken
+pv2_bus_taken:
+    lui $v1,0xbf80
+    lhu $v0,0x104a($v1)
+    lhu $v1,0x1074($v1)
+.globl pv2_card_state
+pv2_card_state:
+    lhu $a0,0x7568($zero)
+    lw $a1,0x7568-0xac($zero)
+    andi $v0,$v0,2
+    andi $v1,$v1,0x80
+    andi $a0,$a0,0x606
+    negu $a1,$a1
+    and $a0,$a0,$a1
+    or $v0,$v0,$v1
+    jr $ra
+    or $v0,$v0,$a0
+.end pv2_bus_taken
 

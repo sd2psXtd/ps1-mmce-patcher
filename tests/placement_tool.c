@@ -16,11 +16,6 @@ static struct pv2_libcd_workspace dws;
 static struct pv2_layout_workspace lws;
 static struct pv2_layout_result lay;
 
-static void notice(void *ctx, enum pv2_resident_notice event) {
-    *(unsigned *)ctx |= 1u << event;
-}
-
-
 enum capture_field {
     WINDOW_START, WINDOW_END, MODE, FLAGS, SCRATCH_BYTES, VARIANT, MODULES,
     KERNEL_COUNT, INPUT_END, PLACE_RESULT, PLACE_FLAGS, NEEDED_BYTES, SCRATCH_AT,
@@ -152,7 +147,7 @@ int main(int argc, char **argv) {
     if (pv2_boot_header_parse(file, (uint32_t)len, &h, &load)) {
         printf("{\"mode\":-1,\"conditional\":true,\"reason\":\"invalid boot header\"}\n"); return argc == 3 ? 2 : 0;
     }
-    pv2_image im = {file + 2048, h.size, h.base};
+    pv2_image im = {.bytes = file + 2048, .size = h.size, .base = h.base};
     struct pv2_libcd_result det;
     const struct pv2_payload *full = &pv2_payloads[PV2_PAYLOAD_VARIANTS - 1], *p = 0;
     for (uint32_t i = 0; i < full->hook_count; ++i) hooked[full->hooks[i].name] = 1;
@@ -162,21 +157,20 @@ int main(int argc, char **argv) {
     pv2_libcd_layout(&im, &dws, &det, hooked, &lws, &lay);
     if (lay.status || !lay.call_count) { printf("{\"mode\":0,\"conditional\":true,\"reason\":\"layout refused or no calls\"}\n"); return argc == 3 ? 2 : 0; }
     struct pv2_resident_hooks hooks;
-    p = pv2_resident_hooks(pv2_payloads, PV2_PAYLOAD_VARIANTS, &lay, &det, &hooks);
+    p = pv2_resident_hooks(pv2_payloads, PV2_PAYLOAD_VARIANTS, &lay, &hooks);
     if (!p) { printf("{\"mode\":0,\"conditional\":true,\"reason\":\"hook table inconsistent\"}\n"); return argc == 3 ? 2 : 0; }
+    pv2_payload_tracks(p, 1);   /* most discs */
     struct pv2_stack_window w;
-    int window_status = pv2_stack_window(im.bytes, h.base, im.size, h.entry, 0, &w);
+    int window_status = pv2_stack_window(&im, h.entry, 0, &w);
     struct pv2_idle_site idle = {0, 0, 0};
-    int idle_found = pv2_find_vsync_idle(im.bytes, h.base, im.size, &idle);
+    int idle_found = pv2_find_vsync_idle(&im, &idle);
     int stream = p->stream_config.chunk != 0xffffu;
-    unsigned decisions = 0;
     struct pv2_resident_request req = {0};
-    req.payload = p; req.layout = &lay; req.names = hooks.names; req.name_count = hooks.name_count; req.called_count = hooks.called_count;
+    req.payload = p; req.layout = &lay; req.names = hooks.names; req.name_count = hooks.name_count; req.called_count = hooks.called_count; req.sure_count = hooks.sure_count;
     req.entries = hooks.entries; req.entry_count = hooks.entry_count; req.window = (struct pv2_range){w.start, w.end};
     req.mode = stream ? PV2_NEED_STREAM : PV2_NEED_DISC;
     req.use_idle = idle_found == 1; req.allow_window = w.end > w.start;
     req.scratch_bytes = stream ? 2352u + 1280u : 0;   /* launcher main.c STREAM_BUFFER + IRQ_STACK */
-    req.notify = notice; req.context = &decisions;
     if (argc == 3) return replay(argv[2], &req, file, len, needed, addr);
     struct pv2_resident_result result = {0};
     int rc = pv2_resident_place(&req, needed, addr, &result);
@@ -188,9 +182,9 @@ int main(int argc, char **argv) {
            "\"called_count\":%u,\"name_count\":%u,\"entry_count\":%u,\"dropped_uncalled\":%s,\"dropped_idle\":%s,\"tried_window\":%s,\"addr\":{",
            mode, p->name, rc, bss_conflict ? "true" : "false", load, result.need_bytes, result.scratch, req.scratch_bytes,
            stream ? "true" : "false", idle_found, result.use_idle ? "true" : "false", window_status, w.start, w.end,
-           hooks.called_count, hooks.name_count, hooks.entry_count, decisions & (1u << PV2_RESIDENT_DROP_UNCALLED) ? "true" : "false",
-           decisions & (1u << PV2_RESIDENT_DROP_IDLE) ? "true" : "false",
-           decisions & (1u << PV2_RESIDENT_TRY_WINDOW) ? "true" : "false");
+           hooks.called_count, hooks.name_count, hooks.entry_count, result.lost & (1u << PV2_RESIDENT_DROP_UNCALLED) ? "true" : "false",
+           result.lost & (1u << PV2_RESIDENT_DROP_IDLE) ? "true" : "false",
+           result.lost & (1u << PV2_RESIDENT_TRY_WINDOW) ? "true" : "false");
     int first = 1;
     if (!rc) for (uint32_t i = 0; i < p->chunk_count; ++i) if (needed[i]) {
         printf("%s\"%u\":%u", first ? "" : ",", i, addr[i]); first = 0;

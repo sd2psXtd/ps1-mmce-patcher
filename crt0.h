@@ -10,7 +10,7 @@
  */
 #ifndef PV2_CRT0_H
 #define PV2_CRT0_H
-#include <stdint.h>
+#include "image.h"
 
 struct pv2_crt0 { uint32_t heap_base, heap_end, sp; };
 
@@ -18,7 +18,7 @@ struct pv2_crt0 { uint32_t heap_base, heap_end, sp; };
  * read the image, branches fall through) up to the first JAL, run its delay
  * slot, and take $a0/$a1 as InitHeap's arguments. Returns 0 when $sp, $a0 and
  * $a1 are all known constants that form a plausible heap below the stack. */
-int pv2_crt0_analyse(const uint8_t *text, uint32_t base, uint32_t size, uint32_t entry, struct pv2_crt0 *out);
+int pv2_crt0_analyse(const pv2_image *im, uint32_t entry, struct pv2_crt0 *out);
 
 /* Lowest KSEG0 address in [lo, hi_end) (KSEG1/KUSEG and 2 MiB RAM mirrors
  * folded) that the code builds as a constant (lui + addiu/ori, or a bare lui
@@ -30,7 +30,7 @@ int pv2_crt0_analyse(const uint8_t *text, uint32_t base, uint32_t size, uint32_t
  * hi_end = $sp - 4 KiB. */
 uint32_t pv2_high_refs(const uint8_t *text, uint32_t size, uint32_t lo, uint32_t hi_end);
 
-#define PV2_STACK_WINDOW_BASE 0x801f0000u
+#define PV2_STACK_WINDOW_BASE 0x801f0c00u   /* behind the launcher (launcher/pv2_request.h) */
 #define PV2_STACK_WINDOW_STAGE 0x8000u
 
 enum pv2_stack_window_status {
@@ -48,7 +48,7 @@ struct pv2_stack_window {
 /* Candidate stack reserve for the launcher. A refused window has zero bounds.
  * Boot windows stay within the launcher's high-RAM placement limits.
  * The module staging limit applies to both paths. */
-enum pv2_stack_window_status pv2_stack_window(const uint8_t *text, uint32_t base, uint32_t size,
+enum pv2_stack_window_status pv2_stack_window(const pv2_image *im,
                                                uint32_t entry, int module, struct pv2_stack_window *out);
 
 #endif

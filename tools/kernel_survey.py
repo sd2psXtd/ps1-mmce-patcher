@@ -24,9 +24,8 @@ PV2 = pathlib.Path(__file__).resolve().parents[1]
 ROOT = PV2.parent
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-sys.path.insert(0, str(ROOT / 'ps1-cd-harness'))
 import boot_exe  # noqa: E402
-import catalog  # noqa: E402
+import disc_zip  # noqa: E402
 
 
 def run(a):
@@ -40,12 +39,12 @@ def run(a):
         exe = pathlib.Path(a.archive).read_bytes()
     else:
       with zipfile.ZipFile(a.archive) as z:
-        idx = catalog.zip_index(z)
+        idx = disc_zip.zip_index(z)
         cue = next(i for k, i in idx.items() if k.endswith('.cue'))
         text = z.read(cue)
-        files, _ = catalog.cue_files(catalog.decode_cue(text))
+        files, _ = disc_zip.cue_files(disc_zip.decode_cue(text))
         for name in files:
-            info = catalog.zip_member(idx, catalog.archive_path(cue.filename, name))
+            info = disc_zip.zip_member(idx, disc_zip.archive_path(cue.filename, name))
             with z.open(info) as src, (out / pathlib.PurePosixPath(name).name).open('wb') as dst:
                 shutil.copyfileobj(src, dst, 1 << 20)
         (out / 'GAME.CUE').write_bytes(text)
@@ -64,11 +63,8 @@ def run(a):
     entry = struct.unpack_from('<I', exe, 0x10)[0]
     pal = b'Europe' in pathlib.Path(a.archive).name.encode()
     (out / 'survey_cfg.lua').write_text('return { entry = 0x%08x, frames = %d }\n' % (entry, int(a.seconds * (50 if pal else 60))))
-    template = PV2 / 'tools/redux-template'   # Redux settings + UI shaders
+    template = PV2 / 'tools/redux-template'   # Redux settings
     profile = json.loads((template / 'pcsx.json').read_text())
-    for name in ('offscreen.frag', 'offscreen.vert',
-                 'offscreen.lua', 'output.frag', 'output.vert', 'output.lua'):
-        shutil.copyfile(template / name, out / name)
     emu = profile['emulator']
     emu.update(Bios=str(a.bios), Dynarec=False, **{'8Megs': False}, IsoPath='' if is_exe else str(out / 'GAME.CUE'), PsxExe='',
                EXP1Filepath='', PIOConnected=False, AutoUpdate=False, MMCE1Enabled=False, MMCE2Enabled=False,

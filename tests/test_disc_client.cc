@@ -16,6 +16,9 @@ extern "C" {
 #include "mmce_disc.h"
 #include "mmce/mmce_fs.h"
 #include "mmce/mmce_disc.h"
+#include "burst_probe.h"
+/* Bursts need the console's SIO registers; the adapter's other path is tested here. */
+uint32_t burst_read(const sio_bus_t *, unsigned, uint32_t, const uint16_t *, uint32_t, uint32_t, uint16_t, uint8_t *) { return 0; }
 }
 
 namespace fs = std::filesystem;
@@ -123,7 +126,8 @@ int main() {
     assert(pv2_disc_read(&bus, 1, h, 40, 1, out) != 0);
 
     // Partial-sector reads through the reader (as the PoC ISO/calibration code does).
-    pv2_disc_reader rd{&bus, 1, h};
+    static uint8_t part[2048];
+    pv2_disc_reader rd{&bus, 1, h, part};
     static uint8_t piece[700];
     assert(pv2_disc_reader_read(&rd, 17 * 2048 + 1800, piece, sizeof piece) == 0);
     for (uint32_t i = 0; i < sizeof piece; ++i) {
@@ -235,6 +239,62 @@ int main() {
         std::ifstream in(root / "pv2p.bin", std::ios::binary);
         std::vector<char> got((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         assert(got.size() == 6000 && !memcmp(got.data(), data, 4000) && !memcmp(got.data() + 5000, data, 1000));
+    }
+    // A playlist (.m3u) as the image, and CHANGE_DISC (0x1B): the handle and
+    // the read-only views stay and show the other disc.
+    {
+        std::ofstream d(root / "g/Second.bin", std::ios::binary);
+        for (uint32_t s = 0; s < 30; ++s)
+            for (uint32_t i = 0; i < 2352; ++i) d.put(char(pattern(s, i, 0x80)));
+        d.close();
+        std::ofstream(root / "g/second.cue") << "FILE \"Second.bin\" BINARY\r\n  TRACK 01 MODE2/2352\r\n    INDEX 01 00:00:00\r\n";
+        std::string cmd = "python3 -I ps1-mmce/tools/mmce_disc.py pack '" + (root / "g/second.cue").string() + "' -o '" +
+                          (root / "g/second.mmcd").string() + "' > /dev/null";
+        assert(std::system(cmd.c_str()) == 0);
+        std::ofstream(root / "g/all.m3u", std::ios::binary)
+            << "\xef\xbb\xbf# two discs, one that is missing\r\n\r\ngame.mmcd\r\nsecond.mmcd\r\nmissing.mmcd\r\n";
+        std::ofstream(root / "g/none.m3u") << "# nothing\n";
+        uint8_t v = 0xff, result = 0xff, byte[16];
+        uint32_t n = 0;
+        auto shown = [&](uint8_t tag) {   // sector 5, through the disc and through its view
+            assert(pv2_disc_read(&bus, 1, h, 5, 1, out) == 0);
+            for (uint32_t i = 0; i < 2048; ++i) assert(out[i] == pattern(5, 24 + i, tag));
+            assert(mmce_fs_read_at(&bus, 1, v, 5 * 2352, byte, 16, &n, &result) == 0 && result == 0 && n == 16);
+            for (uint32_t i = 0; i < 16; ++i) assert(byte[i] == pattern(5, i, tag));
+        };
+        assert(pv2_disc_open(&bus, 1, "g/none.m3u", &h) != 0);
+        assert(pv2_disc_open(&bus, 1, "g/game.mmcd", &h) == 0);   // one image: a list of one disc
+        assert(pv2_disc_change(&bus, 1, h, 1) == 0 && pv2_disc_change(&bus, 1, h, MMCE_FS_DISC_NEXT) == 0);
+        assert(pv2_disc_change(&bus, 1, h, 2) == (0x100 | 14));
+        assert(pv2_disc_close(&bus, 1, h) == 0);
+        assert(pv2_disc_open(&bus, 1, "g/all.m3u", &h) == 0);
+        assert(mmce_fs_open_disc_blob(&bus, 1, h, "SECT", MMCE_FS_BLOB_READ, &v, &result) == 0 && result == 0);
+        shown(0);
+        assert(pv2_disc_change(&bus, 1, h, MMCE_FS_DISC_NEXT) == 0);
+        shown(0x80);
+        assert(pv2_disc_toc(&bus, 1, h, 0, &a, &b, &lba) == 0 && a == 1 && b == 1 && lba == 30);
+        assert(pv2_disc_change(&bus, 1, h, 2) == 0);             // the same disc again
+        shown(0x80);
+        assert(pv2_disc_change(&bus, 1, h, 3) == (0x100 | 6));   // its image is gone: the old disc stays
+        shown(0x80);
+        assert(pv2_disc_change(&bus, 1, h, 4) == (0x100 | 14));
+        assert(pv2_disc_change(&bus, 1, uint8_t(h + 1), 1) == (0x100 | MMCE_FS_RESULT_BAD_HANDLE));
+        assert(pv2_disc_change(&bus, 1, h, 1) == 0);
+        shown(0);
+        // Not while a blob of the disc is being written.
+        uint8_t w = 0xff;
+        assert(mmce_fs_open_disc_blob(&bus, 1, h, "PV2I", MMCE_FS_BLOB_REPLACE, &w, &result) == 0 && result == 0);
+        assert(pv2_disc_change(&bus, 1, h, 2) == (0x100 | MMCE_FS_RESULT_ACCESS));
+        assert(pv2_disc_close(&bus, 1, h) == 0);
+        // After the last disc the first one.
+        std::ofstream(root / "g/all.m3u") << "game.mmcd\nsecond.mmcd";
+        assert(pv2_disc_open(&bus, 1, "g/all.m3u", &h) == 0);
+        assert(mmce_fs_open_disc_blob(&bus, 1, h, "SECT", MMCE_FS_BLOB_READ, &v, &result) == 0 && result == 0);
+        for (int k = 0; k < 4; ++k) {
+            assert(pv2_disc_change(&bus, 1, h, MMCE_FS_DISC_NEXT) == 0);
+            shown(k & 1 ? 0 : 0x80);
+        }
+        assert(pv2_disc_close(&bus, 1, h) == 0);
     }
     // Control commands: game ID (echo checked by the client) and ping.
     assert(pv2_set_game_id(&bus, 1, "cdrom:\\SLPS_009.50;1") == 0);

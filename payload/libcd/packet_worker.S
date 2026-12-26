@@ -29,17 +29,26 @@ worker_bios_dequeue:
 .globl worker_invoke_callback
 .ent worker_invoke_callback
 worker_invoke_callback:
- addiu $sp,$sp,-24
+ /* The CdlLOC sample code reads a sector's 12-byte header into 8 bytes of
+    stack, over the $s0 it saved there: the game's callback comes back with a
+    destroyed $s0 and the original library does not mind. */
+ addiu $sp,$sp,-32
  sw $ra,16($sp)
  sw $gp,20($sp)
+ sw $s0,24($sp)
+ sw $s1,28($sp)
  move $t9,$a0
  move $a0,$a1
  lui $gp,%hi(mmce_game_gp)
  lw $gp,%lo(mmce_game_gp)($gp)
+.globl pv2_invoke_call
+pv2_invoke_call: /* with PV2_NEED_THREADS the launcher writes a call of pv2_thread_call here */
  jalr $t9
  move $a1,$a2
  lw $ra,16($sp)
  lw $gp,20($sp)
+ lw $s0,24($sp)
+ lw $s1,28($sp)
  jr $ra
- addiu $sp,$sp,24
+ addiu $sp,$sp,32
 .end worker_invoke_callback

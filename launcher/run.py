@@ -21,10 +21,9 @@ PV2 = pathlib.Path(__file__).resolve().parents[1]   # this repository (any folde
 ROOT = PV2.parent                                     # its parent: ps1-mmce, pcsx-redux beside it
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(PV2 / 'tools'))
-sys.path.insert(0, str(ROOT / 'ps1-cd-harness'))
 import boot_exe  # noqa: E402
-import catalog  # noqa: E402
 import disc_exes  # noqa: E402
+import disc_zip  # noqa: E402
 
 
 def module_specs(archive, boot_exe_bytes, layout_tool, out):
@@ -89,12 +88,12 @@ def main():
         card.mkdir(parents=True)
     (out / 'sd-card1').mkdir()
     with zipfile.ZipFile(a.archive) as z:
-        idx = catalog.zip_index(z)
+        idx = disc_zip.zip_index(z)
         cues = [i for k, i in idx.items() if k.endswith('.cue')]
         if len(cues) != 1:
             raise SystemExit('need exactly one CUE')
         cue = z.read(cues[0])
-        files, _ = catalog.cue_files(catalog.decode_cue(cue))
+        files, _ = disc_zip.cue_files(disc_zip.decode_cue(cue))
         # Track files are extracted once into a cache next to the run
         # directories and hard-linked into the run's source directory (the
         # optical reference run and the monitor read them there).
@@ -106,7 +105,7 @@ def main():
         extra = [i for k, i in idx.items() if k.endswith(('.sbi', '.lsd')) and
                  pathlib.PurePosixPath(i.filename).stem == stem]
         crcs = []
-        members = [(pathlib.PurePosixPath(n).name, catalog.zip_member(idx, catalog.archive_path(cues[0].filename, n)))
+        members = [(pathlib.PurePosixPath(n).name, disc_zip.zip_member(idx, disc_zip.archive_path(cues[0].filename, n)))
                    for n in files] + [(pathlib.PurePosixPath(i.filename).name, i) for i in extra]
         for name, info in members:
             crcs.append(info.CRC)
@@ -175,14 +174,14 @@ def main():
     addr, scratch = place.place(meta, need, [(int(a, 16), int(b, 16)) for a, b in lay['ranges']], extra)
     where = 'libcd area'
     if addr is None:
-        addr, scratch = place.place(meta, need, [(0x801f0000, 0x801f8000)], extra)
+        addr, scratch = place.place(meta, need, [(0x801f0c00, 0x801f8000)], extra)
         where = 'high RAM fallback'
     if addr is None:   # the mirror only feeds the monitor's checks
         addr, scratch, where = {}, 0, 'not mirrored'
     hooks = meta['hooks']
     at = lambda sym: place.address(meta, addr, sym) if addr else 0
     resident = min(addr.values()) if addr else 0
-    text = catalog.decode_cue(cue)
+    text = disc_zip.decode_cue(cue)
     mode = 'MODE1/2048' if 'MODE1/2048' in text.upper() else ('MODE1/2352' if 'MODE1/2352' in text.upper() else 'MODE2/2352')
     stride, offset = (2048, 0) if mode == 'MODE1/2048' else (2352, 16 if mode == 'MODE1/2352' else 24)
     entry = struct.unpack_from('<I', exe, 0x10)[0]
@@ -198,7 +197,7 @@ def main():
 ''' % (json.dumps(str(src / pathlib.PurePosixPath(files[0]).name)), stride, offset, entry, resident,
        at('mmce_config'), at(hooks['CdRead']), at(hooks['CdControl']),
        at(hooks['CdControlF']), at(hooks['CdControlB']), at(hooks['CdReadSync']),
-       at(hooks['CdSync']), at('current_lba'), hz,
+       at(hooks['CdSync']), at('cd_state'), hz,
        int(a.seconds * hz), os.environ.get('PV2_WATCH', 'nil'), at('cd_idle_poll_thunk') if idle else 0, at('pv2_idle_stats') if idle else 0, vsync_fn, vsync_counter,
        ', '.join('{0x%s, "%s"}' % (pc, nm) for pc, nm in lay['calls']), a.vram_every,
        ', '.join('{ name = %s, pc = 0x%08x, words = { %s }, sites = { %s } }' % (
@@ -213,11 +212,8 @@ def main():
     elif a.subdir:  # the host menu's request: slot 1 (sd-card2), CUE path on that card
         path = '%s/%s' % (a.subdir, image_file)
         (out / 'request.lua').write_text('return { slot = 1, cue = %s }\n' % json.dumps(path))
-    template = PV2 / 'tools/redux-template'   # Redux settings + UI shaders
+    template = PV2 / 'tools/redux-template'   # Redux settings
     profile = json.loads((template / 'pcsx.json').read_text())
-    for name in ('offscreen.frag', 'offscreen.vert',
-                 'offscreen.lua', 'output.frag', 'output.vert', 'output.lua'):
-        shutil.copyfile(template / name, out / name)
     redux = ROOT / 'pcsx-redux/pcsx-redux'
     bios = pathlib.Path(a.bios) if a.bios else ROOT / 'pcsx-redux/src/mips/openbios/openbios.bin'
     launcher = pathlib.Path(a.suite or a.launcher or HERE / 'build/PV2-MMCE-LAUNCHER.EXE')

@@ -6,8 +6,12 @@ on:
   workflow_dispatch:
 
 env:
-  # Dependency ref (public repository, checked out without credentials).
-  PS1_MMCE_REF: v1.0.0
+  # Tags of the projects it is built with (public repositories, checked out without credentials).
+  PS1_MMCE_REF: v1.1.0
+  PS1_EXE_LOADER_REF: v1.0.0
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -21,14 +25,86 @@ jobs:
           repository: sd2psXtd/ps1-mmce
           ref: ${{ env.PS1_MMCE_REF }}
           path: ps1-mmce
-      - name: Build and test in Docker
-        run: |
-          docker build -t mmce-game-patcher-builder ps1-mmce-patcher
-          docker run --rm -v "$GITHUB_WORKSPACE:/work" -w /work/ps1-mmce-patcher mmce-game-patcher-builder
+      - uses: actions/checkout@v4
+        with:
+          repository: sd2psXtd/ps1-exe-loader
+          ref: ${{ env.PS1_EXE_LOADER_REF }}
+          path: ps1-exe-loader
+      - name: A tag must fit the version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: test "$GITHUB_REF_NAME" = "v$(cat ps1-mmce-patcher/VERSION)"
+      - name: Build and test in the container
+        run: ps1-mmce-patcher/build.sh all test check dist
       - uses: actions/upload-artifact@v4
         with:
-          name: mmce-game-patcher
+          name: dist
+          path: ps1-mmce-patcher/build/dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: maps
           path: |
-            ps1-mmce-patcher/launcher/build/loader.bin
-            ps1-mmce-patcher/launcher/build/PV2PAYLD.BIN
             ps1-mmce-patcher/launcher/build/loader.map
+            ps1-mmce-patcher/build/menu/*.map
+
+  # The companion app as a program that needs no Python.
+  app:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-14, name: mmce-companion-macos }
+          - { os: ubuntu-22.04, name: mmce-companion-linux }
+          - { os: windows-2022, name: mmce-companion-windows.exe }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: ps1-mmce-patcher
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ps1-mmce-patcher
+      - uses: actions/checkout@v4
+        with:
+          repository: sd2psXtd/ps1-mmce
+          ref: ${{ env.PS1_MMCE_REF }}
+          path: ps1-mmce
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - run: python app/tests/app_test.py ../dist/mmce-companion.pyz
+      - run: python -m pip install pyinstaller==6.*
+      - run: python tools/mkapp.py out --standalone --sdk ../ps1-mmce --launcher ../dist/mmce-launcher.exe
+      - name: It has to start
+        run: |
+          cd out && mv mmce-companion* '${{ matrix.name }}' && ./'${{ matrix.name }}' --help
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: ps1-mmce-patcher/out/${{ matrix.name }}
+
+  # A tag vVERSION: a draft release with all files.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, app]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+      - name: Create the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir out && cp files/dist/* files/mmce-companion-*/* out/
+          (cd out && rm SHA256SUMS && sha256sum * > SHA256SUMS)
+          awk '/^## /{n++} n==1' CHANGELOG.md > notes.md
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "MMCE Game Patcher ${GITHUB_REF_NAME#v}" --notes-file notes.md out/*

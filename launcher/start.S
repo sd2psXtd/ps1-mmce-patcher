@@ -25,12 +25,3 @@ bios_flush_cache:
  li $t2,0xa0
  jr $t2
  nop
-.globl start_game
-start_game:
- move $t9,$a0
- move $gp,$a1
- move $sp,$a2
- move $fp,$zero
- move $ra,$zero
- jr $t9
- nop

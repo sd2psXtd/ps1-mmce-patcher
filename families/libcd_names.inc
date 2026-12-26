@@ -18,6 +18,7 @@ const char *const pv2_libcd_name_text[PV2_LIBCD_NAMES] = {
     "CD_shell",
     "CD_sync",
     "CD_vol",
+    "CDcw_98",
     "CdComstr",
     "CdControl",
     "CdControlB",

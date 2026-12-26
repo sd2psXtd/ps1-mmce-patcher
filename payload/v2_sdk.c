@@ -16,15 +16,17 @@
 #include "pv2_stub.h"
 #include "pv2_event.h"
 #include <stdint.h>
+#include "libcd/hooks.h"
+#ifdef MMCE_STREAM
+void cd_stream_play(int track);                                /* v2_stream.c */
+#endif
 
 /* Stubs served by this file (pv2_stub.h). */
 PV2_STUB(CdInit, cd_init)
 PV2_STUB(CdControl, cd_control)
 PV2_STUB(CdControlF, cd_control_f)
 PV2_STUB(CdControlB, cd_control_b)
-#ifndef PV2_NO_SILENT_CDDA
 PV2_STUB(CdPlay, pv2_cd_play)
-#endif
 PV2_STUB(CdMode, pv2_cd_mode)
 PV2_STUB(CdLastCom, pv2_cd_last_com)
 PV2_STUB(CdLastPos, pv2_cd_last_pos)
@@ -39,20 +41,23 @@ PV2_STUB(CdIntstr, pv2_cd_intstr)
 typedef void (*pv2_cd_callback)(int, uint8_t *);
 
 int poc_cd_control(uint8_t cmd, const uint8_t *param, uint8_t *result);
-int poc_cd_control_f(uint8_t cmd, const uint8_t *param);
-int poc_cd_control_b(uint8_t cmd, const uint8_t *param, uint8_t *result);
 int poc_cd_init(void);
 uint8_t cd_command_status(void);
+void cd_make_status(uint8_t *to, int error);
+void cd_copy_reply(uint8_t *to, const uint8_t *from);
 
 static uint8_t last_command, mode;
-static uint8_t last_position[4];
-static pv2_cd_callback sync_callback, ready_callback;
+static uint8_t last_position[4] __attribute__((aligned(4)));
+pv2_cd_callback pv2_sync_callback;   /* in the place of the program's own CD_cbsync, if it sets that itself (launcher) */
+#define sync_callback pv2_sync_callback
+static pv2_cd_callback ready_callback;
 static void (*data_callback)(void);
 static volatile int in_callback;
 
 #ifdef PV2_DEBUG
 volatile uint32_t pv2_cmd_log[4], pv2_cmd_count;   /* cmd | param0 << 8 | accepted << 16 */
 #endif
+enum { POSITION = 1 << 3 | 1 << 6 | 3 << 0x15 | 1 << 0x1b };   /* commands that take one: Play, reads, seeks */
 static void record(uint8_t cmd, const uint8_t *param, int accepted) {
 #ifdef PV2_DEBUG
     pv2_cmd_log[pv2_cmd_count++ & 3u] = cmd | (param ? (uint32_t)param[0] << 8 : 0xff00u) | ((uint32_t)!!accepted << 16);
@@ -60,8 +65,9 @@ static void record(uint8_t cmd, const uint8_t *param, int accepted) {
     last_command = cmd;
     if (!accepted || !param) return;
     if (cmd == 0x0e) mode = param[0];                       /* CdlSetmode */
-    if (cmd == 0x02)                                         /* CdlSetloc */
-        for (unsigned i = 0; i < 3; ++i) last_position[i] = param[i];
+    /* A position with any other command goes ahead of it as a Setloc of its own (O.D.T. seeks, and goes on from CdLastPos). */
+    if ((unsigned)(POSITION | 1 << 2) >> (cmd & 31u) & 1u)
+        __builtin_memcpy(last_position, param, 4);
 }
 
 /* A command issued from inside the sync callback (Legend of Legaia chains
@@ -96,6 +102,8 @@ static void run_queued(pv2_invoke_fn invoke) {
     nested_status = 0;
     in_callback = 0;
 }
+/* CD_flush drops what the drive reported and nobody took. */
+void pv2_sdk_forget(void) { nested_status = 0; }
 void pv2_sdk_deliver(pv2_invoke_fn invoke) {
     if (nested_status && !in_callback) run_queued(invoke);
 }
@@ -103,38 +111,26 @@ void pv2_sdk_queue_complete(int status) {
 #ifdef PV2_DEBUG
     ++pv2_dbg_queued;
 #endif
-    if (!sync_callback) return;
     for (unsigned i = 0; i < 8; ++i) nested_result[i] = 0;
     nested_result[0] = cd_command_status();
     nested_status = status;
+    last_command = 9;   /* CdlPause, which CdLastCom tells the sync callback */
 }
 /* The queued completion carries the command's whole result (GetTN, GetTD,
  * GetlocL/P, GetID ...), as the drive's interrupt delivers it to the sync
  * callback: Gran Turismo 2 issues GetTD by CdControlF and sizes its reads
- * from the result its callback receives (it read 0 and never finished). */
+ * from the result its callback receives (it read 0 and never finished).
+ * Queued without a callback too: Parasite Eve II sets its callback right
+ * after the command. Whoever is registered at the delivery gets it. */
 static void complete_deferred(int accepted, const uint8_t *result) {
-    if (!sync_callback) return;
-    for (unsigned i = 0; i < 8; ++i) nested_result[i] = result ? result[i] : 0;
-    if (!result) nested_result[0] = cd_command_status();
+    cd_copy_reply(nested_result, result);
     nested_status = accepted ? 2 : 5;
 }
 static void complete(int accepted, uint8_t *result) {
-    uint8_t local[8];
     pv2_cd_callback cb = sync_callback;
     if (!cb) return;
-    if (!result) {
-        for (unsigned i = 0; i < 8; ++i) local[i] = 0;
-        local[0] = cd_command_status();
-        result = local;
-    }
-    int status = accepted ? 2 /* CdlComplete */ : 5 /* CdlDiskError */;
-    if (in_callback) {
-        for (unsigned i = 0; i < 8; ++i) nested_result[i] = result[i];
-        nested_status = status;
-        return;
-    }
     in_callback = 1;
-    cb(status, result);
+    cb(accepted ? 2 /* CdlComplete */ : 5 /* CdlDiskError */, result);
     in_callback = 0;
     if (nested_status) run_queued(0);
 }
@@ -176,82 +172,88 @@ int cd_init(void) {
     ready_callback = 0;
     data_callback = 0;
     last_command = mode = 0;
-    for (unsigned i = 0; i < 4; ++i) last_position[i] = 0;
-    return poc_cd_init();
+    __builtin_memset(last_position, 0, 4);
+    const int done = poc_cd_init();
+    /* libcd's CdInit goes deep and leaves mostly zeros below the caller's stack. A movie player
+     * reads a local variable there that it never set (X-Men vs. Street Fighter): zeros here too. */
+    __asm__ volatile(".set push\n\t.set noreorder\n\taddiu $t0,$sp,-256\n1:\tsw $zero,0($t0)\n\taddiu $t0,$t0,4\n\tbne $t0,$sp,1b\n\tnop\n\t.set pop" ::: "$8", "memory");
+    return done;
 }
 
-/* Silent CD-DA: the image has no audio path, so audio commands succeed
- * without sound (status "playing" while Play is active) instead of failing,
- * and CdPlay keeps its track list and index. Positions do not advance yet. */
-static uint8_t audio_playing;
-static int audio_command(uint8_t cmd, uint8_t *result) {
-    switch (cmd) {
-    case 0x03: case 0x04: case 0x05: audio_playing = 1; break;   /* Play, Forward, Backward */
-    case 0x08: case 0x09: audio_playing = 0; return 0;            /* Stop/Pause: also the backend's */
-    case 0x0b: case 0x0c: case 0x0d: break;                       /* Mute, Demute, Setfilter */
-    default: return 0;
-    }
-    if (result) { for (unsigned i = 0; i < 8; ++i) result[i] = 0; result[0] = audio_playing ? 0x82 : 0x02; }
-    return 1;
-}
+/* CdPlay's list: libcd goes to the next track when the drive has come to the end of one (cd_stream_audio). */
+const int *pv2_play_list;
+static uint8_t play_again;
 static int play_index = -1;
+int pv2_play_next(void) {   /* 0: that was all */
+    int track = pv2_play_list[++play_index];
+    if (!track && play_again) track = pv2_play_list[play_index = 0];
+    if (!track) { pv2_play_list = 0; play_index = -1; }
+    return track;
+}
 int pv2_cd_play(int play_mode, const int *tracks, int offset) {
     if (play_mode == 3) return play_index;
-    if (play_mode == 0) { audio_playing = 0; play_index = -1; return play_index; }
+    pv2_play_list = 0; cd_playing = 0; play_index = -1;
+    if (play_mode == 0) return play_index;
     int count = 0;
     while (tracks && count < 99 && tracks[count]) ++count;
-    if (!count) { play_index = -1; return -1; }
+    if (!count) return -1;
     play_index = offset >= 0 && offset < count ? offset : 0;
-    mode = 0x05; last_command = 0x03; audio_playing = 1;
+    play_again = play_mode == 2; pv2_play_list = tracks;
+    mode = 0x05; last_command = 0x03;
+#ifdef MMCE_STREAM
+    cd_stream_play(tracks[play_index]);
+#endif
+    cd_playing = CD_AUDIO;
     return play_index;
 }
-static int audio_wrapped(uint8_t cmd, const uint8_t *param, uint8_t *result) {
-#ifdef PV2_NO_SILENT_CDDA   /* diagnostic build: audio commands fail as before */
-    (void)cmd; (void)param; (void)result; (void)audio_command;
-    return 0;
-#endif
-    uint8_t local[8];
-    if (!audio_command(cmd, result ? result : local)) return 0;
-    record(cmd, param, 1);
-    complete(1, result ? result : local);
-    return 1;
-}
 
-int cd_control(uint8_t cmd, const uint8_t *param, uint8_t *result) {
+/* libcd waits for the command before, whose completion is reported then. Not so if this one has a position: libcd sends
+ * Setloc first, with no callback set. That matters after a command that takes the drive a while: Blast Radius
+ * pauses in its ready callback and seeks at once, and took the end of the Pause for that of its CdlSeekL. */
+int cd_sync(int mode, uint8_t *result);
+enum { SLOW = 7 << 8 | 3 << 0x15 };   /* Stop, Pause, Init, seeks */
+static __attribute__((noinline)) int issue(uint8_t cmd, const uint8_t *param, uint8_t *result) {
+    if (param && (unsigned)POSITION >> (cmd & 31u) & (unsigned)SLOW >> (last_command & 31u) & 1u) nested_status = 0;
     pv2_sdk_deliver(0);
-    if (audio_wrapped(cmd, param, result)) return 1;
-    int ok = poc_cd_control(cmd, param, result);
+    const int ok = poc_cd_control(cmd, param, result);
     record(cmd, param, ok);
-    complete(ok, result);
     return ok;
 }
-int cd_control_f(uint8_t cmd, const uint8_t *param) {
-    uint8_t result[8];
-    pv2_sdk_deliver(0);
-    for (unsigned i = 0; i < 8; ++i) result[i] = 0;
-    if (audio_wrapped(cmd, param, result)) return 1;
-    int ok = poc_cd_control(cmd, param, result);
-    record(cmd, param, ok);
-    if (in_callback) complete(ok, result); else complete_deferred(ok, result);
+/* CdControl returns when the drive has understood; what takes it a while is reported when it is done, to a callback that
+ * the program may set, or a flag that it may clear, only after the call (Tilt! seeks). CdControlB waits for that, CdControlF
+ * for nothing. */
+enum { CONTROL, WAIT, FORGET };
+static __attribute__((noinline)) int control(uint8_t cmd, const uint8_t *param, uint8_t *result, unsigned how) {
+    uint8_t own[8];                         /* every command fills it */
+    if (!result) result = own;
+    int ok = issue(cmd, param, result);
+    if (ok && how == WAIT) ok = cd_sync(0, result) == 2;
+#ifdef MMCE_PACKET_WORKER   /* else nobody delivers it to a program that waits */
+    if (how == CONTROL) how = (unsigned)SLOW >> (cmd & 31u) & 1u ? FORGET : CONTROL;
+#endif
+    if (how == FORGET || in_callback) complete_deferred(ok, result); else complete(ok, result);
     return ok;
 }
-int cd_control_b(uint8_t cmd, const uint8_t *param, uint8_t *result) {
-    pv2_sdk_deliver(0);
-    if (audio_wrapped(cmd, param, result)) return 1;
-    int ok = poc_cd_control_b(cmd, param, result);
-    record(cmd, param, ok);
-    complete(ok, result);
-    return ok;
-}
+int cd_control(uint8_t cmd, const uint8_t *param, uint8_t *result) { return control(cmd, param, result, CONTROL); }
+int cd_control_b(uint8_t cmd, const uint8_t *param, uint8_t *result) { return control(cmd, param, result, WAIT); }
+int cd_control_f(uint8_t cmd, const uint8_t *param) { return control(cmd, param, 0, FORGET); }
 
 int pv2_cd_mode(void) { return mode; }
+/* libcd's CdRead sets the drive's mode, with whole sectors (0x20) whatever the program asks for, unless it is that already.
+ * CdMode tells, and the drive stays that way: Tobal 2 finds its own speed bit there after a CdSearchFile, else it
+ * waits for three pictures, which it does not count yet. */
+int pv2_read_mode(unsigned value) {
+    value |= 0x20u;
+    if (value == mode) return 0;
+    mode = (uint8_t)value;
+    return poc_cd_control(0x0e, &mode, 0);
+}
 int pv2_cd_last_com(void) { return last_command; }
 uint8_t *pv2_cd_last_pos(void) { return last_position; }
 void pv2_cd_flush(void) { }
 int pv2_cd_reset(int how) {
     (void)how;
     cd_init();
-    last_command = 0; mode = 0;
     return 1;
 }
 pv2_cd_callback pv2_cd_sync_callback(pv2_cd_callback cb) {

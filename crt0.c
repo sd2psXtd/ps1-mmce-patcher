@@ -1,21 +1,21 @@
 /* SPDX-License-Identifier: MIT */
 #include "crt0.h"
+#include "load_word.h"
 
 #define MAX_STEPS 96u
 
-static uint32_t word_at(const uint8_t *text, uint32_t base, uint32_t size, uint32_t a, int *ok) {
-    if (a < base || a - base > size - 4u || (a & 3u)) { *ok = 0; return 0; }
-    const uint8_t *p = text + (a - base);
-    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+static uint32_t word_at(const pv2_image *im, uint32_t a, int *ok) {
+    if (a < im->base || a - im->base > im->size - 4u || (a & 3u)) { *ok = 0; return 0; }
+    return load(image_at(im, a));
 }
 
-int pv2_crt0_analyse(const uint8_t *text, uint32_t base, uint32_t size, uint32_t entry, struct pv2_crt0 *out) {
+int pv2_crt0_analyse(const pv2_image *im, uint32_t entry, struct pv2_crt0 *out) {
     uint32_t v[32] = {0}, known = 1u; /* bit r: v[r] is a known constant; $zero always */
     int jal_seen = 0;
-    if (size < 4u) return -1;
+    if (im->size < 4u) return -1;
     for (uint32_t step = 0, pc = entry; step < MAX_STEPS; ++step, pc += 4u) {
         int ok = 1;
-        uint32_t w = word_at(text, base, size, pc, &ok);
+        uint32_t w = word_at(im, pc, &ok);
         if (!ok) return -1;
         uint32_t op = w >> 26, rs = (w >> 21) & 31u, rt = (w >> 16) & 31u, rd = (w >> 11) & 31u;
         uint32_t imm = w & 0xffffu, simm = (uint32_t)(int32_t)(int16_t)imm;
@@ -53,7 +53,7 @@ int pv2_crt0_analyse(const uint8_t *text, uint32_t base, uint32_t size, uint32_t
         else if (op == 0x0a) { dst = rt; value = (int32_t)v[rs] < (int32_t)simm; value_known = ks; } /* slti */
         else if (op == 0x23) {                                                                   /* lw */
             dst = rt;
-            if (ks) { int in = 1; value = word_at(text, base, size, v[rs] + simm, &in); value_known = in; }
+            if (ks) { int in = 1; value = word_at(im, v[rs] + simm, &in); value_known = in; }
         } else if (op >= 0x20 && op <= 0x26) { dst = rt; value_known = 0; }                      /* other loads */
         else if (op >= 0x28 && op <= 0x2e) { /* stores: memory not tracked (BSS is cleared) */ }
         else if (op == 0x10 || op == 0x12) { dst = rt; value_known = 0; }                        /* cop moves */
@@ -91,15 +91,12 @@ static uint32_t high_ref_fold(uint32_t a) {
 
 uint32_t pv2_high_refs(const uint8_t *text, uint32_t size, uint32_t lo, uint32_t hi_end) {
     uint32_t words = size / 4u, found = 0;
-    for (uint32_t i = 0; i < words; ++i) {
-        uint32_t w = (uint32_t)text[4u * i] | (uint32_t)text[4u * i + 1u] << 8 |
-                     (uint32_t)text[4u * i + 2u] << 16 | (uint32_t)text[4u * i + 3u] << 24;
-        if ((w >> 26) != 0x0fu) continue;                               /* lui */
+    for (uint32_t i = 0; (i = next_lui(text, i, words, lo, hi_end)) < words; ++i) {
+        uint32_t w = load(text + 4u * i);
         uint32_t rt = (w >> 16) & 31u, hi = (w & 0xffffu) << 16;
         int combined = 0;
         for (uint32_t j = i + 1u; j < words && j <= i + 6u; ++j) {
-            uint32_t x = (uint32_t)text[4u * j] | (uint32_t)text[4u * j + 1u] << 8 |
-                         (uint32_t)text[4u * j + 2u] << 16 | (uint32_t)text[4u * j + 3u] << 24;
+            uint32_t x = load(text + 4u * j);
             uint32_t op = x >> 26, rs = (x >> 21) & 31u, xt = (x >> 16) & 31u, a = 0;
             int use = 0;
             if (rs == rt && (op == 0x09u || (op >= 0x20u && op <= 0x2eu))) {  /* addiu, load, store */
@@ -123,22 +120,36 @@ uint32_t pv2_high_refs(const uint8_t *text, uint32_t size, uint32_t lo, uint32_t
     return found;
 }
 
-enum pv2_stack_window_status pv2_stack_window(const uint8_t *text, uint32_t base, uint32_t size,
+/* What a program's stack may take: its two largest frames (addiu sp,sp,-n, given back within 64 KiB) and 4 KiB, 8 KiB at least.
+ * Six hundred boot programs of the corpus ask for more than that (Tekken 2 has two frames of 30 KiB). */
+static uint32_t stack_margin(const pv2_image *im) {
+    uint32_t words = image_stored(im) / 4u, first = 0, second = 0;
+    for (uint32_t i = 0; i < words; ++i) {
+        uint32_t n = 0x27be0000u - load(im->bytes + 4u * i), j = i;
+        if (n > 0x8000u || n & 7u || n <= second) continue;
+        while (++j < words && j < i + 0x4000u && load(im->bytes + 4u * j) != 0x27bd0000u + n) { }
+        if (j == words || j == i + 0x4000u) continue;
+        if (n > first) { second = first; first = n; } else second = n;
+    }
+    return first + second > 0x1000u ? first + second + 0x1000u : 0x2000u;
+}
+
+enum pv2_stack_window_status pv2_stack_window(const pv2_image *im,
                                                uint32_t entry, int module, struct pv2_stack_window *out) {
-    const uint32_t stack_margin = 0x2000u, launcher_stack_low = 0x801fd000u;
+    const uint32_t launcher_stack_low = 0x801fd000u;
     struct pv2_crt0 c;
     *out = (struct pv2_stack_window){0};
-    if (pv2_crt0_analyse(text, base, size, entry, &c)) return PV2_STACK_WINDOW_UNKNOWN_CRT0;
+    if (pv2_crt0_analyse(im, entry, &c)) return PV2_STACK_WINDOW_UNKNOWN_CRT0;
     out->heap_end = c.heap_end;
     out->sp = c.sp;
-    uint32_t lo = (c.heap_end + 15u) & ~15u, hi = c.sp - stack_margin;
-    if (c.sp < stack_margin + lo || lo < base + size) return PV2_STACK_WINDOW_NO_RESERVE;
+    uint32_t margin = stack_margin(im), lo = (c.heap_end + 15u) & ~15u, hi = c.sp - margin;
+    if (c.sp < margin + lo || lo < im->base + im->size) return PV2_STACK_WINDOW_NO_RESERVE;
     if (!module) {
         if (lo < PV2_STACK_WINDOW_BASE) lo = PV2_STACK_WINDOW_BASE;
         if (hi > launcher_stack_low) hi = launcher_stack_low;
     }
     if (hi > lo + PV2_STACK_WINDOW_STAGE) hi = lo + PV2_STACK_WINDOW_STAGE;
-    out->reference = pv2_high_refs(text, size, lo, c.sp - 0x1000u);
+    out->reference = pv2_high_refs(im->bytes, image_stored(im), lo, c.sp - 0x1000u);
     if (out->reference) return PV2_STACK_WINDOW_GAME_REFERENCE;
     if (hi <= lo + 64u) return PV2_STACK_WINDOW_TOO_SMALL;
     out->start = lo;

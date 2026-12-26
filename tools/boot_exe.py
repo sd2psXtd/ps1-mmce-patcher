@@ -16,6 +16,7 @@ import re
 import sys
 import zipfile
 
+import disc_zip
 
 MAX_EXE = 2 * 1024 * 1024
 
@@ -84,16 +85,12 @@ def lookup(track, path):
 
 
 def open_track(archive):
-    # Disc archives need the ps1-cd-harness checkout beside this repository;
-    # exe_text() does not.
-    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'ps1-cd-harness'))
-    import catalog  # noqa: E402
     z = zipfile.ZipFile(archive)
-    idx = catalog.zip_index(z)
+    idx = disc_zip.zip_index(z)
     cues = [info for key, info in idx.items() if key.endswith('.cue')]
     if len(cues) != 1:
         raise ValueError('expected one CUE, found %d' % len(cues))
-    cue = catalog.decode_cue(z.read(cues[0]))
+    cue = disc_zip.decode_cue(z.read(cues[0]))
     current = chosen = mode = None
     index01 = None
     for line in cue.splitlines():
@@ -110,7 +107,7 @@ def open_track(archive):
             index01 = int(m[1]) * 4500 + int(m[2]) * 75 + int(m[3])
     if chosen is None or index01 is None:
         raise ValueError('no data track INDEX 01')
-    info = catalog.zip_member(idx, catalog.archive_path(cues[0].filename, chosen))
+    info = disc_zip.zip_member(idx, disc_zip.archive_path(cues[0].filename, chosen))
     return z, Track(z.open(info), mode, index01)
 
 

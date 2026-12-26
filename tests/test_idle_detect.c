@@ -12,17 +12,17 @@ static int synthetic(void) {
     static uint8_t text[1024];
     struct pv2_idle_site s = {0, 0, 0};
     memset(text, 0, sizeof text);
-    assert(pv2_find_vsync_idle(text, 0x80011000u, sizeof text, &s) == 0);     /* all zero */
-    assert(pv2_find_vsync_idle(text, 0x80011000u, 0x40u, &s) == 0);           /* too short */
+    assert(pv2_find_vsync_idle(&(pv2_image){.bytes = text, .size = sizeof text, .base = 0x80011000u}, &s) == 0);     /* all zero */
+    assert(pv2_find_vsync_idle(&(pv2_image){.bytes = text, .size = 0x40u, .base = 0x80011000u}, &s) == 0);           /* too short */
     for (unsigned i = 0; i < sizeof text / 4; ++i)                             /* prologues only */
         put(text + 4 * i, 0x27bdffe0u);
-    assert(pv2_find_vsync_idle(text, 0x80011000u, sizeof text, &s) == 0);
+    assert(pv2_find_vsync_idle(&(pv2_image){.bytes = text, .size = sizeof text, .base = 0x80011000u}, &s) == 0);
     uint32_t x = 0x12345678u;                                                  /* noise */
     for (unsigned i = 0; i < sizeof text / 4; ++i) {
         x = x * 1664525u + 1013904223u;
         put(text + 4 * i, i % 32 ? x : 0x27bd0000u | (x & 0xffffu));
     }
-    assert(pv2_find_vsync_idle(text, 0x80011000u, sizeof text, &s) == 0);
+    assert(pv2_find_vsync_idle(&(pv2_image){.bytes = text, .size = sizeof text, .base = 0x80011000u}, &s) == 0);
     assert(s.hook == 0 && s.function == 0 && s.counter == 0);
     puts("idle detect synthetic tests passed");
     return 0;
@@ -37,7 +37,7 @@ int main(int argc, char **argv) {
     uint32_t size = exe[28] | exe[29] << 8 | exe[30] << 16 | (uint32_t)exe[31] << 24;
     if (size > n - 2048) size = (uint32_t)(n - 2048);
     struct pv2_idle_site s = {0, 0, 0};
-    int r = pv2_find_vsync_idle(exe + 2048, base, size & ~3u, &s);
+    int r = pv2_find_vsync_idle(&(pv2_image){.bytes = exe + 2048, .size = size & ~3u, .base = base}, &s);
     printf("{\"result\": %d, \"hook\": \"0x%08x\", \"function\": \"0x%08x\", \"counter\": \"0x%08x\"}\n", r, s.hook, s.function, s.counter);
     return 0;
 }

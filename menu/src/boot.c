@@ -1,0 +1,77 @@
+/* Starts a disc image or a playlist through the embedded MMCE Game Patcher, as the MMCE Suite does: the BIOS
+ * kernel is put back as a program finds it at its start, the patcher's launcher (linked at PV2_LAUNCHER_ADDRESS) is
+ * copied to its place, the request (pv2_request.h) tells it what to start. Success does not return. */
+#include "boot.h"
+#include "launch.h"
+#include "link.h"
+#include "loader_bios.h"
+#include "platform.h"
+#include "pv2_request.h"
+#include "str.h"
+static int str_length_ok(unsigned n) { return n && n < PV2_REQUEST_PATH; }
+extern const uint8_t pv2_launcher_begin[], pv2_launcher_end[];
+extern const uint8_t pv2_payload_begin[], pv2_payload_end[];
+extern uint8_t __bss_end[];
+
+/* The launcher reads its payload bytes from PV2PAYLD.BIN at the root of the card with the image and refuses a copy from
+ * another build. This program carries the right one and keeps the card's copy current. */
+static int payload_install(mcfs_t *fs, void (*status)(const char *))
+{
+    const uint32_t size = (uint32_t)(pv2_payload_end - pv2_payload_begin);
+    if (!file_same(fs, PAYLOAD_FILE, pv2_payload_begin, size))
+        return 0;
+    status("Writing " PAYLOAD_FILE);
+    return file_write(fs, PAYLOAD_FILE, pv2_payload_begin, size);
+}
+
+int boot_disc(mcfs_t *fs, const char *cue, void (*status)(const char *), void (*restart)(void))
+{
+    uintptr_t stack;
+    const unsigned slot = fs->slot;
+    unsigned  size   = (unsigned)(pv2_launcher_end - pv2_launcher_begin), length = str_len(cue);
+    uintptr_t source = (uintptr_t)pv2_launcher_begin;
+    __asm__ volatile("move %0,$sp" : "=r"(stack));
+    if (slot > 1 || !str_length_ok(length))
+        return MMCE_FS_ARGUMENT;
+    /* The image and its NOLOAD buffers must not cover this program (which
+     * holds the copy source) and the request must stay below the live stack. */
+    if (!size || size > PV2_LAUNCHER_LIMIT - PV2_LAUNCHER_ADDRESS ||
+        (uintptr_t)__bss_end > PV2_LAUNCHER_LOW || source + size > PV2_LAUNCHER_LOW ||
+        stack < PV2_REQUEST_ADDRESS + sizeof(struct pv2_request) + 0x100U)
+        return MMCE_FS_RANGE;
+    int error = payload_install(fs, status);
+    if (error)
+        return error;
+    status("Starting");
+    platform_init();
+    if (loader_bios_restore())
+    {
+        /* Refused before any kernel RAM changed (unrecognised ROM). */
+        platform_init();
+        restart();
+        return MMCE_FS_ARGUMENT;
+    }
+    for (unsigned i = 0; i < size; ++i)
+        ((volatile uint8_t *)PV2_LAUNCHER_ADDRESS)[i] = pv2_launcher_begin[i];
+    volatile struct pv2_request *request = (volatile struct pv2_request *)PV2_REQUEST_ADDRESS;
+    for (unsigned i = 0; i < PV2_REQUEST_PATH; ++i)
+        request->cue[i] = i <= length ? cue[i] : 0;
+    request->slot  = slot;
+    request->check = ~PV2_REQUEST_MAGIC ^ slot;
+    request->magic = PV2_REQUEST_MAGIC;
+    loader_bios_a0(0x44, 0, 0, 0); /* FlushCache */
+    ((void (*)(void))PV2_LAUNCHER_ADDRESS)();
+    for (;;)
+    {
+    }
+}
+
+/* Another program (.EXE, homebrew) through the embedded EXE loader. */
+static void (*tell)(const char *);
+static void exe_status(void *context, const char *message) { (void)context; tell(message); }
+int boot_program(mcfs_t *fs, const char *path, void (*status)(const char *))
+{
+    tell = status;
+    (void)link_measure(fs, path, 96);                        /* a program has no checksum, and the loader keeps this speed */
+    return psx_launch(fs, path, fs->slot, exe_status, 0);
+}

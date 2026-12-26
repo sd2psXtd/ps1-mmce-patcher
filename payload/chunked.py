@@ -107,11 +107,12 @@ def chunk_map(elf, count):
 def relocations(elf, by_index, chunks):
     """Entries [kind, chunk, field_off, target_chunk, target_off, pair].
 
-    Record order is not HI-before-LO, so LO16 targets are computed from the
-    relocation symbol's final address plus the small signed addend implied
-    by the low half; each HI16 takes the target of a LO16 (same symbol, same
-    chunk) producing exactly its high half; each LO16 pairs with the nearest
-    preceding consistent HI16. Inconsistent cases fail the build.
+    LO16 targets are computed from the relocation symbol's final address plus
+    the small signed addend implied by the low half. The assembler puts every
+    HI16 record right before one of a LO16 with the same target (REL: it holds
+    the rest of the addend), so a HI16 takes the target of the next LO16 record
+    of its symbol; each LO16 pairs with the nearest preceding HI16 of its own
+    target. Inconsistent cases fail the build.
     """
     rows = []
     for s in elf.sections:
@@ -153,16 +154,17 @@ def relocations(elf, by_index, chunks):
         else:
             entries.append([3, chunk, off, tc, None, 0])
             his.append((len(entries) - 1, chunk, sym, r_offset, (w & 0xffff)))
+    target = {}
     for h, chunk, sym, at, hi in his:
-        cands = [t for _, c, sy, _, t in los if c == chunk and sy == sym and ((t + 0x8000) >> 16) & 0xffff == hi]
-        if not cands:
+        t = next((t for l, c, sy, _, t in los if l > h and c == chunk and sy == sym), None)
+        if t is None or ((t + 0x8000) >> 16) & 0xffff != hi:
             raise SystemExit('HI16 at %#x has no consistent LO16' % at)
-        entries[h][4] = cands[0] - chunks[entries[h][3]][0]
+        target[h] = t
+        entries[h][4] = t - chunks[entries[h][3]][0]
     for l, chunk, sym, at, t in los:
-        cands = [(hat, h) for h, c, sy, hat, hi in his
-                 if c == chunk and sy == sym and ((t + 0x8000) >> 16) & 0xffff == hi]
+        cands = [(hat, h) for h, c, sy, hat, hi in his if c == chunk and sy == sym and target[h] == t]
         if not cands:
-            raise SystemExit('LO16 at %#x has no consistent HI16' % at)
+            raise SystemExit('LO16 at %#x has no HI16 of its target' % at)
         before = [x for x in cands if x[0] < at]
         entries[l][5] = (max(before) if before else min(cands))[1]
     return entries

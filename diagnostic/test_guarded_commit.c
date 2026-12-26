@@ -59,7 +59,7 @@ static void setup(void) {
     plan.entries[0].address = image.base + 8;
     plan.entries[0].expected = memory_words[2];
     plan.entries[0].replacement = 0x24020003u;
-    plan.entries[0].binding_origin = image.base + 12;
+    plan.entries[0].origin = (int16_t)((image.base + 12 - plan.entries[0].address) / 4);
     plan.entries[0].kind = PATCH_WORD;
     memset(&record, 0, sizeof(record));
     saves = restores = flushes = fatals = read_count = 0;

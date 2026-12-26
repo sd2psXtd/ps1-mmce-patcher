@@ -12,6 +12,7 @@ payload_blob.h for the launcher: bytes, relocations, entry offsets per libcd
 name, and configuration symbol offsets.
 """
 import argparse
+import array
 import hashlib
 import json
 import os
@@ -22,6 +23,7 @@ import subprocess
 import sys
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'tools'))
 from toolchain import llvm_bin, lld  # noqa: E402
+import peephole  # noqa: E402
 LLVM = llvm_bin()
 LLD = lld()
 
@@ -47,9 +49,15 @@ LINK_A, LINK_B = 0x80100000, 0x80134564   # B - A deliberately not 64 KiB aligne
 # per need). They stay buildable for comparison.
 VARIANTS = [('full', True, True, False), ('stream', True, True, True)]
 CONFIG = ['mmce_config', 'pv2_session', 'mmce_read_impl', 'pv2_base_impl', 'pv2_file_step', 'pv2_sector_step',
-          'pv2_redirect_step', 'pv2_redirect', 'pv2_load_exec', 'pv2_bios_cd_init',
-          'cd_idle_poll_thunk', 'pv2_reset_callback', 'cd_disc_config', 'cd_stream_config', 'pv2_irq']
-RETURN_EXEC = ['pv2_exec_returning', 'pv2_exc_entry', 'pv2_exec_manifest'] if '-DPV2_TEST_RETURN_EXEC' in os.environ.get('PV2_PAYLOAD_DEFINES', '').split() else []
+          'pv2_burst_base', 'pv2_burst_step', 'pv2_burst_last', 'pv2_redirect_step', 'pv2_redirect', 'pv2_load_exec', 'pv2_load', 'pv2_exec',
+          'cd_idle_poll_thunk', 'pv2_reset_callback', 'pv2_back', 'pv2_notes', 'pv2_sync_callback', 'pv2_card_state']
+DISC_CONFIG = ['cd_disc_config', 'pv2_subq_find']
+STREAM_CONFIG = ['cd_stream_config', 'pv2_irq', 'mmce_game_gp', 'cd_overlay_check', 'cd_stream_audio', 'cd_stream_mdec',
+                 'cd_stream_sound', 'cd_stream_music', 'cd_stream_skip', 'pv2_tick_call', 'pv2_change_tick', 'cd_read_whole'] + (
+                 THREADS := ['pv2_thread_tick', 'pv2_invoke_call', 'pv2_threads'])
+DEFINES = os.environ.get('PV2_PAYLOAD_DEFINES', '').split()
+if {'-DPV2_DEBUG', '-DPV2_DBG_PAD'} & set(DEFINES) and '-DPV2_STATS' not in DEFINES:
+    DEFINES.append('-DPV2_STATS')   # statistics blocks (mmce_pipe.c, v2_disc.c)
 # Stream variant: the CdRead machinery the VBlank tick reaches through
 # pv2_read_hooks (registered by cd_read / cd_read_sync, mmce_pipe.c).
 READ_HOOKS = ['pv2_read_hooks', 'cd_worker_pump', 'cd_dispatch_completion', 'pv2_read_end_check']
@@ -92,12 +100,22 @@ def stub_declarations(compiled):
     return {n: best[n][0] for n in sorted(best)}
 
 
+# Every hundred bytes cost a few games with little free RAM a hook. Together 9% smaller: the first two fill more
+# branch delay slots, the next three more load delay slots; the others keep the code generator from
+# copying code to save a jump or a register in a loop.
+LLC_SMALL = ['-disable-mips-df-succbb-search=false', '-disable-mips-df-forward-search=false',
+             '-enable-post-misched=true', '-misched-postra=true', '-misched-postra-direction=bottomup',
+             '-disable-machine-licm', '-disable-machine-sink', '-disable-phi-elim-edge-splitting',
+             '-disable-block-placement', '-enable-tail-merge=true', '-tail-merge-size=2',
+             '-tail-merge-threshold=1000', '-mips-tail-calls']
+
+
 def compile_lto(out, poll_bytes, state, disc, stream=False):
     flags = ['--target=mipsel-none-elf', '-march=mips1', '-mno-check-zero-division', '-mabi=32',
              '-msoft-float', '-mno-abicalls', '-fno-pic', '-fno-pie', '-G0', '-Oz', '-ffreestanding',
              '-fno-builtin', '-ffunction-sections', '-fdata-sections', '-fno-stack-protector',
              '-Wall', '-Wextra', '-Werror', '-flto', '-DMMCE_EXTRA_SDK',
-             *os.environ.get('PV2_PAYLOAD_DEFINES', '').split(),
+             *DEFINES,
              '-DMMCE_READ_POLL_BYTES=%d' % poll_bytes, '-I' + str(SDK), '-I' + str(HERE), '-I' + str(LIBCD)]
     # Transport: mmce_pipe.c (pipeline-with-ACK only).
     sources = [LIBCD / 'hooks.c', COMMON / 'memory.c', LIBCD / 'sdk_services.c']
@@ -107,12 +125,11 @@ def compile_lto(out, poll_bytes, state, disc, stream=False):
         sources.append(LIBCD / 'disc_services.c')
     if state:
         renames += ['-D%s=poc_%s' % (n, n) for n in RENAMES + (['cd_search_file'] if disc else [])]
-    config = (CONFIG[:13] + ['pv2_subq_find'] if disc else CONFIG[:12])
+    config = CONFIG + (DISC_CONFIG if disc else []) + (STREAM_CONFIG if stream else [])
     if stream:
         flags += ['-DMMCE_STREAM', '-DMMCE_PACKET_WORKER', '-DMMCE_BIOS_IRQ_WORKER']
         sources.append(LIBCD / 'packet_worker.c')
         renames.append('-Dmmce_baud=pv2_worker_baud')   # mmce_pipe.c alias of pv2_session.baud
-        config = CONFIG + ['mmce_game_gp'] + (['pv2_subq_find'] if disc else []) + RETURN_EXEC
     compiled = []   # (source, flags) of every C translation unit, for the stub scan
     objs = []
     for name in sources:
@@ -125,35 +142,56 @@ def compile_lto(out, poll_bytes, state, disc, stream=False):
         objs.append(obj)
         compiled.append((name, flags + renames + own))
     v2 = [HERE / 'mmce_pipe.c'] + ([HERE / 'v2_disc.c'] if disc else []) + \
-        ([HERE / 'v2_stream.c'] if stream else []) + ([HERE / 'v2_sdk.c'] if state else [])
+        ([HERE / 'v2_stream.c', HERE / 'v2_driver.c'] if stream else []) + ([HERE / 'v2_sdk.c'] if state else [])
     for name in v2:
         obj = out / (name.stem + '.o')
         run(LLVM / 'clang', *flags, '-c', name, '-o', obj)
         objs.append(obj)
         compiled.append((name, flags))
     hooks = stub_declarations(compiled)
-    # idle_poll.S thunk (not LTO): it references read_remaining and cd_idle_poll.
-    asm = [('idle', pathlib.Path(__file__).parent / 'v2_idle.S')] + \
+    # idle_poll.S thunk (not LTO): it references cd_idle_poll.
+    asm = [('idle', HERE / 'v2_idle.S'), ('back', HERE / 'v2_back.S'), ('burst', HERE / 'burst_rx.S')] + \
         ([('worker', LIBCD / 'packet_worker.S'), ('irq', pathlib.Path(__file__).parent / 'v2_irq.S')] if stream else [])
     # asm (not LTO) references: idle thunk -> cd_idle_poll; worker stubs -> mmce_game_gp
-    public = sorted((set(hooks.values()) | set(config) | {'read_remaining', 'cd_idle_poll'} |
-                     ({'mmce_game_gp', 'pv2_irq_tick', 'pv2_irq'} | set(READ_HOOKS) if stream else set())) -
-                    {'cd_idle_poll_thunk'})
+    public = sorted((set(hooks.values()) | set(config) | {'cd_state', 'cd_idle_poll', 'pv2_back_load', 'pv2_load_program', 'pv2_notes'} |
+                     ({'mmce_game_gp', 'pv2_irq_tick', 'pv2_irq', 'pv2_thread_work'} | set(READ_HOOKS) if stream else set())) -
+                    {'cd_idle_poll_thunk', 'pv2_back', 'pv2_load_exec', 'pv2_card_state', 'pv2_tick_call', *THREADS[:2]})
     run(LLVM / 'llvm-link', *objs, '-o', out / 'payload-linked.bc')
     run(LLVM / 'opt', '-passes=internalize,globaldce,default<O2>',
         '-internalize-public-api-list=' + ','.join(public), out / 'payload-linked.bc',
         '-o', out / 'payload-optimized.bc')
     run(LLVM / 'llc', '-mtriple=mipsel-none-elf', '-mcpu=mips1', '-float-abi=soft',
         '-mno-check-zero-division', '-mips-ssection-threshold=0', '-mgpopt=false',
-        '-relocation-model=static', '-function-sections', '-data-sections', '-filetype=obj', '-O=2',
-        out / 'payload-optimized.bc', '-o', out / 'payload-lto.o')
+        '-relocation-model=static', '-function-sections', '-data-sections', '-filetype=asm', '-O=2',
+        *LLC_SMALL,
+        out / 'payload-optimized.bc', '-o', out / 'payload-llc.s')
+    (out / 'payload-lto.s').write_text(peephole.optimise(load_delays((out / 'payload-llc.s').read_text())))
+    run(LLVM / 'llvm-mc', '-triple=mipsel-none-elf', '-mcpu=mips1', '-mattr=+soft-float', '-filetype=obj',
+        out / 'payload-lto.s', '-o', out / 'payload-lto.o')
     asm_objs = []
     for tag, src in asm:
         o = out / (tag + '.o')
         run(LLVM / 'clang', *[f for f in flags if f != '-flto'], '-c', src, '-o', o)
         asm_objs.append(o)
     run(LLD, '-m', 'elf32ltsmip', '-r', out / 'payload-lto.o', *asm_objs, '-o', out / 'payload-all.o')
-    return out / 'payload-all.o', public + ['cd_idle_poll_thunk'], hooks, config
+    return out / 'payload-all.o', public + ['cd_idle_poll_thunk', 'pv2_back', 'pv2_load_exec', 'pv2_card_state'] + ['pv2_tick_call', *THREADS[:2]] * stream, hooks, config
+
+
+def load_delays(text):
+    """llc moves a load from the start of a branch's target into the delay slot and forgets that the word after
+    it still sees the old register: a nop goes there. tools/verify_isa.py checks the linked result."""
+    lines = text.split('\n')
+    code = [i for i, l in enumerate(lines) if re.match(r'\t[a-z]', l)]
+    labels = {l[:-1].split(':')[0]: i for i, l in enumerate(lines) if re.match(r'[$\w.]+:', l)}
+    after = lambda i: next((k for k in code if k > i), None)
+    nops = set()
+    for branch, slot in zip(code, code[1:]):
+        load = re.match(r'\tl(?:w|h|hu|b|bu|wl|wr)\t(\$\w+),', lines[slot])
+        jump = re.match(r'\t(b\w*|j)\t(?:.*, *)?([$\w.]+)\s*(?:#.*)?$', lines[branch])
+        if not load or not jump or jump[2] not in labels: continue
+        for at in {after(labels[jump[2]])} | ({after(slot)} if jump[1] not in ('b', 'j') else set()):
+            if at and re.search(re.escape(load[1]) + r'\b', lines[at]): nops.add(at)
+    return '\n'.join('\tnop\n' + l if i in nops else l for i, l in enumerate(lines))
 
 
 def link(out, obj, public, base, tag):
@@ -287,12 +325,13 @@ def build_variant(out, poll_bytes, name, state, disc, stream):
         addr, data = ch_a[c]
         if addr - LINK_A != len(blob):
             blob += bytes(addr - LINK_A - len(blob))
-        table.append((len(blob), len(data), sections[c]['align']))
+        table.append((len(blob), len(data), sections[c]['align'], int(not sections[c]['name'].startswith(('.text', '.rodata')))))
         blob += data
     entries = [[k, num[c], off, num[tc], toff, pair] for k, c, off, tc, toff, pair in entries]
     refs = chunked.symbol_refs(elf_a, idx_a, ch_a, set(hooks.values()) | set(config))
+    if set(config) - set(refs): raise SystemExit('payload %s: the launcher needs %s' % (name, sorted(set(config) - set(refs))))
     refs = {n: (num[c], o) for n, (c, o) in refs.items()}
-    debug = chunked.symbol_refs(elf_a, idx_a, ch_a, {'current_lba', 'pv2_idle_stats'}) if True else {}
+    debug = chunked.symbol_refs(elf_a, idx_a, ch_a, {'cd_state'} | ({'pv2_idle_stats'} if '-DPV2_STATS' in DEFINES else set()))
     debug = {n: (num[c], o) for n, (c, o) in debug.items()}
     size = sum(t[1] for t in table)
     meta = dict(variant=name, link_base=LINK_A, size=size, blob=len(blob), relocations=len(entries),
@@ -314,16 +353,30 @@ def build_variant(out, poll_bytes, name, state, disc, stream):
     limit = int(re.search(r'PV2_MAX_CHUNKS = (\d+)', (pathlib.Path(__file__).resolve().parents[1] / 'payload_reloc.h').read_text()).group(1))
     if len(table) > limit:
         raise SystemExit('payload %s: %d chunks exceed PV2_MAX_CHUNKS %d' % (name, len(table), limit))
-    h.append('static const struct pv2_chunk %s_chunks[%d] = {' % (p, len(table)))
-    h.extend('    {0x%xu, %du, %du},' % t for t in table)
+    h.append('static struct pv2_chunk %s_chunks[%d] = {' % (p, len(table)))
+    first = [sum(1 for e in entries if e[1] < c) for c in range(len(table))]
+    if any(a[1] > b[1] for a, b in zip(entries, entries[1:])) or len(entries) >= 1 << 13:
+        raise SystemExit('relocations are not in chunk order')
+    needs = meta['edges']   # in chunk order
+    first_need = [sum(1 for e in needs if e[0] < c) for c in range(len(table))]
+    if any(not (t[0] < 1 << 17 and t[1] < 1 << 15 and t[2] < 1 << 6) for t in table) or len(needs) >= 1 << 12:
+        raise SystemExit('chunk does not fit the packed table')
+    h.extend('    {0x%xu, %du, %du, %du, %du, %du},' % (o, n, f, g, al, d) for (o, n, al, d), f, g in zip(table, first, first_need))
     h.append('};')
+    h.append('static const uint8_t %s_needs[%d] = {' % (p, len(needs)))
+    h.extend('    ' + ', '.join('%d' % b for a, b in needs[i:i + 24]) + ',' for i in range(0, len(needs), 24))
+    h.append('};')
+    relocs = bytearray()   # struct pv2_reloc; in the payload file behind the variant's bytes
+    h.append('#ifndef PV2_PAYLOAD_EXTERNAL')
     h.append('static const struct pv2_reloc %s_relocs[%d] = {' % (p, len(entries)))
     for k, c, off, tc, toff, pair in entries:
-        if not (0 <= off < 0x4000 and -0x8000 <= toff < 0x8000 and c < 512 and tc < 512 and pair < 0x2000
-                and 1 <= k <= 4):
+        hc, hoff = entries[pair][3:5] if k == 4 else (0, 0)
+        if not (0 <= off < 0x2000 and not off & 3 and 1 <= k <= 4 and tc < 512 and hc < 512 and -0x8000 <= toff < 0x8000 and
+                -0x8000 <= hoff < 0x8000 and (k != 4 or entries[pair][1] == c and entries[pair][0] == 3)):
             raise SystemExit('relocation does not fit the packed table: %r' % ((k, c, off, tc, toff, pair),))
-        h.append('    {%du, %du, %du, %d, 0x%04xu},' % (off, c, tc, toff, (k << 13) | pair))
-    h.append('};')
+        h.append('    {%du, %du, %du, %du, %d, %d},' % (off // 4, k - 1, tc, hc, toff, hoff))
+        relocs += struct.pack('<Ihh', off // 4 | (k - 1) << 11 | tc << 13 | hc << 22, toff, hoff)
+    h += ['};', '#endif']
     h.append('static const struct pv2_payload_hook %s_hooks[%d] = {' % (p, len(hooks)))
     h.extend('    {PV2_LIBCD_%s, {%d, %du}},' % ((n,) + tuple(refs[s])) for n, s in sorted(hooks.items()))
     h.append('};')
@@ -331,44 +384,54 @@ def build_variant(out, poll_bytes, name, state, disc, stream):
     cfg = lambda n: '{%d, %du}' % refs[n] if n in refs else none
     config_fields = ['mmce_config', 'pv2_session', 'cd_disc_config', 'mmce_read_impl',
                                    'pv2_base_impl', 'pv2_file_step', 'pv2_sector_step', 'pv2_redirect_step',
-                                   'pv2_redirect', 'pv2_load_exec', 'pv2_bios_cd_init', 'cd_idle_poll_thunk',
-                                   'cd_stream_config', 'pv2_irq', 'pv2_reset_callback', 'mmce_game_gp', 'pv2_subq_find']
-    desc = '    {"%s", PV2_BYTES(%s_bytes), @FILE_OFFSET@u, %s_chunks, %d, %s_relocs, %d, %s_hooks, %d, %s},' % (
-        name, p, p, len(table), p, len(entries), p, len(hooks),
-        ', '.join(cfg(n) for n in config_fields + RETURN_EXEC))
+                                   'pv2_redirect', 'pv2_load_exec', 'pv2_load', 'pv2_exec', 'cd_idle_poll_thunk',
+                                   'cd_stream_config', 'pv2_irq', 'pv2_reset_callback', 'mmce_game_gp', 'pv2_subq_find',
+                                   'pv2_burst_base', 'pv2_burst_step', 'pv2_burst_last', 'pv2_back', 'pv2_notes', 'cd_overlay_check',
+                                   'cd_stream_audio', 'cd_stream_mdec', 'cd_stream_sound', 'cd_stream_music', 'cd_stream_skip',
+                                   'pv2_tick_call', 'pv2_change_tick', 'cd_read_whole', 'pv2_sync_callback', *THREADS, 'pv2_card_state']
+    desc = '    {"%s", PV2_BYTES(%s_bytes), @FILE_OFFSET@u, %s_chunks, %d, PV2_BYTES(%s_relocs), @RELOC_OFFSET@u, %d, %s_needs, %d, %s_hooks, %d, %s},' % (
+        name, p, p, len(table), p, len(entries), p, len(needs), p, len(hooks),
+        ', '.join(cfg(n) for n in config_fields))
     print('payload %-4s %d bytes in %d chunks, %d relocations, verified against scattered link' % (
         name, size, len(table), len(entries)))
-    return h, desc, meta, bytes(blob)
+    return h, desc, meta, bytes(blob), bytes(relocs)
 
 
-def build_kinstall(out):
-    """Kernel installer blob (kinstall.c), linked at PV2_KI_BASE; returns (bytes, params address)."""
-    here = pathlib.Path(__file__).parent
-    base = int(re.search(r'#define PV2_KI_BASE (0x[0-9a-f]+)u', (here / 'kinstall.h').read_text()).group(1), 16)
-    cell = int(re.search(r'#define PV2_KI_CELL (0x[0-9a-f]+)u', (here / 'kinstall.h').read_text()).group(1), 16)
-    d = out / 'kinstall'; d.mkdir(parents=True, exist_ok=True)
+def build_starter(out):
+    """Module starter blob (starter.c), position independent: linked at two
+    addresses, its absolute jumps rewritten as branches, and both equal."""
+    d = out / 'starter'; d.mkdir(parents=True, exist_ok=True)
+    limit = int(re.search(r'#define PV2_STARTER_MAX (\d+)', (HERE / 'starter.h').read_text()).group(1))
     run(LLVM / 'clang', '--target=mipsel-none-elf', '-march=mips1', '-mabi=32', '-msoft-float', '-mno-abicalls',
         '-fno-pic', '-G0', '-Oz', '-ffreestanding', '-fno-builtin', '-ffunction-sections', '-fdata-sections',
-        '-Wall', '-Wextra', '-Werror', '-I' + str(here), '-c', here / 'kinstall.c', '-o', d / 'kinstall.o')
-    (d / 'ki.ld').write_text('''SECTIONS {
+        '-Wall', '-Wextra', '-Werror', '-I' + str(HERE), '-c', HERE / 'starter.c', '-o', d / 'starter.o')
+    blobs = []
+    for base in (LINK_A, LINK_B & ~15):   # (sections are aligned to 16)
+        (d / 'starter.ld').write_text('''SECTIONS {
   . = 0x%08x;
-  .text : { *(.text.ki_entry) *(.text*) *(.rodata*) }
-  .data : { *(.data*) *(.sdata*) *(.bss*) *(.sbss*) LONG(0) }
-  . = ALIGN(4);
-  .ki_params : { *(.ki_params) LONG(0) }
+  .text : { *(.text.start) *(.text*) }
+  .data : { *(.data*) *(.sdata*) *(.bss*) *(.sbss*) *(.rodata*) }
+  ASSERT(SIZEOF(.data) == 0, "the module starter has data of its own")
   /DISCARD/ : { *(.MIPS.abiflags) *(.reginfo) *(.comment) *(.pdr) *(.mdebug*) *(.eh_frame*) *(.llvm_addrsig) }
-  ASSERT(. <= 0x%08x, "kernel installer exceeds its reserved kernel RAM")
 }
-''' % (base, cell))
-    run(LLD, '-m', 'elf32ltsmip', '-e', 'pv2_ki_entry', '-T', d / 'ki.ld', d / 'kinstall.o', '-o', d / 'kinstall.elf')
-    run(LLVM / 'llvm-objcopy', '-O', 'binary', d / 'kinstall.elf', d / 'kinstall.bin')
-    syms = subprocess.run([str(LLVM / 'llvm-nm'), str(d / 'kinstall.elf')], capture_output=True, text=True).stdout
-    addr = {l.split()[2]: int(l.split()[0], 16) for l in syms.splitlines() if len(l.split()) == 3}
-    if addr['pv2_ki_entry'] != base:
-        raise SystemExit('kinstall: entry not at the base')
-    blob = (d / 'kinstall.bin').read_bytes()
-    print('kinstall %d bytes at 0x%08x (params 0x%08x)' % (len(blob), base, addr['ki_params']))
-    return blob, addr['ki_params']
+''' % base)
+        run(LLD, '-m', 'elf32ltsmip', '-e', 'pv2_starter', '-T', d / 'starter.ld', d / 'starter.o', '-o', d / 'starter.elf')
+        run(sys.executable, PV2 / 'tools/verify_isa.py', d / 'starter.elf')
+        run(LLVM / 'llvm-objcopy', '-O', 'binary', d / 'starter.elf', d / 'starter.bin')
+        words = array.array('I', (d / 'starter.bin').read_bytes())
+        for i, w in enumerate(words):
+            if w >> 26 in (2, 3):   # j, jal: b, bal
+                off = (((w & 0x3ffffff) << 2 | (base & 0xf0000000)) - (base + 4 * i + 4)) >> 2
+                if not (-i - 1 <= off < len(words) - i):
+                    raise SystemExit('module starter: jump out of the blob')
+                words[i] = (0x10000000 if w >> 26 == 2 else 0x04110000) | off & 0xffff
+        blobs.append(words.tobytes())
+    if blobs[0] != blobs[1]:
+        raise SystemExit('module starter: not position independent')
+    if len(blobs[0]) > limit:
+        raise SystemExit('module starter: %d bytes, at most %d' % (len(blobs[0]), limit))
+    print('module starter %d bytes' % len(blobs[0]))
+    return blobs[0]
 
 
 def main():
@@ -379,25 +442,35 @@ def main():
     out = pathlib.Path(a.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
     body, descs, metas = [], [], {}
-    # PV2PAYLD.BIN: every variant's bytes, 4-aligned, in table order. The
-    # launcher keeps only chunk/relocation tables and reads the needed chunks
+    # PV2PAYLD.BIN: every variant's bytes, 4-aligned, and its relocations, in table order. The
+    # launcher keeps only the chunk tables and reads the needed chunks
     # from this file on the SD card (verified by size + SHA-256 first).
     payload_file = bytearray()
     for name, state, disc, stream in VARIANTS:
-        h, d, m, blob = build_variant(out, a.poll_bytes, name, state, disc, stream)
+        h, d, m, blob, relocs = build_variant(out, a.poll_bytes, name, state, disc, stream)
         payload_file += bytes(-len(payload_file) % 4)
         d = d.replace('@FILE_OFFSET@', '0x%x' % len(payload_file))
         m['file_offset'] = len(payload_file)
         payload_file += blob
+        payload_file += bytes(-len(payload_file) % 4)
+        d = d.replace('@RELOC_OFFSET@', '0x%x' % len(payload_file))
+        payload_file += relocs
         body += h
         descs.append(d)
         metas[name] = m
-    ki_blob, ki_params = build_kinstall(out)
+    starter = build_starter(out)
     payload_file += bytes(-len(payload_file) % 4)
-    ki_offset = len(payload_file)
-    payload_file += ki_blob
+    starter_offset = len(payload_file)
+    payload_file += starter
     (out / 'PV2PAYLD.BIN').write_bytes(bytes(payload_file))
-    digest = hashlib.sha256(bytes(payload_file)).digest()
+    assert len(payload_file) % 4 == 0
+    def file_sum(at, end):   # sum_words, launcher/patch.c
+        a, b = 0x5056, end - at
+        for (w,) in struct.iter_unpack('<I', bytes(payload_file[at:end])):
+            a = ((a << 5 | a >> 27) + w) & 0xffffffff
+            b = (b << 7 | b >> 25) & 0xffffffff ^ a
+        return '{0x%08xu, 0x%08xu}' % (a, b)
+    parts = [m['file_offset'] for m in metas.values()] + [starter_offset, len(payload_file)]
     head = ['/* Generated by payload/build.py. Do not edit. Variants are',
             ' * ordered smallest first; the launcher uses the first that implements',
             ' * every called name. A config ref with chunk 0xffff is absent. */',
@@ -409,15 +482,17 @@ def main():
             '#endif',
             '#define PV2_PAYLOAD_VARIANTS %d' % len(descs),
             '#define PV2_PAYLOAD_FILE_SIZE %du' % len(payload_file),
-            '#define PV2_PAYLOAD_FILE_SHA256 {%s}' % ', '.join('0x%02x' % b for b in digest),
-            '#define PV2_KI_FILE_OFFSET 0x%xu' % ki_offset, '#define PV2_KI_SIZE %du' % len(ki_blob),
-            '#define PV2_KI_PARAMS 0x%08xu' % ki_params]
+            '#define PV2_PAYLOAD_FILE_SUM ' + file_sum(0, len(payload_file)),
+            '/* Its parts: the variants in their order, the module starter. */',
+            '#define PV2_PAYLOAD_PARTS {%s}' % ', '.join('%du' % at for at in parts),
+            '#define PV2_PAYLOAD_PART_SUMS {%s}' % ', '.join(file_sum(*ends) for ends in zip(parts, parts[1:])),
+            '#define PV2_STARTER_FILE_OFFSET 0x%xu' % starter_offset, '#define PV2_STARTER_SIZE %du' % len(starter)]
     tail = ['static const struct pv2_payload pv2_payloads[PV2_PAYLOAD_VARIANTS] = {'] + descs + ['};']
     (out / 'payload_blob.h').write_text('\n'.join(head + body + tail) + '\n')
     (out / 'payload.json').write_text(json.dumps(dict(variants=metas, sources={
         str(p.relative_to(PV2)): hashlib.sha256(p.read_bytes()).hexdigest()
         for p in [LIBCD / 'hooks.c', LIBCD / 'sdk_services.c', LIBCD / 'disc_services.c',
-                  pathlib.Path(__file__).parent / 'v2_sdk.c', pathlib.Path(__file__).parent / 'mmce_pipe.c',
+                  pathlib.Path(__file__).parent / 'v2_sdk.c', pathlib.Path(__file__).parent / 'mmce_pipe.c', HERE / 'burst_rx.S',
                   pathlib.Path(__file__).parent / 'v2_disc.c',
                   COMMON / 'memory.c']}), indent=1) + '\n')
 

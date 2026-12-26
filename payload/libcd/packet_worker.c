@@ -10,8 +10,6 @@
 #endif
 struct pad_node { struct pad_node *next; void (*handler)(int); int (*verifier)(void); uint32_t padding; };
 volatile uint32_t mmce_worker_installed;
-extern volatile uint32_t read_remaining;
-extern volatile int read_pumping;
 extern int worker_bios_start_pad(void);
 uint32_t mmce_game_gp;
 #ifndef WORKER_REG16
@@ -78,7 +76,6 @@ int cd_start_pad(void){
 #endif
 void cd_worker_tick(void){
  if(read_pumping)return;
- mmce_irq_active=1;
  if(read_remaining){
   /* Bound interrupt work; a larger foreground request is deferred intact.
      Slower links use one block even in the two-block build. */
@@ -89,5 +86,4 @@ void cd_worker_tick(void){
 #ifdef MMCE_STREAM
  cd_stream_tick(mmce_baud>0x12?256:MMCE_WORKER_PACKETS*256);
 #endif
- mmce_irq_active=0;
 }

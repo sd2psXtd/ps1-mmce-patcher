@@ -4,6 +4,8 @@ static int image_valid(const patch_image *image)
 {
     if (!image || !image->words || !image->generation || (image->base & 3u))
         return 0;
+    if (image->hole > image->word_count || image->hole_at > image->word_count - image->hole)
+        return 0;
     /* End must be representable; wrapping address spaces are never accepted. */
     return image->word_count && image->word_count <= (0xffffffffu - image->base) / 4u;
 }
@@ -14,10 +16,18 @@ static int image_index(const patch_image *image, uint32_t address, uint32_t *ind
     if ((address & 3u) || address < image->base)
         return 0;
     offset = address - image->base;
-    if (offset / 4u >= image->word_count)
+    if (offset / 4u >= image->word_count || offset / 4u - image->hole_at < image->hole)
         return 0;
     *index = offset / 4u;
     return 1;
+}
+
+/* Word `index` of the image; those of the hole are zeros. */
+static uint32_t image_word(const patch_image *image, uint32_t index)
+{
+    if (index < image->hole_at)
+        return image->words[index];
+    return index - image->hole_at < image->hole ? 0u : image->words[index - image->hole];
 }
 
 /* Conservative subset of instructions that do not transfer control or encode
@@ -90,7 +100,7 @@ uint32_t patch_plan_word(const patch_entry *entry)
 static int same_entry(const patch_entry *a, const patch_entry *b)
 {
     return a->address == b->address && a->expected == b->expected &&
-           a->replacement == b->replacement && a->binding_origin == b->binding_origin &&
+           a->replacement == b->replacement && a->origin == b->origin &&
            a->dependencies == b->dependencies && a->kind == b->kind;
 }
 
@@ -117,7 +127,7 @@ static patch_result validate_shape(const patch_image *image, const patch_plan *p
     for (i = 0; i < plan->count; ++i) {
         const patch_entry *e = &plan->entries[i];
         if (!image_index(image, e->address, &index) ||
-            !image_index(image, e->binding_origin, &index))
+            !image_index(image, e->address + 4u * (uint32_t)(int32_t)e->origin, &index))
             return PATCH_BOUNDS;
         if ((e->dependencies & plan->required_dependencies) != e->dependencies ||
             (e->dependencies & plan->resolved_dependencies) != e->dependencies)
@@ -145,7 +155,7 @@ static patch_result validate_shape(const patch_image *image, const patch_plan *p
         image_index(image, e->address, &index);
         if (!index)
             return PATCH_INSTRUCTION;
-        previous = image->words[index - 1u];
+        previous = image_word(image, index - 1u);
         for (j = 0; j < plan->count; ++j)
             if (plan->entries[j].address == e->address - 4u)
                 previous = plan->entries[j].expected;
@@ -173,7 +183,7 @@ static patch_result validate_shape(const patch_image *image, const patch_plan *p
             } else {
                 /* The new control transfer will execute the next instruction
                  * in its delay slot. Only an unmodified NOP is supported. */
-                if (image->words[index + 1u] != 0)
+                if (image_word(image, index + 1u) != 0)
                     return PATCH_INSTRUCTION;
                 if (slot != 0xffffffffu)
                     return PATCH_OVERLAP;
@@ -209,7 +219,7 @@ patch_result patch_plan_validate(const patch_image *image, const patch_plan *pla
         applied = 1;
     for (i = 0; i < plan->count; ++i) {
         image_index(image, plan->entries[i].address, &index);
-        if (image->words[index] != (applied ? patch_plan_word(&plan->entries[i]) : plan->entries[i].expected))
+        if (image_word(image, index) != (applied ? patch_plan_word(&plan->entries[i]) : plan->entries[i].expected))
             return PATCH_PREIMAGE;
     }
     return applied ? PATCH_ALREADY_APPLIED : PATCH_OK;
@@ -224,7 +234,7 @@ patch_result patch_plan_record(const patch_image *image, const patch_plan *plan,
         return result == PATCH_OK ? PATCH_INVALID : result;
     for (i = 0; i < plan->count; ++i) {
         image_index(image, plan->entries[i].address, &index);
-        if (image->words[index] != patch_plan_word(&plan->entries[i]))
+        if (image_word(image, index) != patch_plan_word(&plan->entries[i]))
             return PATCH_PREIMAGE;
     }
     record->generation = image->generation;

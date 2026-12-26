@@ -6,13 +6,15 @@
 /* Caller-owned, bounded data. Addresses and word values are guest values.
  * The caller must ensure words stays stable during validation and application.
  * generation is a nonzero, non-reused identifier assigned by the module gate. */
-#define PATCH_PLAN_MAX_ENTRIES 192u
+#define PATCH_PLAN_MAX_ENTRIES 368u
 
 typedef struct {
     uint32_t base;
     uint32_t word_count;
     const uint32_t *words;
     uint32_t generation;
+    /* `hole` zero words from word hole_at on are not in memory (image.h); 0: none. */
+    uint32_t hole_at, hole;
 } patch_image;
 
 typedef enum {
@@ -35,10 +37,10 @@ typedef struct {
     uint32_t expected;
     /* PATCH_WORD: literal replacement. PATCH_J/JAL/ENTRY_J: target address. */
     uint32_t replacement;
-    /* Guest address of the detector binding from which this write derives. */
-    uint32_t binding_origin;
-    uint32_t dependencies;
-    uint32_t kind;
+    /* The detector binding from which this write derives, in words from address. */
+    int16_t origin;
+    uint8_t dependencies;
+    uint8_t kind;
 } patch_entry;
 
 typedef struct {

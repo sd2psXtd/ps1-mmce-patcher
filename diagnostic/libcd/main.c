@@ -48,7 +48,7 @@ void p3_main(void) {
     uint32_t bytes = (uint32_t)(p3_game_text_end - p3_game_text) & ~3u;
     uint32_t i, detail = 0;
     struct sha256 sha;
-    pv2_image image;
+    pv2_image image = {0};
     patch_image words;
     struct pv2_hook hooks[P3_HOOKS];
     enum pv2_libcd_plan_status plan_status;

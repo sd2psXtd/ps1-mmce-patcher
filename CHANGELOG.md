@@ -1,0 +1,42 @@
+# Changelog
+
+Versions follow [Semantic Versioning](https://semver.org/). Until 1.0.0 the interface for programs that embed the patcher
+(`launcher/pv2_request.h`) may change.
+
+## 0.9.0 (unreleased)
+
+First release with the game menu and the companion app.
+
+### MMCE Launcher (new)
+
+- All games of the card in one list with covers; favourites, games started last, folders.
+- Games on several discs as one entry, playlists, a disc queue.
+- Memory card manager for both slots, with files on the SD card.
+- Starts the last game by itself, if you want that. Themes, NTSC and PAL.
+- Measures how fast the link to the card may be, and reads back what it writes.
+
+### MMCE Companion (new)
+
+- Makes `.mmcd` images from CUE/BIN, BIN, ISO, zip and CHD, with the `.sbi` or `.lsd` file beside them; warns if a disc looks as if
+  that file is missing.
+- Tells which games are known not to work.
+- Covers, titles, playlists; brings images of older versions up to date; installs the launcher.
+
+### Patcher
+
+- **Speed:** reads in bursts without an acknowledge for each byte, up to 988 KiB/s on a console with a wireless controller and 750 with a
+  wired one (137 before). The rate is measured at each start and follows the bus during the game.
+- **Sound of the disc:** films, XA music and audio tracks are played by the console's CD controller.
+- **Films** keep their sound if the console is too slow for all pictures.
+- **Games on several discs:** playlists (`.m3u`); opening and closing the lid puts in the next disc.
+- **Programs:** all programs of a disc are patched, up to 48, including those in archive files, without a header, or packed. They may start and
+  return to one another through LoadExec, Load, Exec or their own loaders.
+- All retail BIOS versions are known now, those of the last SCPH-102 and SCPH-1002 too: games had less room for the patcher's code there.
+- Large programs, programs with their stack or data in the kernel's memory, and those with checksums over themselves.
+- **Saving** while music plays: reads do not get in the way of the BIOS's memory card functions any more (Need for Speed III).
+- Many games' own ways to use the library, see [How the patcher works](docs/DESIGN.md).
+- Needs ps1-mmce 1.1.0. The build needs LLVM 23.
+
+## Before
+
+Development versions without a number: only the patcher, embedded in the MMCE Suite.

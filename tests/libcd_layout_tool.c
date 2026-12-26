@@ -13,25 +13,16 @@ static char body_keys[PV2_LIBCD_MAX_HITS][128];
 static int compare_keys(const void *a, const void *b) { return strcmp(a, b); }
 #endif
 
-static const uint16_t supported[] = {   /* = 'stream' payload variant (superset) */
-    PV2_LIBCD_CdInit, PV2_LIBCD_CdSetDebug, PV2_LIBCD_CdControl, PV2_LIBCD_CdControlF,
-    PV2_LIBCD_CdControlB, PV2_LIBCD_CdSync, PV2_LIBCD_CdDataSync, PV2_LIBCD_CdIntToPos,
-    PV2_LIBCD_CdPosToInt, PV2_LIBCD_CdRead, PV2_LIBCD_CdReadSync, PV2_LIBCD_CdStatus,
-    PV2_LIBCD_CdSearchFile, PV2_LIBCD_CdGetToc, PV2_LIBCD_CdDiskReady, PV2_LIBCD_CdMix,
-    PV2_LIBCD_CdMode, PV2_LIBCD_CdLastCom, PV2_LIBCD_CdLastPos, PV2_LIBCD_CdFlush, PV2_LIBCD_CdReset,
-    PV2_LIBCD_CdSyncCallback, PV2_LIBCD_CdReadyCallback, PV2_LIBCD_CdDataCallback, PV2_LIBCD_CdComstr, PV2_LIBCD_CdIntstr,
-    PV2_LIBCD_CdReady, PV2_LIBCD_CdGetSector, PV2_LIBCD_CdGetSector2, PV2_LIBCD_CdReadCallback,
-    PV2_LIBCD_dma_execute, PV2_LIBCD_CdReadFile, PV2_LIBCD_CdGetDiskType, PV2_LIBCD_CdPlay, PV2_LIBCD_CdRead2_95
-};
+#include "supported_names.h"
 static struct pv2_libcd_workspace dws;
 static struct pv2_layout_workspace lws;
 static struct pv2_layout_result lay;
 
 int main(int argc, char **argv) {
-    static uint8_t file[4u << 20];
+    static _Alignas(16) uint8_t file[4u << 20];
     uint8_t hooked[PV2_LIBCD_NAMES] = {0};
     FILE *f; size_t len; uint32_t base, size, i;
-    pv2_image image; struct pv2_libcd_result det;
+    pv2_image image = {0}; struct pv2_libcd_result det;
 #ifdef PV2_LAYOUT_HIGH_WINDOW
     uint32_t entry;
     struct pv2_stack_window window = {0};
@@ -49,7 +40,7 @@ int main(int argc, char **argv) {
 #ifdef PV2_LAYOUT_HIGH_WINDOW
     memcpy(&entry, file + 0x10, 4);
     if (entry < 0x00200000u && base >= 0x80000000u) entry |= 0x80000000u;   /* KUSEG image */
-    window_status = pv2_stack_window(image.bytes, base, size, entry, 0, &window);
+    window_status = pv2_stack_window(&image, entry, 0, &window);
 #endif
     for (i = 0; i < sizeof supported / sizeof supported[0]; ++i) hooked[supported[i]] = 1;
     pv2_libcd_detect(&image, &dws, &det);
@@ -60,7 +51,7 @@ int main(int argc, char **argv) {
            lay.detail_pc, lay.func_count, lay.ref_count, lay.live_count, lay.ignored_tables,
            lay.dead_start, lay.dead_end, lay.dead_total, lay.dead_ranges);
     for (i = 0; i < lay.call_count; ++i)
-        printf("%s[\"%08x\",\"%s\"]", i ? "," : "", lay.calls[i].pc, pv2_libcd_name_text[lay.calls[i].name]);
+        printf("%s[\"%08x\",\"%s\"]", i ? "," : "", pv2_call_pc(&lay.calls[i]), pv2_libcd_name_text[lay.calls[i].name]);
     printf("],\"ranges\":[");
     for (i = 0; i < lay.range_count; ++i)
         printf("%s[\"%08x\",\"%08x\"]", i ? "," : "", lay.ranges[i].start, lay.ranges[i].end);
