@@ -72,6 +72,9 @@ void pv2_libcd_layout_keep_stream(int on);
  * and lui-built addresses 0x00010000-0x001fffff are references too (default
  * off: in a KSEG0 image such values are mostly plain numbers). */
 void pv2_libcd_layout_kuseg(int on);
+/* The console's ROM is European (0xbfc7ff52 is 'E', default off): Sony's check for modified consoles ends by
+ * itself there before it touches the drive, so its code does not count as a CD driver of the game's own. */
+void pv2_libcd_layout_european(int on);
 
 /* hooked_names[i] != 0 marks name i as implemented by the adapter. The names of
  * libcd's driver (CD_cw, CD_sync ...) are hooked only where code outside libcd

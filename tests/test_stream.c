@@ -36,11 +36,15 @@ static struct { uint8_t bank, control, coding, flags, play[3], codings[3]; unsig
 static uint32_t sound_after(uint32_t lba), time_after(uint32_t lba);
 static uint8_t coding(void);
 enum { WINDOW = 0x60000 };   /* sound sectors of audio tracks: 53.3 ms each */
+static uint32_t cd_delay;   /* the bus of the controller: a movie library changes it, and bytes are lost if it is the faster one */
+static uint16_t serial_control = 0x300, serial_baud = 1;   /* the port for a cable, as Wipeout leaves it: its clock is what tells the right cycle */
 static void chip_byte(uint8_t value, int in_time) {
+    if (cd_delay != 0x20943 || serial_baud != 0x88) WRONG;
     if (!(chip.control & 0x40)) { WRONG; return; }
     if (chip.in >= 2304) { WRONG; return; }
     if (chip.in < 4) chip.lba = chip.lba >> 8 | (uint32_t)value << 24;
     if (++chip.in < 2304) return;
+    cd_delay = 0x20843;
     if (!in_time || chip.late || (chip.loses && ++chip.tries % chip.loses == 0)) { ++chip.missed; return; }
     if (chip.queued == 3) { WRONG; return; }
     if (chip.coding != coding()) WRONG;
@@ -91,6 +95,9 @@ static void copying(void);
 static int in_interrupt;
 #define IN_INTERRUPT in_interrupt
 #define CHANNELS (&dpcr)
+#define CD_DELAY cd_delay
+#define SERIAL_CONTROL serial_control
+#define SERIAL_BAUD serial_baud
 int cd_mix(const uint8_t *volumes) { assert(volumes[0] == 0x80); return 1; }
 #include "stream_host.c"
 
@@ -271,7 +278,7 @@ static void vblank(unsigned steps, unsigned bytes) {
     if (sound_busy) { sound_busy = 0; chcr4 = 0; dicr = 0; }
     const int late = cd_stream_vblank(1);
     pv2_in_step = 1;
-    if (late == 2 && helps) { ++helped; for (unsigned i = 0; i < helps; ++i) if (cd_stream_busy()) cd_stream_tick(4096); }
+    if (late & 2 && helps) { ++helped; for (unsigned i = 0; i < helps; ++i) if (cd_stream_busy()) cd_stream_tick(4096); }
     for (unsigned i = 0; i < steps; ++i) {
         if (cd_stream_busy()) cd_stream_tick(bytes);
         root1 = (uint16_t)(line + 200u * (i + 1) / steps); chip_run(2000 / steps);
@@ -513,10 +520,11 @@ static void song(void) {
     for (region = 8391; region >= 8314; region -= 77) {
         cd_mode = 0x48; start(no_data, 2000); assert(cd_stream_control(0x0e, &(uint8_t){0x48}, 0) == 1);
         cd_stream_config.sector_lines[0] = region == 8391 ? 13427 : 13303;
-        memset(&chip, 0, sizeof chip); seek(2000);
+        memset(&chip, 0, sizeof chip); seek(2000); moved = 0;
         for (unsigned v = 0; v < 10800; ++v) { vblank(6, 4096); chip_time(); }
         if (getenv("FILM")) fprintf(stderr, "three minutes, %u.%u lines: %u played, %u dry (last %u)\n", region / 10, region % 10, chip.played, chip.dry, chip.dry_at);
-        assert(!chip.lost && !chip.wrong && chip.dry <= 2 && chip.dry_at < 60 && chip.played > (region == 8391 ? 1685u : 1700u));
+        assert(!chip.lost && !chip.wrong && chip.dry <= 2 && chip.dry_at < 60 && chip.played > (region == 8391 ? 1685u : 1700u) &&
+               moved / chip.played < 2340 + 100);     /* the next one of the song at once, no other between */
         assert(cd_stream_control(9, 0, 0) == 1);
     }
     region = 8391; cd_stream_config.sector_lines[0] = 13427;
@@ -559,7 +567,7 @@ static void slow(unsigned time, unsigned bytes, int skips, int gone) {
     shown = left_out = last_frame = part = full = waiting = 0; own = skips == 2;
     cd_stream_config.st_data_ready = own ? 0 : (uintptr_t)picture_there;
     start(pictures, 2000); cd_data_callback(picture_there); cd_stream_config.mdec = 0; assert(cd_stream_control(0x0e, &(uint8_t){0xe0}, 0) == 1);
-    memset(&chip, 0, sizeof chip); chip.loses = gone == 2 ? 11 : 0; seek(2000);
+    memset(&chip, 0, sizeof chip); chip.loses = gone == 2 ? 11 : 0; seek(2000); serial_baud = 1;
     unsigned v = 0;
     for (; v < 1700 && last_frame < frames; ++v) {
         if (gone == 3 && v % 13 < v / 13 % 5) no_vblank(12, bytes);

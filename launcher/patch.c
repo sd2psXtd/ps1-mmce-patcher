@@ -1021,6 +1021,7 @@ static void analyse(const struct pv2_target *t) {
     const struct pv2_payload *full = &pv2_payloads[PV2_PAYLOAD_VARIANTS - 1];
     uint8_t hooked[PV2_LIBCD_NAMES] = {0};
     for (unsigned i = 0; i < full->hook_count; ++i) hooked[full->hooks[i].name] = 1;
+    pv2_libcd_layout_european((int)european());
     pv2_image_facts(&program, hooked, detect_ws, layout_ws, &facts);
 }
 static uint32_t facts_sum(void) {
@@ -1029,7 +1030,7 @@ static uint32_t facts_sum(void) {
     return sum[0] ^ sum[1];
 }
 static void boot_facts(const struct pv2_target *t) {
-    struct facts_key key = {0x46325650u, launcher_build_id(), t->base, t->size, t->entry, (uint32_t)t->kuseg, {0, 0}, 0};
+    struct facts_key key = {0x46325650u, launcher_build_id(), t->base, t->size, t->entry, (uint32_t)t->kuseg | european() << 1, {0, 0}, 0};
     struct file f = {g.bus, g.slot, 0};
     sum_words(t->data, t->size, key.text);
     if (!no_blob_views && !open_blob("PV2F", MMCE_FS_BLOB_READ, &f.fd)) {

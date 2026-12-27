@@ -207,6 +207,35 @@ static int touches_io(const pv2_image *image, const struct pv2_layout_func *f) {
     return 0;
 }
 
+/* Sony's check for modified consoles in the games of 2000 and later: 794 instructions, the same in every one of
+ * them but for addresses. It drives the CD controller by itself, which is why such a program is refused. But its first
+ * function reads the region of the console's ROM, and on a European console ('E') it ends the check there, before the
+ * first command. There the program runs as it is, check included. It is recognised as a whole or not at all, by a sum
+ * that leaves out what the linker fills in. */
+#ifndef CONSOLE_CHECK
+#define CONSOLE_CHECK 0x22f1343bu
+#endif
+enum { CHECK_WORDS = 794 };
+static int european_console;
+static uint32_t check_pc;   /* where it is in this program; 0: nowhere, or the console is another one */
+void pv2_libcd_layout_european(int on) { european_console = on != 0; }
+static int in_check(uint32_t pc) { return check_pc && pc - check_pc < 4u * CHECK_WORDS; }
+static void find_check(const pv2_image *image, uint32_t words) {
+    check_pc = 0;
+    if (!european_console) return;
+    for (uint32_t i = 0; (i = next_word(image->bytes, i, words, 0xffe0ffffu, 0x3c00bfc8u)) < words && words - i >= CHECK_WORDS; ++i) {
+        uint32_t h = 2166136261u;
+        for (uint32_t k = i; k < i + CHECK_WORDS; ++k) {
+            uint32_t w = load(image->bytes + 4u * k);
+            const uint32_t op = w >> 26, base = w >> 21 & 31u;
+            if (op >> 1 == 1u) w = op;                                                        /* j, jal */
+            else if (op == 15u || (base && base != 29u && ((op >= 32u ? 0x7fffu : 0x2300u) >> (op & 31u) & 1u))) w >>= 16;   /* lui; addiu, ori, load, store */
+            h = (h ^ w) * 16777619u;
+        }
+        if (h == CONSOLE_CHECK && (load(image->bytes + 4u * i + 4u) & 0xffffu) == 0xff52u) { check_pc = image_pc(image, 4u * i); return; }
+    }
+}
+
 static void fail(struct pv2_layout_result *out, enum pv2_layout_status s, uint32_t name, uint32_t pc) {
     out->status = s; out->detail_name = name; out->detail_pc = pc;
 }
@@ -273,6 +302,7 @@ static void layout(const pv2_image *image, const struct pv2_libcd_workspace *dws
         return;
     if (detected->status != PV2_LIBCD_OK) { out->status = PV2_LAYOUT_DETECT_FAILED; return; }
     words = image_stored(image) / 4u;
+    find_check(image, words);
 
     /* 1. Function list from accepted bodies. A conflicted name is still a
      * known libcd body; it can never be hooked but may be dead. Several copies
@@ -392,7 +422,7 @@ static void layout(const pv2_image *image, const struct pv2_libcd_workspace *dws
                     uint32_t ka = kseg0(a), phys = a & 0x1fffffffu;
                     /* Custom CD driver: CD controller (1F801800-3) or DMA3
                      * (1F8010B0-BF) addressed from code outside libcd. */
-                    if (cd_register(phys) && !(v >> 26 == 40u && !((v >> 16) & 31u) && request_register(phys))) {
+                    if (cd_register(phys) && !in_check(image_pc(image, 4u * k)) && !(v >> 26 == 40u && !((v >> 16) & 31u) && request_register(phys))) {
                         const int in = find_func(ws, n, image_pc(image, 4u * k));
                         if (in < 0) {
                             fail(out, PV2_LAYOUT_CUSTOM_CD, 0xffffffffu, image_pc(image, 4u * k));
@@ -657,7 +687,7 @@ static void layout(const pv2_image *image, const struct pv2_libcd_workspace *dws
                                 /* the kept stream library selects / requests data on
                                  * the CD controller before each (hooked) dma_execute;
                                  * with no CD transfer those writes do nothing */
-                                if (src < 0 || (ws->funcs[src].live && !ws->funcs[src].keep))
+                                if ((src < 0 && !in_check(image_pc(image, 4u * m))) || (src >= 0 && ws->funcs[src].live && !ws->funcs[src].keep))
                                     h_fail[j] = image_pc(image, 4u * m);
                             }
                         }

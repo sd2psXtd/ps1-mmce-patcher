@@ -71,8 +71,13 @@ Four rules keep `CUSTOM_CD` honest:
 - A 16-bit access through a sum with an index is a table of numbers (libspu's notes), even if the address before the sum
   lies in the pointer table (`numbers()`; Power Rangers).
 
-61 boot discs fail as `CUSTOM_CD` because of one function: Sony's check for modified consoles, which talks to the drive's
-test commands. The patcher refuses these discs. It does not work around the check.
+61 boot discs have a CD driver of their own because of one function: Sony's check for modified consoles, which talks to the
+drive's test commands. The patcher does not work around the check. In 54 of them the check itself reads the region in the
+console's ROM (`0xbfc7ff52`) first and is over at once if that is `E`, before the first command. On such a console the function
+stays as it is and does not count as a CD driver (`find_check` in `libcd_layout.c`: 794 instructions, recognised as a whole by a
+sum; one other word, and the program is refused). On all other consoles these programs are refused as before. The index of the
+pack and the kept analysis hold the kind of console, so an image that was prepared on a European console is examined again
+on another one. 12 of the 54, The Legend of Dragoon, still stop: their boot program unpacks the real one by itself.
 
 A driver function (`CD_cw`, `CD_sync` …) is hooked only where kept code calls it; `CD_initvol` always keeps an entry,
 because code loaded later calls it (NASCAR 2000). Code that calls the driver is mostly libds, Sony's second
@@ -243,10 +248,23 @@ measured on a real console; emulators do not have it, the launcher tests for it 
 
 - The controller has room for three sectors. `BFWRDY` comes after a sector if there is room for another one, else when the
   one that plays is over. So after a third one it does not come at once, although the sector was taken.
+- A sector must not come too fast. In 0.41 ms the controller takes it (`BFWRDY` comes), but bytes are missing and the sound is full of small
+  gaps; from 0.50 ms on it is whole. DRQSTS never asks to wait. How fast the CPU writes is set in the bus register 0xbf801018: 0x20843 (the BIOS's value) is
+  too fast, 0x20943 (libcd's) gives 0.55 to 0.68 ms. Sony's movie library changes between the two while a film runs, one sector of five came too
+  fast in Need for Speed III. So `cd_stream_sound` sets 0x20943 before each sector. Heard with numbered pieces of sound in
+  the SPU's record of its CD input (`ps1-mmce-speed/src/sound_heard.c`).
 - The last byte of a sector must come in the right one of two CPU cycles, or the sector is lost: no `BFWRDY`, and nothing of
-  it plays. Which one is right differs after each power-on. The timer of the *serial* port tells the cycle (nobody uses it), and
+  it plays. Which one is right differs after each power-on. The timer of the *serial* port tells the cycle (hardly any program uses it), and
   the first losses tell which is right. Even then 2 to 10 in 100 are lost, most in a busy game. So the cycle that was right
   before is kept for three losses in a row.
+- Exactly the 2304th byte must hit that cycle: more bytes after it neither save a lost sector nor harm a good one. Which of the two is right
+  changes with the lowest digit of the bus register 0xbf801018 (odd or even), and with nothing else that was tried. The CPU's write takes the same time either
+  way, so a loss shows only by the missing `BFWRDY` (`ps1-mmce-speed/src/sound_last.c`).
+- The cycles are told apart with the baud timer of the serial port for a cable (`CD_PUT_AT`). A program that uses the port sets its own rate:
+  Wipeout's menu leaves 1, and more than half of the sectors were lost. So 0x88 is set whenever the sound begins, but not while
+  the port is switched on for sending or receiving.
+- When a sector is seen to be over late, the end of the next one is not counted from then, but from the end that was expected (plus 8 ms). In a film a
+  VBlank may pass without a step, the look came up to 27 ms late, and a lost third sector was noticed only when nothing was left to play.
 - Lost, or taken as the third? This cannot be seen at once. A clock tells when the sector that plays is over. A sector after
   which `BFWRDY` did not come stays *open* until 8 ms after that time. If it comes, the sector was taken, and the clock is set
   right. If not, it was lost and is written again.
@@ -258,7 +276,10 @@ measured on a real console; emulators do not have it, the launcher tests for it 
   play on without the CPU. Devil Dice's film player holds back seven VBlanks (117 ms) every 1.4 seconds, and up to 19 between two films:
   one gap in five seconds remains there. Neither our tick nor its callbacks take that time (measured).
 - 53.3 ms are 839.2 lines with 60 pictures a second and 833.3 with 50, but 831.4 and 840.8 on a console that has only the
-  video clock of the other region. The launcher measures it (`measure_lines`): 0.9 % too slow was a gap every four seconds.
+  video clock of the other region. The launcher measures it (`sector_lines`): 0.9 % too slow was a gap every four seconds,
+  and too fast is worse, for a sector that was taken then seems lost. It switches to the game's kind of picture when it knows the
+  region, and measures only the foreign kind. A console with both clocks changes them up to a second after the switch and
+  loses some 100 lines then, so only the right rate twice in a row or 1.5 seconds of the wrong one count.
 - An open sector must be there to write it again. For films with `cd_stream_skip` it is read from the card again, so all three
   buffers are used: 160 ms of sound. Everything else has two, and the sector waits in the stream's buffer while it is open.
 - Never write a fourth sector. The controller counts it, and its count is wrong from then on: `BFWRDY` comes at once after every
@@ -281,7 +302,8 @@ measured on a real console; emulators do not have it, the launcher tests for it 
   read early enough even if the film's data lags behind.
 - **Music** is mostly one of eight or sixteen pieces that lie sector by sector side by side in one file. As long as a stream
   has brought nothing but sound since its start, it goes from one sector of ours straight to the next one: how far that is
-  follows from the sector's format and the speed, because it must come when this one has been played (4, 8, 16 or 32
+  follows from the sector's format and the speed (rounded: a European console has a little fewer lines in a sector's time, and seven instead
+  of eight cost another read for every sector), because it must come when this one has been played (4, 8, 16 or 32
   sectors). That is 2.4 KiB a sector instead of 7, a third of the bus. The place where a program looks for the end of its
   piece, a data sector in the place of our next sound sector, is read as before, and `GetlocL` tells the last sector of ours.
 
@@ -420,6 +442,15 @@ returns to the game; root counter 0 interrupts twice, 24 lines each, and `v2_irq
 interrupts because the counter is 16 bits wide. If the game uses that counter itself, the step waits as before. A game
 that saves I_MASK in that time and restores it later turns the VBlank off again, but the counter with it on, which
 puts it right.
+
+**Music comes later in the picture.** A program that waits for the VBlank in a loop of its own, not in libetc's `VSync`, has no
+idle poll, so all reads are done in the VBlank step. For music that was 5 ms before the program saw its VBlank: 1.8 to read a sector, 0.6 to
+write it to the CD controller, 2.8 to keep the lines quiet. Street Fighter EX2 Plus draws its character screen for almost a whole picture and shows it at the
+next VBlank, finished or not: parts were missing in two pictures of three. So if a stream has nothing but sound (`cd_stream_vblank` returns 4),
+the step only counts the VBlank, starts root counter 0 (`irq_quiet`, nine rounds, 107 lines) and hands the VBlank on. The counter's last interrupt runs
+the rest of the step (`LATE`). By then the program's own VBlank work is over, the read ends more than 48 lines before the next VBlank, so
+there is no wait, and it returns to the program directly. A program that uses the counter gets the music as before, and so
+does one that turned the counter's interrupt off meanwhile, for that VBlank.
 
 **One place on the disc, one format.** The VBlank step and the idle poll of a movie player may ask for the same
 sector within a line of each other. The card prepares three sectors for one format, so readers that disagree
@@ -569,6 +600,7 @@ Exec needs, the segments and their bytes). Offsets of sectors are multiples of 2
 | 0x801f0c00–0x801f7fff | layout workspace; the stack window of the game |
 | 0x801f8000–0x801fcfff | launch request at start, then the detection workspace |
 | 0x801fd000–0x801fefff | launcher stack |
+| 0x801ff000–0x801fffff | tables of the pack (`VALUES` in `launcher/pack.c`), then the last step of the start |
 
 A boot EXE that reaches into the launcher is patched below it and moved just before the start.
 
@@ -599,5 +631,5 @@ below 0x801fff00, and Cheesy goes through a list there that only ends at such a 
   `keep_boot_image`), and the damage showed only in large programs.
 - Test with whole games, not only with starts: 20 real faults showed only in runs of whole discs. Compare with an unpatched run before looking for a fault here:
   Tekken 2 and Parasite Eve II also stop without the patch in PCSX-Redux.
-- The launcher has about 100 bytes left (`launcher/build.py` prints its end; the limit is 0x801f0c00). Large buffers that are needed only for a
+- The launcher has about 350 bytes left (`launcher/build.py` prints its end; the limit is 0x801f0c00). Large buffers that are needed only for a
   moment belong into the ranges above, not into `.bss`.

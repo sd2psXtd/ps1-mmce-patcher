@@ -16,6 +16,7 @@ static void serial_line(const char *s) {
     bus->deselect(bus->ctx);
 }
 void logged_message(const char *s) { message(s); serial_line(s); }
+void logged_stage(const char *s) { stage(s); serial_line(s); }
 static void hex_line(char *b, const char *s, unsigned v) {
     unsigned n = 0;
     while (*s && n < 52) b[n++] = *s++;
@@ -37,6 +38,7 @@ void placement_hex(const char *s, unsigned v) {
 #endif
 
 _Noreturn void die(const char *s) {
+    if (screen_bar.look.color) { screen_bar.look.color = 0; screen_init(); }
     message("STOPPED - NO PATCH APPLIED / NOT STARTED");
     message(s);   /* reason last, so it stays visible after scrolling */
     for (;;) { }

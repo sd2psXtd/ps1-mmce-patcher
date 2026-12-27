@@ -20,13 +20,10 @@ uint8_t entry_module[PV2_MODULES] __attribute__((aligned(4)));   /* words of the
 struct module modules[PV2_MODULES];
 uint32_t module_count;
 enum { PROGRAMS_MAX = 255 };
-struct pv2_range module_text[PV2_MODULES], module_forbid[PV2_MODULES];
+struct pv2_range module_text[PV2_MODULES];
 uint32_t module_seg[PV2_MODULES][PV2_SEGMENTS];
-/* Pack offsets of each module's copies of mmce_config and pv2_session, of
- * the parameters of its module starter, and of the sum of its text (text_sum); 0: none. */
-static uint32_t value_at[PV2_MODULES][4];
-/* Bytes of the text from there to its end, if the sum is a CRC (header_crc); else 0. */
-static uint32_t value_behind[PV2_MODULES][3];
+#define value_at VALUES.at
+#define value_behind VALUES.behind
 static uint32_t pack_warnings;   /* those of the pack in use (WARN_PACK_BITS) */
 uint32_t known_warnings;
 uint32_t boot_room;       /* pack offset of BOOT_ROOM bytes for the boot_image, 0: no module may return */
@@ -331,7 +328,7 @@ static void find_modules(struct extent boot) {
  * last. A file that became a PS-X EXE without any directory change would be
  * missed: the record carries size and date. */
 #define INDEX_STATE(X) \
-    X(module_count) X(modules) X(redirect) X(entry_module) X(value_at) X(value_behind) X(module_text) X(module_seg) X(module_forbid) \
+    X(module_count) X(modules) X(redirect) X(entry_module) X(VALUES) X(module_text) X(module_seg) \
     X(pack_warnings) X(boot_room) X(boot_zeros) X(shared_count) X(shared) X(share_kfree_known) X(share_kfree_count) X(share_kfree) X(boot_places)
 static struct pv2_pack_index { uint32_t magic, build, disc_mode, boot_lba, dir_hash[2], kernel_key, sum[2]; } pack_index;   /* sum: of the state behind it */
 #define PART(x) {&x, sizeof x},
@@ -386,7 +383,7 @@ static void index_key(uint32_t boot_lba) {
     pack_index.magic = 0x49415650u;   /* the launcher build is part of the key */
     pack_index.build = launcher_build_id();
     pack_index.disc_mode = (uint32_t)g.disc_mode | (g.data_fd != 0xff ? 2u : 0u) | (g.burst ? 4u : 0u) | (g.overlay ? 8u : 0u) |
-                          (several_discs() ? 16u : 0u) | (discs.subq ? 32u : 0u) | (g.sound_map ? 64u : 0u) | (g.music ? 128u : 0u) | discs.tracks << 8 |
+                          (several_discs() ? 16u : 0u) | (discs.subq ? 32u : 0u) | (g.sound_map ? 64u : 0u) | (g.music ? 128u : 0u) | discs.tracks << 8 | european() << 18 |
                           (g.sector_lines != LINES_USUAL ? (g.sector_lines & 0xffffu) == (LINES_USUAL & 0xffffu) ? 1u << 16 : 2u << 16 : 0u);
     pack_index.boot_lba = boot_lba; pack_index.dir_hash[0] = dir_hash[0]; pack_index.dir_hash[1] = dir_hash[1];
 #ifdef PV2_NO_KERNEL_RAM
@@ -411,7 +408,7 @@ static void forget_modules(void) {
     redirect.count = 0;
     for (uint32_t i = 0; i < sizeof module_seg; ++i) ((uint8_t *)module_seg)[i] = 0;
     for (uint32_t i = 0; i < sizeof shared; ++i) ((uint8_t *)shared)[i] = 0;
-    for (uint32_t m = 0; m < PV2_MODULES; ++m) module_forbid[m].start = module_forbid[m].end = 0;
+    for (uint32_t i = 0; i < sizeof VALUES; ++i) ((uint8_t *)&VALUES)[i] = 0;
     boot_room = shared_count = share_kfree_known = share_kfree_count = segment_groups = 0;
     boot_zeros.start = boot_zeros.end = 0;
     for (uint32_t i = 0; i < PV2_IMAGES; ++i) head_buffer.image[i] = (struct pv2_resident_image){.sum = PV2_NO_IMAGE};
@@ -1038,6 +1035,7 @@ static uint8_t create_pack(void) {
 }
 /* Patch every module of the disc into the pack, or reuse the cached one. */
 static void find_or_build(struct extent boot) {
+    stage("Looking for the game's programs");
     walk_directories(); read_programs();
     redirect.count = 0;
     index_key(boot.lba);
@@ -1047,6 +1045,7 @@ static void find_or_build(struct extent boot) {
         return;
     }
     if (!boot_kfree_known && !share_off && load_pack_index()) {
+        screen_bar_part(disc_number);
         hex_message("MODULE LIST CACHED, MODULES ", module_count);
         if (redirect.count || several_discs()) {
             open_pack();
@@ -1076,10 +1075,11 @@ again:
             message("FIRST START: PREPARING THE GAME. LATER STARTS ARE FASTER");
             fd = create_pack(); pack_off = PV2_PACK_MODULES;
         }
-        static char progress[] = "PROGRAM 00 OF 00";
-        progress[8] = (char)('0' + (m + 1u) / 10u); progress[9] = (char)('0' + (m + 1u) % 10u);
-        progress[14] = (char)('0' + module_count / 10u); progress[15] = (char)('0' + module_count % 10u);
-        message(progress);
+        static char progress[] = "Preparing program 00 of 00";
+        progress[18] = (char)('0' + (m + 1u) / 10u); progress[19] = (char)('0' + (m + 1u) % 10u);
+        progress[24] = (char)('0' + module_count / 10u); progress[25] = (char)('0' + module_count % 10u);
+        screen_bar_part((module_count - m) * disc_number + 1u);
+        stage(progress);
         pack_off = pack_module(fd, m, pack_off);
         if (!pack_off) {   /* the boot EXE's kernel RAM is known now: once more inside it; or without sharing */
             struct file f = {g.bus, g.slot, fd};
@@ -1098,6 +1098,7 @@ again:
         if (mmce_fs_close_file(g.bus, g.slot, fd, &result) || result) die("PACK CLOSE FAILED");
     }
     write_pack_index(1);
+    screen_bar_part(disc_number);
     if (fd == 0xff) return;
     open_pack();
     hex_message("MODULES PACKED ", redirect.count);

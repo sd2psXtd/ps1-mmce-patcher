@@ -38,7 +38,7 @@ static uint32_t header_sum[2];   /* of the boot EXE's header sector */
 static int take_request(unsigned *slot) {
     volatile struct pv2_request *r = (volatile struct pv2_request *)(uintptr_t)PV2_REQUEST_ADDRESS;
     _Static_assert(PV2_REQUEST_PATH == NAME_CAP, "request path size");
-    if (r->magic != PV2_REQUEST_MAGIC || r->check != (~PV2_REQUEST_MAGIC ^ r->slot) || r->slot > 1) {
+    if (r->magic != PV2_REQUEST_MAGIC || r->check != (~PV2_REQUEST_MAGIC ^ r->slot) || (r->slot & ~PV2_REQUEST_BAR) > 1) {
 #ifdef PV2_TEST_CUE   /* test builds only: boot this CUE as if the Suite had asked */
         static const char test_cue[] = PV2_TEST_CUE;
         unsigned n = 0;
@@ -53,7 +53,8 @@ static int take_request(unsigned *slot) {
     unsigned i = 0;
     while (i < NAME_CAP && (image_name[i] = r->cue[i])) ++i;
     if (i == NAME_CAP) return -1;
-    *slot = r->slot;
+    *slot = r->slot & 1u;
+    if (r->slot > 1u) screen_bar.look = *(const struct pv2_bar *)&r->bar;
     return 1;
 }
 /* When the launcher starts nothing may still hold an MMCE handle: the Suite
@@ -177,7 +178,7 @@ static _Noreturn void leave(uint32_t at, const uint32_t block[START_WORDS]) {
     volatile uint32_t *dst = (volatile uint32_t *)(uintptr_t)at;
     uint32_t words = (uint32_t)(hi_copy_end - hi_copy);
     if (words > 0xc0u) for (;;) { }
-    for (uint32_t i = 0; i < words; ++i) dst[i] = hi_copy[i];
+    for (uint32_t i = 0; i < 0xc0u; ++i) dst[i] = i < words ? hi_copy[i] : 0;   /* over pack.c's VALUES */
     volatile uint32_t *arg = dst + 0xc0u;   /* parameter block at +0x300 */
     for (uint32_t i = 0; i < START_WORDS; ++i) arg[i] = block[i];
     bios_flush_cache();
@@ -358,7 +359,9 @@ static int change_disc(unsigned number) {
     const int e = pv2_disc_change(g.bus, g.slot, disc_handle, (uint8_t)number);
     return e ? e : read_about(g.bus, g.slot);
 }
+uint32_t disc_number;      /* the one in use */
 static void go_to_disc(unsigned number) {
+    disc_number = number;
     if (several_discs() && change_disc(number)) { hex_message("DISC ", number); die("MMCE DISC CHANGE FAILED"); }
 }
 /* Which discs of the list can take part: images of the same kind, that the device can mount. */
@@ -445,6 +448,7 @@ static const char *patch_disc(unsigned number, struct extent exe, const struct r
         if (*packed < redirect.count || (number > 1 && assume && already_prepared(number))) return 0;
 
         if (number > 1) go_to_disc(1);
+        stage("Loading the game");
         for (;;) {
             int loaded = load_source(source, h, hash);
             if (loaded == -2) return "BOOT EXE LAYOUT UNSUPPORTED";
@@ -476,6 +480,7 @@ static const char *patch_disc(unsigned number, struct extent exe, const struct r
                                           .kuseg = (int)h->kuseg, .index = -1, .entry = h->entry,
                                           .bss_end = h->bss_size ? h->bss + h->bss_size : 0};
         warnings &= ~(1u << WARN_SUBQ_BOOT | 1u << WARN_MODULE_ROOM);
+        stage("Patching the game");
         why = patch_target(boot_target, read_mode(redirect.count != 0) | (redirect.count && !g.overlay ? PV2_NEED_REDIRECT : 0));
         if (why == REPACK && !kfree_repacked) { kfree_repacked = 1; continue; }
         if (why == SHARE_FAILED && !share_off) {
@@ -530,23 +535,24 @@ static int find_sound_map(void) {
     return 1;
 }
 
-/* The sound's clock counts lines (cd_stream_sound). How many the 53.3 ms of a sector have depends on the console: many have the video
- * clock of their own region only, and draw the pictures of the other one 0.9 % too slowly or too fast. Before the screen is set up;
- * the results are rounded up, in 1/16 lines. */
-static void measure_lines(void) {
-    volatile uint16_t *const lines = (volatile uint16_t *)0xbf801110u, *const time = (volatile uint16_t *)0xbf801120u;
-    const uint16_t line_mode = lines[2], time_mode = time[2];
-    uint32_t found[2];
-    *(volatile uint32_t *)0xbf801814u = 0;
-    for (unsigned pal = 0; pal < 2u; ++pal) {
-        *(volatile uint32_t *)0xbf801814u = 0x08000001u | pal << 3;
-        lines[2] = 0x100; time[2] = 0x200;            /* lines; an eighth of the CPU's clock */
-        uint16_t last = time[0];
-        for (uint32_t ticks = 0; ticks < 1806336u / 8u;) { const uint16_t now = time[0]; ticks += (uint16_t)(now - last); last = now; }
-        found[pal] = lines[0];
+/* The sound's clock counts lines (cd_stream_sound), in 1/16 and rounded up. How many the 53.3 ms of a sector have is known, but for
+ * the pictures of the other region: old consoles have the video clock of their own one only, and draw the others 0.9 % too slowly
+ * or too fast. Those that have both go on with the first for up to a second after screen_mode, and lose some 100 lines with the change:
+ * so the right rate twice in a row counts, and the wrong one only if it stays. */
+static uint32_t sector_lines(uint32_t pal) {
+    volatile uint16_t *const lines = (volatile uint16_t *)0xbf801110u;
+    const uint16_t mode = lines[2];
+    uint32_t found = LINES_USUAL;
+    if (pal == european()) return found;
+    lines[2] = 0x100;
+    for (unsigned n = 28, good = 0; good < 2u; --n) {
+        if (!n) { found = pal ? LINES_50_NTSC << 16 | LINES_60 : LINES_50 << 16 | LINES_60_PAL; break; }
+        const uint16_t line = lines[0]; const uint32_t start = util_ticks32();
+        while (util_ticks32() - start < 1806336u / 8u) { }
+        good = (uint16_t)(lines[0] - line) - (pal ? 832u : 838u) < 4u ? good + 1u : 0;
     }
-    lines[2] = line_mode; time[2] = time_mode;
-    g.sector_lines = (found[0] < 835u ? LINES_60_PAL : LINES_60) | (uint32_t)(found[1] < 837u ? LINES_50 : LINES_50_NTSC) << 16;
+    lines[2] = mode;
+    return found;
 }
 
 static const char RESIDENT_SHARED[] = "RESIDENT: SHARED WITH MODULES", RESIDENT_LIBCD[] = "RESIDENT: REPLACED LIBCD CODE",
@@ -558,9 +564,10 @@ void launcher_main(void) {
     *(volatile uint32_t *)0xbf8010f0 = 0;
     for (unsigned i = 0; i < 7; ++i) *(volatile uint32_t *)(0xbf801088u + i * 16) = 0;
     *(volatile uint16_t *)0xbf801daa = 0;
-    measure_lines();
-    screen_init();
+    if (!screen_bar.look.color) screen_init();
+    screen_bar_part(4);
     message("MMCE GAME PATCHER");
+    stage("Opening the disc");
     uint16_t timer_count = *(volatile uint16_t *)0xbf801120, timer_mode = *(volatile uint16_t *)0xbf801124,
              timer_target = *(volatile uint16_t *)0xbf801128;
     uint16_t sio_mode = *(volatile uint16_t *)0xbf801048, sio_ctrl = *(volatile uint16_t *)0xbf80104a,
@@ -594,6 +601,8 @@ void launcher_main(void) {
     if (mmce_game_id_from_cnf(cnf_text, game_id, sizeof game_id)) game_id[0] = 0;
     if (boot_parse(cnf_text, boot_name, sizeof boot_name) || iso_find(&disc, boot_name, &exe)) die("ISO BOOT EXE NOT FOUND");
     about.region = boot_region(boot_name);
+    const uint32_t pal = about.region == 0x45454353u;   /* "SCEE" */
+    screen_mode(pal);      /* early: the clock may need a second, and a TV finds the game's picture sooner */
     message(boot_name);
     /* Game ID now: a resulting memory-card switch interrupts the card and, on
      * firmware before protocol 1.0, closes every MMCE handle, so remount before
@@ -601,6 +610,7 @@ void launcher_main(void) {
 #ifdef PV2_NO_GAME_ID
     if (1) message("GAME ID DISABLED (BUILD)");
 #else
+    stage("Choosing the memory card");
     if (!game_id[0]) message(game_id_state = "GAME ID: THE DISC HAS NONE");
     else if (pv2_set_game_id(bus, slot, game_id)) warn(WARN_GAME_ID);
 #endif
@@ -624,6 +634,7 @@ void launcher_main(void) {
             message(game_id_state = "GAME ID: SENT, NO CARD SWITCH");
         }
     }
+    stage("Measuring the card's speed");
     if (disc_mode) find_bursts(bus, slot, exe.lba);   /* first: with them the reference data of the calibration comes at once */
     uint32_t baud = calibrate(&image, sectors, exe);
     pv2_disc_use_bursts(g.burst, g.burst_ladder, (uint16_t)baud);
@@ -638,6 +649,7 @@ void launcher_main(void) {
     g.music = g.sound_map && g.burst && burst_sound(bus, slot, g.burst, g.burst_ladder, (uint16_t)baud, reread + 2048);
     message(!g.sound_map ? "DISC SOUND: SILENT, NO SOUND MAP" : g.music ? "DISC SOUND: PLAYED BY THE CD CONTROLLER" :
             "DISC SOUND: PLAYED BY THE CD CONTROLLER, NO AUDIO TRACKS");
+    g.sector_lines = sector_lines(pal);
     if (g.sector_lines != LINES_USUAL) hex_message("LINES IN A SOUND SECTOR ", g.sector_lines);
     message(g.overlay ? "PATCHED SECTORS: SERVED BY THE MMCE" : "PATCHED SECTORS: REDIRECTED ON THE PS1");
     hex_message("DISC BURST PROBE ", g.burst);
@@ -710,8 +722,9 @@ void launcher_main(void) {
     message(game_id_state);
     for (unsigned i = 0; i < WARN_COUNT; ++i) if (warnings >> i & 1u) message(warning_text[i]);
     new_warnings |= warnings & ~all_warnings;
-    const unsigned pause = new_warnings ? 4 : warnings ? 1 : 0;
-    message(pause == 4 ? "STARTING GAME IN 4 S - SEE WARNING" : "STARTING GAME");
+    const unsigned pause = screen_bar.look.color ? 0 : new_warnings ? 4 : warnings ? 1 : 0;
+    screen_bar.now = screen_bar.limit = SCREEN_BAR;
+    stage(screen_bar.look.color ? "Starting the game" : pause == 4 ? "STARTING GAME IN 4 S - SEE WARNING" : "STARTING GAME");
     for (unsigned i = 0; i < 20u * pause && bus->wait_us; ++i) bus->wait_us(bus->ctx, 50000);
     *(volatile uint16_t *)0xbf80104a = 0x10; *(volatile uint32_t *)0xbf801070 = ~128u;
     *(volatile uint16_t *)0xbf801048 = sio_mode; *(volatile uint16_t *)0xbf80104e = sio_baud;

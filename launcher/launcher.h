@@ -37,10 +37,12 @@ void warn(unsigned which);
  * (MMCE command 0x26 of the patched firmware), once the SIO is set up. */
 extern int serial_ready;
 void logged_message(const char *s);
+void logged_stage(const char *s);
 void logged_hex_message(const char *s, unsigned v);
 void placement_hex(const char *s, unsigned v);   /* serial only */
 #ifndef PV2_LOG_C
 #define message logged_message
+#define stage logged_stage
 #define hex_message logged_hex_message
 #endif
 #endif
@@ -61,7 +63,7 @@ struct session {
     int overlay;
     int sound_map;   /* the drive's controller plays sound from the CPU (find_sound_map): only the real console */
     int music;       /* and the MMCE makes such sound of audio tracks (burst_sound) */
-    uint32_t sector_lines;   /* cd_stream_config.sector_lines (measure_lines) */
+    uint32_t sector_lines;   /* cd_stream_config.sector_lines (main.c) */
     int copied_loader;       /* the boot EXE copies the code that starts programs somewhere, where all of them use it (image_facts.h) */
 };
 extern struct session g;
@@ -82,6 +84,9 @@ struct disc_about {
     uint16_t subq;                            /* subchannel Q overrides on the device (0: none) */
 };
 extern struct disc_about about;
+/* The region of the console's ROM, where the games read it too. Sony's check for modified consoles does nothing on a
+ * European one (libcd_layout.c): what is kept in an image counts for one kind of console. */
+static inline uint32_t european(void) { return *(const volatile uint8_t *)0xbfc7ff52u == 'E'; }
 uint32_t boot_region(const char *boot);        /* patch.c */
 /* A playlist: the resident changes the disc when the lid was opened and closed (payload/mmce_pipe.c). Every disc
  * has its own modules and pack. The program that runs may be of any of them, so the resident of the boot EXE must lie at the
@@ -93,6 +98,7 @@ struct disc_set {
     int subq;                                 /* one of them has overrides */
 };
 extern struct disc_set discs;
+extern uint32_t disc_number;
 static inline int several_discs(void) { return (discs.usable & (discs.usable - 1u)) != 0; }
 extern int launched_by_suite;
 /* Boot re-read buffer; also the shared trampoline words, each at its own time. */
@@ -294,13 +300,24 @@ static inline struct pv2_range seg_range(uint32_t s) {
     const uint32_t start = 0x80000000u | (s << 13) >> 11;
     return (struct pv2_range){start, start + ((s >> 19) << 2)};
 }
-/* RAM each analysed module may write besides kernel RAM, [start, end): from
- * its text (or the lowest address below it that its code builds or accesses)
- * to the top of RAM, where a Psy-Q start-up puts its BSS, heap and stack.
- * Unrecognised start-up: all of RAM. The shared resident may also use the boot
- * EXE's dead libcd code outside every one of these (Granstream Saga: modules
- * load above the boot EXE and return to it). */
-extern struct pv2_range module_forbid[PV2_MODULES];
+/* Above the launcher's stack, where the last step of the start goes (load_packed, start_boot): nobody needs them by then. */
+#define VALUES (*(struct values *)(uintptr_t)0x801ff000u)
+struct values {
+    /* Pack offsets of each module's copies of mmce_config and pv2_session, of
+     * the parameters of its module starter, and of the sum of its text (text_sum); 0: none. */
+    uint32_t at[PV2_MODULES][4];
+    /* Bytes of the text from there to its end, if the sum is a CRC (header_crc); else 0. */
+    uint32_t behind[PV2_MODULES][3];
+    /* RAM each analysed module may write besides kernel RAM, [start, end): from
+     * its text (or the lowest address below it that its code builds or accesses)
+     * to the top of RAM, where a Psy-Q start-up puts its BSS, heap and stack.
+     * Unrecognised start-up: all of RAM. The shared resident may also use the boot
+     * EXE's dead libcd code outside every one of these (Granstream Saga: modules
+     * load above the boot EXE and return to it). */
+    struct pv2_range forbid[PV2_MODULES];
+};
+_Static_assert(sizeof(struct values) <= 0xe00u, "the BIOS' stack is behind it");
+#define module_forbid VALUES.forbid
 void build_pack(struct extent boot);
 int read_program(void *extent, uint32_t at, void *dst, uint32_t bytes);   /* struct reader over a program of the disc; what is */
 uint32_t program_size(struct extent e);                                   /* inside, if the image has it (blob UEXE) */

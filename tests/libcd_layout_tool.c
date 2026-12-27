@@ -36,6 +36,7 @@ int main(int argc, char **argv) {
     size &= ~3u;
     /* KUSEG-linked: analysed at its KSEG0 alias, like the launcher */
     if (base >= 0x00010000u && base < 0x00200000u) { base |= 0x80000000u; pv2_libcd_layout_kuseg(1); }
+    pv2_libcd_layout_european(getenv("PV2_EUROPEAN") != 0);   /* as on a European console */
     image.bytes = file + 2048; image.size = size; image.base = base;
 #ifdef PV2_LAYOUT_HIGH_WINDOW
     memcpy(&entry, file + 0x10, 4);

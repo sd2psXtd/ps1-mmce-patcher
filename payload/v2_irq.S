@@ -175,12 +175,8 @@ pv2_tick_call:                   /* with several discs the launcher writes pv2_c
     nop
     andi $k1, $k1, 0xffef
     ori $k1, $k1, 1
+    b 0b                         /* also without a VBlank: the tick looks */
     sw $k1, 0x1074($k0)
-    lw $k1, 0x1070($k0)
-    nop
-    andi $k1, $k1, 1
-    bnez $k1, 0b
-    nop
 6:  mfc0 $k0, $14                /* nothing for the original handler: back */
     nop
 7:  lw $k1, 0($k0)

@@ -411,6 +411,12 @@ static uint32_t kept_temps(const pv2_image *im, const uint32_t *w, uint32_t word
     }
     return count;
 }
+/* This takes seconds on the console, whose screen may want to show that it goes on. */
+#ifdef PV2_FACTS_STEP
+void PV2_FACTS_STEP(void);
+#else
+#define PV2_FACTS_STEP() ((void)0)
+#endif
 void pv2_image_facts(const struct pv2_program *p, const uint8_t hooked[PV2_LIBCD_NAMES],
                      struct pv2_libcd_workspace *detect_ws, struct pv2_layout_workspace *layout_ws,
                      struct pv2_image_facts *f) {
@@ -419,10 +425,12 @@ void pv2_image_facts(const struct pv2_program *p, const uint8_t hooked[PV2_LIBCD
     for (uint32_t i = 0; i < sizeof *f / 4u; ++i) ((uint32_t *)(void *)f)[i] = 0;
     pv2_libcd_detect(&text, detect_ws, &f->detected);
     if (f->detected.status != PV2_LIBCD_OK) { f->status = PV2_FACTS_WORKSPACE; return; }
+    PV2_FACTS_STEP();
     pv2_libcd_layout_kuseg(p->kuseg);
     pv2_libcd_layout(&text, detect_ws, &f->detected, hooked, layout_ws, &f->layout);
     f->status = f->layout.status != PV2_LAYOUT_OK ? PV2_FACTS_LAYOUT : f->layout.call_count ? PV2_FACTS_OK : PV2_FACTS_NO_CALLS;
     if (f->status && f->status != PV2_FACTS_NO_CALLS) return;
+    PV2_FACTS_STEP();
     for (uint32_t i = 0; i < f->layout.hooked_count; ++i)
         if (f->layout.hooked[i].name == PV2_LIBCD_CD_cw && !(f->callback_slots = callback_slots(&text, pv2_call_pc(&f->layout.hooked[i])))) {
             f->status = PV2_FACTS_LAYOUT; f->layout.status = PV2_LAYOUT_LIVE_UNSUPPORTED; f->layout.detail_name = PV2_LIBCD_CD_cw;
@@ -447,10 +455,12 @@ void pv2_image_facts(const struct pv2_program *p, const uint8_t hooked[PV2_LIBCD
         if (sync && ready) f->own_callbacks = named(&text, w, words, &f->layout, sync) || named(&text, w, words, &f->layout, ready);
         if (f->own_callbacks || (sync && ready == sync + 4u)) { f->callback_slots = pv2_kuseg_fold(sync); f->ready_slot = pv2_kuseg_fold(ready); }
     }
+    PV2_FACTS_STEP();
     f->window_status = pv2_stack_window(&text, p->entry, p->module, &f->window);
     f->idle_found = pv2_find_vsync_idle(&text, &f->idle);
     if (p->module) f->writes_from = writes_from(p, &text, w, words);
     exec_sites(&text, w, words, stubs, stub_count, f);
+    PV2_FACTS_STEP();
     f->sector_frame = sector_frame(&text, w, words, &f->layout);
     f->whole_reads = whole_reads(&text, &f->layout);
     f->kept_temps = kept_temps(&text, w, words);

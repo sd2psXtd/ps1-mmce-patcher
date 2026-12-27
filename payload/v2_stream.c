@@ -482,6 +482,9 @@ static uint32_t dbg_now(void) { STREAM; const unsigned since = (uint16_t)(*(vola
 #endif
 #ifndef CHANNELS
 #define CHANNELS ((volatile uint32_t *)(uintptr_t)(cd + 0x10f0 - 0x1800))   /* DPCR, from the controller's registers: the test has its own */
+#define CD_DELAY (*(volatile uint32_t *)(uintptr_t)(cd + 0x1018 - 0x1800))
+#define SERIAL_CONTROL (*(volatile uint16_t *)(uintptr_t)(cd + 0x105a - 0x1800))
+#define SERIAL_BAUD (*(volatile uint16_t *)(uintptr_t)(cd + 0x105e - 0x1800))
 #endif
 extern int pv2_drv_init_volume(void);   /* v2_driver.c */
 PV2_COLD int cd_stream_sound(unsigned have) {
@@ -522,13 +525,19 @@ PV2_COLD int cd_stream_sound(unsigned have) {
     unsigned queued = p->queued, open = queued & (OPEN | HERE), third = p->ahead;   /* all three buffers */
     KEEP(third);
     queued &= 3u;
-    if (queued && (int)(now - p->end) >= 0) { --queued; p->end += p->length; }
+    unsigned seen = now;
+    if (queued && (int)(now - p->end) >= 0) {
+        /* A film's VBlank may pass without a tick, and this look comes 27 ms late. The next end must not be thought as much later, or a lost
+         * sector is noticed when nothing is left to play (NFS III: a gap every 10 s). 2000: as below. */
+        if (now - p->end > 2000u) { seen = p->end + 2000u; KEEP(seen); }
+        --queued; p->end += p->length;
+    }
     if (open) {
         const unsigned was = open;
         if (!ready && busy && (int)(now - p->until) < 0) goto out;
         open = 0;
         if (ready) {
-            queued = 2; p->end = now + p->length; p->tries = PROVEN;
+            queued = 2; p->end = seen + p->length; p->tries = PROVEN;
             SOUND_LOG(sound_dbg.room = dbg_now();)
             if (was == HERE) goto done;
         } else {   /* lost: one in ten in a busy game (a DMA comes between), so the cycle that was right before gets three tries more */
@@ -553,12 +562,18 @@ again:
             CD_PUT(3, CLEAR);
             CD_PUT(0, 0); CD_PUT(3, 0); CD_PUT(3, SOUND_MAP);
             for (unsigned i = 0; i < 64u; ++i) (void)CD_GET(0);
+            /* CD_PUT_AT's clock: a program with a cable for two consoles has set that port for itself (Wipeout's menu: every other sector
+             * was lost). Not while it sends or receives. */
+            if (!(SERIAL_CONTROL & 5u) && SERIAL_BAUD != 0x88u) SERIAL_BAUD = 0x88;
             SOUND_DBG(++pv2_dbg_sound[2];)
         }
         /* More with one channel or the lower rate, less with 8 bits */
         const unsigned coding = sector[7];
         length = length << (~coding & 1u) << (coding >> 2 & 1u) >> (coding >> 4 & 1u);
         p->length = length;
+        /* The controller loses bytes, without a sign, if a sector comes in 0.41 ms (0.50 is good). That is the bus as the BIOS sets it, 0x20843.
+         * Sony's movie library switches between that and this value, which takes 0.55 to 0.68: one sector of five was full of gaps. */
+        CD_DELAY = 0x20943;
         CD_PUT(0, 2); CD_PUT(1, coding);        /* each buffer keeps its own format */
         CD_PUT(0, 1); CD_PUT(3, READY);
         CD_PUT(0, 0); CD_PUT(3, SOUND_MAP | WRITE);
@@ -851,7 +866,7 @@ play:
             /* Nothing but sound since the start: music. Our next sector comes when this one has been played, and all up to there
              * are of other pieces (channels). */
             if (s->sounds && !s->available) {
-                s->audio_gap = (int)(sound_state.length / 52u / s->cost);
+                s->audio_gap = (int)((sound_state.length + 64u) / 52u / s->cost);   /* rounded: 13303, 13334 or 13427 are eight at double speed */
                 s->next_lba = s->audio_lba + s->audio_gap;
             }
             goto out;
@@ -911,7 +926,7 @@ int cd_stream_vblank(int may_fire) {
     FIRE_DBG(if (s->held) { if (s->dispatching || s->pumping) pv2_dbg_fire[1] += 0x10000u; else if (may_fire) pv2_dbg_fire[0] += 0x10000u; else ++pv2_dbg_fire[0]; })
     if (CD_PLAYING && !s->dispatching) cd_stream_play(-1);
     if (s->held && !s->dispatching && !s->pumping) { if (may_fire) fire_held(1); else ++s->held_vblanks; }
-    if (s->sounds && s->vblank_seq - s->read_seq > 2u) return 2;
+    if (s->sounds) return s->vblank_seq - s->read_seq > 2u ? 6 : 4;
     return loading;
 }
 #ifndef IN_INTERRUPT

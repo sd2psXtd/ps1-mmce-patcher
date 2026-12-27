@@ -1476,16 +1476,19 @@ extern int cd_worker_pump(int blocking, unsigned budget);
 extern void cd_dispatch_completion(void);
 extern uint32_t mmce_game_gp;
 /* What the last ticks saw; one block, one address (the resident is short of room). */
-static struct irq_state { uint32_t idle_seen, steps_seen, epc[2], at; uint16_t quiet, starved, end, start; uint8_t worked, clock, file, spin; } irq_state;   /* worked: 1, or MORE; and RAN */
+static struct irq_state { uint32_t steps_seen, epc[2], at; uint16_t starved, end, start; uint8_t worked, clock, file, spin; } irq_state;   /* worked: 1, or MORE; and RAN */
 #define MORE 2u
 #define RAN 4u
 #define LONG 8u   /* more, and the quiet time was long: a sector waits to be told (v2_stream.c FLAGGED) */
+#define LATE 16u  /* the work of this VBlank comes later in the picture (irq_work), or that is what the tick is there for now */
+#define LATE_LINES 70u      /* so much of the time for steps counts as gone then: the rest is enough for a sector and its way to the controller */
+#define LATE_QUIET 0x100u   /* nine rounds, 107 lines: the program's own work at the VBlank is over, and a sector fits in front of the next one */
 /* The first CdReadSync(1) after a tick that did something moves nothing itself: a program that asks once a frame, after such
  * a tick took most of it, would be in the middle of that when the next VBlank comes, and lose every other tick. */
 static unsigned tick_worked(void) {
     const unsigned worked = irq_state.worked & ~RAN;
-    irq_state.worked = worked & MORE;
-    return worked;
+    irq_state.worked = worked & (MORE | LATE);
+    return worked & ~LATE;
 }
 #define VECTOR ((volatile uint32_t *)(uintptr_t)0x80000080u)
 /* lui k0,hi; addiu k0,k0,lo */
@@ -1604,16 +1607,28 @@ __attribute__((noinline)) void pv2_irq_tick(uint32_t epc) {
     KEEP(s);
     const uint16_t start = T1_COUNT;
     unsigned worked = s->worked; KEEP(worked);
+    const uint32_t lines = (uint16_t)(start - s->end), at_vblank = R16(0xbf801070u) & 1u;
+    if (!at_vblank) {   /* root counter 0 alone: the late work, or nothing */
+        if (!(worked & LATE)) goto back;
+        worked = LATE | MORE;
+    } else {
+        if (worked & LATE) {
+            if (lines < 41u && R16(0xbf801074u) & 0x10u) { pv2_quiet = LATE_QUIET; return; }   /* the same VBlank again */
+            worked = LONG;                                     /* the program has turned that counter's interrupt off: now, then */
+        }
+        if (lines < 41u && ((R32(epc - 4u) & 0xffe0ffffu) == 0x40806000u ? (worked & (RAN | MORE)) == RAN :
+                            lines && worked & 1u && epc == s->at)) { s->worked = 0; return; }
+    }
+    KEEP(worked);
     s->worked = 0;
-    const uint32_t lines = (uint16_t)(start - s->end);
-    if (lines < 41u && ((R32(epc - 4u) & 0xffe0ffffu) == 0x40806000u ? (worked & (RAN | MORE)) == RAN :
-                        lines && worked & 1u && epc == s->at)) return;
     s->at = epc;
-    worked = irq_work(epc, s, worked & (MORE | LONG)); KEEP(worked);
+    worked = irq_work(epc, s, worked & (MORE | LONG | LATE)); KEEP(worked);
     const uint16_t end = T1_COUNT;
-    s->end = (uint16_t)(end + 4u * pv2_quiet);      /* the VBlank comes back after the quiet time, 12 lines a round */
+    s->end = (uint16_t)(end + 4u * (pv2_quiet & 15u));      /* the VBlank comes back after the quiet time, 12 lines a round */
     if (!worked) { worked = (uint16_t)(end - start) > 4u; KEEP(worked); }
     s->worked = (uint8_t)(worked | RAN);
+back:
+    if (!at_vblank) pv2_quiet = 1;                             /* to the program: the original handler has nothing to do */
 }
 /* ---- the next disc (PV2_NEED_CHANGE: only a playlist has this, others pay nothing) ----
  * v2_irq.S calls pv2_change_tick instead of pv2_irq_tick then. Nobody else uses the console's own CD
@@ -1691,7 +1706,7 @@ unsigned pv2_line_clock(void) { return irq_state.clock; }
  * next address and count: with two sectors in one tick it was too late and waited for ever. Guardian of Darkness has one
  * buffer and copies every sector out of it, byte by byte: 14 lines, one round was too short. Then the tick goes on (more).
  * Not if the game uses that counter: a wait for a count beyond the target would never end. */
-static inline __attribute__((always_inline)) int irq_quiet(uint32_t rounds) {
+static __attribute__((noinline)) int irq_quiet(uint32_t rounds) {
     uint32_t io = 0xbf801000u; KEEP(io);
 #define IO16(r) R16(io + ((uint32_t)&(r) & 0xfffu))
     const uint32_t mask = R16(io + 0x74);
@@ -1751,10 +1766,6 @@ static unsigned irq_work(uint32_t epc, struct irq_state *s, unsigned worked) {
         s->spin = !idle_restore_point && epc - s->epc[0] + IRQ_SPIN_BYTES < 2u * IRQ_SPIN_BYTES &&
                   s->epc[0] - s->epc[1] + IRQ_SPIN_BYTES < 2u * IRQ_SPIN_BYTES;
         s->epc[1] = s->epc[0]; s->epc[0] = epc;
-        uint32_t seen = s->idle_seen, count = s->quiet + 1u;
-        s->idle_seen = idle_state.ticks;
-        if (s->idle_seen != seen) { count = 0; KEEP(count); }
-        s->quiet = count;
         /* paced stream ready event (v2_stream.c), same guards as transfers */
         int may_fire = game_pc && !read_pumping && !bus_taken();
         KEEP(may_fire);
@@ -1773,13 +1784,13 @@ static unsigned irq_work(uint32_t epc, struct irq_state *s, unsigned worked) {
          * hardware at 0x12 the guard can skip every step of a short wait. Not so
          * for a movie: its player may wait in VSync too, and then had only those waits
          * (BursTrick: 44 sectors a second of 150). */
-        seen = s->steps_seen; count = s->starved + 1u;
+        uint32_t seen = s->steps_seen, count = s->starved + 1u;
         s->steps_seen = pv2_idle_stats.steps;
         if (s->steps_seen != seen) { count = 0; KEEP(count); }
         s->starved = count;
         s->start = T1_COUNT;
-        worked = 0;
-    }
+        worked &= LONG;                                 /* LONG alone: not late again (pv2_irq_tick) */
+    } else if (worked & LATE) s->start = (uint16_t)(T1_COUNT - LATE_LINES);   /* the program may have set the counter meanwhile */
     const int spin = s->spin, file = s->file;
     const unsigned stream = cd_stream_extra_lines();    /* 1: a load through the ready callback, more: a movie */
     /* A pending CdRead the idle hook does not serve: a drive delivers it by
@@ -1791,9 +1802,17 @@ static unsigned irq_work(uint32_t epc, struct irq_state *s, unsigned worked) {
 #ifdef PV2_BG_ALWAYS   /* diagnostic A/B build: the old policy */
     const int background = !full && cd_stream_busy();
 #else
-    const int background = !full && cd_stream_busy() && (s->starved >= 2u || file > 1 || stream > 1u);
+    const int background = !full && cd_stream_busy() && (s->starved >= 2u || file & 2 || stream > 1u);
 #endif
-    unsigned max_steps = full ? 64u : background ? 16u : s->quiet >= 30u;
+    unsigned max_steps = full ? 64u : background ? 16u : 0;
+    /* Nothing but music: there is time. A program that waits for the VBlank in a loop of its own puts its picture out right after it and
+     * draws the next one; with our 5 ms in front of that, the picture was shown before it was finished (Street Fighter EX2 Plus). So
+     * the VBlank goes to the program at once, and the work is done when root counter 0 has come round nine times. The bus is
+     * quiet at the next VBlank then, without a wait. */
+    if (file & 4 && !worked && max_steps && !stream && irq_quiet(LATE_QUIET)) {
+        R16(0xbf801074u) |= 1u;
+        return LATE;
+    }
     /* Interrupted inside the BIOS (ROM, or kernel RAM below the game): it may
      * be driving the memory card over the same bus (NFS III: firstfile on
      * "bu00:" never returned when a tick ran there). Leave the bus alone. */
@@ -2051,7 +2070,7 @@ go_on:
     /* pad quiet time (above), only after this tick selected the card: a step
      * that only delivered a held callback or found nothing to do leaves the
      * bus alone */
-    if (worked | rounds | (bus_releases ^ releases0)) {
+    if (!(worked & LATE) && worked | rounds | (bus_releases ^ releases0)) {
         if (!rounds && stream) { rounds = 8; KEEP(rounds); }
         if (rounds) {
             if (irq_quiet(rounds)) return rounds & 1u ? rounds + 1u : 0;   /* MORE, or MORE | LONG */
