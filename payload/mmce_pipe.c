@@ -752,7 +752,6 @@ static __attribute__((noinline)) int burst_pieces(unsigned slot, uint32_t what, 
     uint32_t rate = session->burst >> BURST_RATE;
     KEEP(rate);
     uint32_t way = session->ladder[rate], lead = way & BURST_MISSED, piece = what >> 26 & 1u ? BURST_RAW_PIECE : BURST_PIECE;
-    if (!way) return BURST_REFUSED;
     lead = (lead + BURST_MISSED) >> 12 & 4u;   /* a word, if any */
     uint8_t *start = to -= lead, status;
     uint32_t key = (what & ~(15u << 20)) | (way & 0xf000u) << 8, ahead = key - burst_asked, next = ahead < 16u;
@@ -764,7 +763,7 @@ static __attribute__((noinline)) int burst_pieces(unsigned slot, uint32_t what, 
             send_zeroed((uint8_t)((next ? ahead << 4 : 0u) | (what >> 20 & 15u))) || receive_byte(&status)) status = 0xff;
     burst_asked = key;
     const uint32_t channels = DPCR;
-    DPCR = channels & ~0x8888888u;
+    DPCR = 0;
     while (status == STREAM_BLOCK_READY) {
         uint32_t n = length < piece ? length : piece, many = 1;
         uint32_t before = *(uint32_t *)(void *)to;
@@ -2041,8 +2040,10 @@ go_on:
             uint32_t got = delivered.bytes - got0;
             step_sample(now, got);
             /* nothing ready (device still reading): a few cheap polls, then
-             * leave the rest of the frame to the game */
-            if (!got) { ++empty; KEEP(empty); if (empty >= 3u) break; }
+             * leave the rest of the frame to the game. A movie waits longer:
+             * each jump to its sound and back is two or three of them, and
+             * its picture came at half the speed (Need for Speed III) */
+            if (!got) { ++empty; KEEP(empty); if (empty > 2u + (stream >> 3)) break; }
         }
         later = 1; KEEP(later);
     }

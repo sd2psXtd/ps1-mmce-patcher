@@ -72,6 +72,7 @@ extern unsigned pv2_line_clock(void);
 static struct stream stream_state = {.sector_bytes = 2048, .cost = 64, .fired_seq = ~0u};
 volatile struct cd_stream_config cd_stream_config = {.magic = 0x5354524d, .ready_slot = (uintptr_t)&stream_state.ready_callback,
     .sector_lines = {13427, 13334}};
+#define DISC_FD (*(const volatile uint8_t *)&mmce_config.fd)   /* the low byte of the word: no mask */
 #define STREAM struct stream *s = &stream_state; __asm__("" : "+r"(s))
 #define KEEP(v) __asm__("" : "+r"(v))   /* one register, one test: the compiler would rather make copies of the paths */
 #define VBLANKS ((*(volatile uint32_t *)0xbf801814u & (1u << 20)) ? 50 : 60)
@@ -479,6 +480,9 @@ static uint32_t dbg_now(void) { STREAM; const unsigned since = (uint16_t)(*(vola
 #else
 #define SOUND_LOG(x)
 #endif
+#ifndef CHANNELS
+#define CHANNELS ((volatile uint32_t *)(uintptr_t)(cd + 0x10f0 - 0x1800))   /* DPCR, from the controller's registers: the test has its own */
+#endif
 extern int pv2_drv_init_volume(void);   /* v2_driver.c */
 PV2_COLD int cd_stream_sound(unsigned have) {
     enum { PROVEN = 10 };
@@ -515,7 +519,8 @@ PV2_COLD int cd_stream_sound(unsigned have) {
     unsigned now = s->clock;
     if (since < s->clocked) { now += since; KEEP(now); }
     now *= 16u;
-    unsigned queued = p->queued, open = queued & (OPEN | HERE);
+    unsigned queued = p->queued, open = queued & (OPEN | HERE), third = p->ahead;   /* all three buffers */
+    KEEP(third);
     queued &= 3u;
     if (queued && (int)(now - p->end) >= 0) { --queued; p->end += p->length; }
     if (open) {
@@ -543,12 +548,11 @@ PV2_COLD int cd_stream_sound(unsigned have) {
 again:
     if (!busy) queued = 0;
     KEEP(queued);
-    if (have > 1u && queued < 2u + p->ahead) {
+    if (have > 1u && queued < 2u + third) {
         if (!busy) {   /* nothing plays: begin again */
             CD_PUT(3, CLEAR);
             CD_PUT(0, 0); CD_PUT(3, 0); CD_PUT(3, SOUND_MAP);
             for (unsigned i = 0; i < 64u; ++i) (void)CD_GET(0);
-            s->credit = MOST;       /* the next one soon */
             SOUND_DBG(++pv2_dbg_sound[2];)
         }
         /* More with one channel or the lower rate, less with 8 bits */
@@ -565,7 +569,12 @@ again:
             CD_PUT(1, w); CD_PUT(1, w >> 8); CD_PUT(1, w >> 16); CD_PUT(1, w >> 24);
         }
         uint32_t w = *from;
+        /* A transfer of the MDEC's between the look at the cycle and the byte moves it: one sector of seven was lost in films, one of 40 without. */
+        volatile uint32_t *const channels = CHANNELS;
+        const uint32_t running = *channels;
+        *channels = 0;
         for (unsigned i = 0; i < 4u; ++i, w >>= 8) CD_PUT_AT(p->parity, w);   /* the last one counts; the others bring this into the cache */
+        *channels = running;
         (void)CD_GET(0);
         SOUND_LOG(if (pv2_dbg_sound_at < 48u) {
             const uint32_t t = dbg_now();
@@ -583,12 +592,26 @@ again:
             p->tries = PROVEN;
         } else {
             open = OPEN;
-            if (!p->ahead) { open = HERE; goto out; }
+            if (!third) { open = HERE; goto out; }
         }
 done:
         SOUND_DBG(++pv2_dbg_sound[0];)
         p->gap = s->next_lba - p->lba; p->lba = s->next_lba;
-        s->sound = 0; s->credit += 8;   /* sound sets the pace, its sectors wait for their turn: the VBlanks' credit only must not be less */
+        s->sound = 0;
+        /* Sound sets the pace, its sectors wait for their turn: the VBlanks' credit only must not be less. And a film's pictures keep to
+         * what is heard, as from a disc: they are due (credit) 17 sectors before their time, or 11 with two
+         * buffers (as far as the sound may be ahead). Else they are a little faster than the
+         * sound, wait for its next sector, and come at three to six VBlanks instead of four. */
+        int more = 8;
+        if (s->ring > 1u) {
+            /* it begins at until - 2000 + length */
+            more = ((int)(s->clock * 16u - p->until - p->length) + 2000 + (11 * 32 << 8) / 5) * 5 >> 8;
+            more += (int)third * 192;
+            if (p->step) more += (s->next_lba - p->back) * 32;       /* it was read ahead of them */
+            more = (more - s->credit) >> 1;
+        }
+        KEEP(more);
+        s->credit += more;
     }
 out:
     p->queued = (uint8_t)(queued | open);
@@ -616,7 +639,7 @@ PV2_COLD int cd_stream_music(unsigned have, unsigned budget) {
         const unsigned rest = 2340u - have;
         if (budget < 412u) budget = 412;
         const unsigned length = budget < rest ? budget - budget % 412u : rest;
-        const int received = crash_mmce_read_step(mmce_config.slot, (uint8_t)mmce_config.fd,
+        const int received = crash_mmce_read_step(mmce_config.slot, DISC_FD,
             (uint32_t)(SOUND_WINDOW + music_next) * 2352u + 12u + have, sector + have, length, 0);
         if (received == CRASH_MMCE_PENDING || received == CRASH_MMCE_BUSY) return 1;
         if (received < 0 || (unsigned)received > length) { crash_mmce_cancel_read(); s->offset = 0; ++music_next; }
@@ -657,10 +680,11 @@ PV2_COLD int cd_stream_skip(void) {
     if (!step || lba != p->back) {                   /* or the program looks elsewhere */
         if (s->offset) return 0;
         cd_stream_sound(1);
-        const int queued = p->queued, since = p->lba - lba;
+        int queued = p->queued; const int since = p->lba - lba;
+        KEEP(queued);
         int held = s->held;
         if (held) {
-            if (queued > 1) return 0;
+            if (!s->ready_event) return 0;   /* the program has it already (cd_ready): not a second time */
             --lba;
         }
         else {
@@ -672,15 +696,15 @@ PV2_COLD int cd_stream_skip(void) {
         }
         KEEP(held);
         p->at = p->lba + gap; step = LOOK_SOUND;
-        if (queued > 2 || (unsigned)(p->at - lba + 16) >= 64u) {
-            if (held || lba != p->over || since <= 20) return 0;
+        if (queued > 1 || (unsigned)(p->at - lba + 16) >= 64u) {
+            if (held || lba != p->over || since <= 16) return 0;
             p->at = lba; step = LOOK_FRAME;
         }
         s->held = s->ready_event = 0;                /* it is read again */
         SOUND_LOG(if (step == LOOK_SOUND) sound_dbg.look = dbg_now();)
         s->next_lba = p->back = lba; s->delivered_lba = lba - 1;
     }
-    const int received = crash_mmce_read_step(mmce_config.slot, (uint8_t)mmce_config.fd, (uint32_t)p->at * mmce_config.stride + 12u,
+    const int received = crash_mmce_read_step(mmce_config.slot, DISC_FD, (uint32_t)p->at * mmce_config.stride + 12u,
                                               header - 3, HEAD, 0);
     if (received == CRASH_MMCE_PENDING || received == CRASH_MMCE_BUSY) goto go_on;
     if (received != HEAD) { crash_mmce_cancel_read(); goto lost; }
@@ -798,7 +822,7 @@ void cd_stream_tick(unsigned budget) {
     } else if (length > 2048) { length = 2048; KEEP(length); }   /* staged transport request limit */
     at += s->offset;
     /* No overflow: a position is at most 99:59:74, and the card reads nothing behind the end of the disc. */
-    const int received = crash_mmce_read_step(mmce_config.slot, (uint8_t)mmce_config.fd,
+    const int received = crash_mmce_read_step(mmce_config.slot, DISC_FD,
                                               (uint32_t)s->next_lba * mmce_config.stride + at,
                                               (uint8_t *)cd_stream_config.buffer + s->offset, length, 0);
     if (received == CRASH_MMCE_PENDING || received == CRASH_MMCE_BUSY) goto out;
@@ -890,14 +914,28 @@ int cd_stream_vblank(int may_fire) {
     if (s->sounds && s->vblank_seq - s->read_seq > 2u) return 2;
     return loading;
 }
+#ifndef IN_INTERRUPT
+static inline uint32_t status_register(void) { uint32_t sr; __asm__ volatile("mfc0 %0,$12\n\tnop" : "=r"(sr)); return sr; }
+#define IN_INTERRUPT (!(status_register() & 1u))
+#endif
 int cd_ready(int mode, uint8_t *result) {
     STREAM;
-    if (mdec_look(2)) return 5;          /* StCdInterrupt leaves then; the sector comes again */
+    if (mdec_look(2)) goto not_yet;      /* StCdInterrupt leaves then; the sector comes again */
     if (s->held) s->held_vblanks = 3u;   /* a blocking/polling reader takes it now */
-    if (!s->ready_event) s->asked = 1;
-    if (!s->ring) s->taken_seq = s->vblank_seq;
+    if (!s->ready_event) {
+        s->asked = 1;
+        /* While the MDEC puts out a film in 24 bits, StCdInterrupt only notes that a sector is there (StCdIntrFlag), and the program calls it
+         * from the interrupt after that, unseen by us. Then the next sector may be there in part, or sound that was read ahead; only an error
+         * stops it. It took pictures with the end of a sound sector, and the MDEC stood still (Breath of Fire III, Wipeout). */
+        if (s->ring > 1u && IN_INTERRUPT) {
+not_yet:
+            if (result) *result = 4;   /* a disc error, also in the reply: the older library looks only there (Wipeout) */
+            return 5;
+        }
+    }
+    s->taken_seq = s->vblank_seq;   /* only looked at without a ring */
     if (!mode) while ((s->active || (cd_playing && cd_stream_config.audio)) && !s->ready_event) { s->credit = MOST; cd_stream_tick(2340); }
-    uint8_t response[8]; tell(response); cd_copy_reply(result, response);
+    tell(result);
     int event = s->ready_event; s->ready_event = 0; s->told = 0; return event;
 }
 #ifndef COPYING   /* the test lets an interrupt come here */

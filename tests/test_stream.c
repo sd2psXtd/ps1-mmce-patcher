@@ -6,7 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-static uint32_t gpustat, dicr, chcr4, dma0[3]; static uint16_t root1;
+static uint32_t gpustat, dicr, chcr4, dpcr = 0x0fffffff, dma0[3]; static uint16_t root1;
 /* The channel may move a block between two reads of its registers: every second look finds one block less to go
  * than the address says (real PS1: two looks at a transfer ended 0x80 bytes apart, and it was taken for two). */
 static unsigned looks, less;
@@ -20,6 +20,7 @@ static volatile void *io(uint32_t at) {
     case 0xbf801814u: return &gpustat;
     case 0xbf801080u: return dma0_look();
     case 0xbf8010f4u: return &dicr;
+    case 0xbf8010f0u: return &dpcr;
     case 0xbf8010c8u: return &chcr4;
     case 0xbf801110u: return &root1;
     default: abort();
@@ -87,6 +88,9 @@ static unsigned line_clock = 1;
 unsigned pv2_line_clock(void) { return line_clock; }
 static void copying(void);
 #define COPYING copying();
+static int in_interrupt;
+#define IN_INTERRUPT in_interrupt
+#define CHANNELS (&dpcr)
 int cd_mix(const uint8_t *volumes) { assert(volumes[0] == 0x80); return 1; }
 #include "stream_host.c"
 
@@ -523,12 +527,20 @@ static void song(void) {
 static unsigned shown, left_out, last_frame, frame_now, part, full, waiting, decode, places, in_ring[40];
 static int own;                                                        /* it reaches the controller itself (an overlay) */
 static void picture_there(void) { if (own) { chip_put(0, 0); chip_put(3, 0); } }     /* and the routine after the DMA */
+static unsigned puts_out, looked;                                      /* a film in 24 bits: of 16 times StCdInterrupt is called, so often the MDEC puts out */
 static void pictures(int event, uint8_t *result) {
-    (void)result; assert(event == 1);
-    uint32_t h[8];
+    (void)result; assert(event == 1 || puts_out);
+    uint32_t h[8] = {0};
     if (own) { chip_put(0, 0); chip_put(3, 0x80); }
+    if (puts_out && event == 1 && looked++ * 7 % 16 < puts_out) { later = 1; return; }   /* it is called again from the interrupt after that (slow), also if it had the sector meanwhile */
+    if (puts_out) {                                                    /* it goes on with every other answer, 0 too */
+        uint8_t reply[8]; const int answer = cd_ready(1, reply);
+        assert((answer == 5) == !!(reply[0] & 4));
+        if (puts_out == 8 ? reply[0] & 4 : answer == 5) return;        /* 8: the older library, which looks only at the reply (Wipeout) */
+    }
     if (full == places) return;                                        /* as StCdInterrupt does */
     pv2_dma_execute(3, h, 0, 8, 0, 0, 0); pv2_dma_execute(3, data, 0, 504, 0, 1, 0);
+    if (h[0] == 0x80010160u) for (unsigned i = 1; i < 2016; ++i) assert(((uint8_t *)data)[i] == (uint8_t)(((uint8_t *)data)[0] + i));   /* all of one sector (Breath of Fire III: the end was the sound's) */
     if (h[0] != 0x80010160u) { assert(last_frame == frames || (empties && !h[0] && !part)); return; }
     if (!(h[1] & 0xffffu)) {
         full -= part; part = 0; frame_now = h[2];                  /* one that lost sectors is gone */
@@ -554,6 +566,7 @@ static void slow(unsigned time, unsigned bytes, int skips, int gone) {
         else if (gone && gone < 3 && v % 6 == 5) { vcount += 1 + owed; owed = 0; root1 = (uint16_t)(root1 + 263); }
         else vblank(12, bytes);
         if (gone == 1 && v % 4 == 1) root1 = 0;
+        if (later) { later = 0; pictures(0, 0); }                                     /* the interrupt after a slice */
         chip_time();
         for (busy -= 10; busy <= 0 && waiting; memmove(in_ring, in_ring + 1, sizeof in_ring - sizeof *in_ring)) { --waiting; full -= *in_ring; busy += (int)(decode * *in_ring / 9); }
         if (busy < 0) busy = 0;
@@ -566,7 +579,7 @@ static void slow(unsigned time, unsigned bytes, int skips, int gone) {
     if (bytes < 1024) return;                                       /* it waits for the card */
     if (own) { assert(gone || (decode <= 41 ? v < 665 && chip.dry <= 1 : v > 690)); return; }
     if (gone) assert(!skips || (v < 676 && chip.dry <= 1));
-    else if (skips) assert(v < 672 && chip.dry <= 1 && (decode <= 41 ? !left_out : (int)(left_out - 17) * (int)decode <= (int)(decode - 39) * 160));
+    else if (skips) assert(v < 672 && chip.dry <= 1 && (puts_out || (decode <= 41 ? !left_out : (int)(left_out - 18) * (int)decode <= (int)(decode - 39) * 160)));
     else assert(decode <= 41 ? v < 665 && !chip.dry : v > 690 && chip.dry > 40);
 }
 static void films(void) {
@@ -575,6 +588,9 @@ static void films(void) {
     empties = 1; places = 32;
     for (unsigned i = 0; i < 8; ++i) for (int gone = 0; gone < 4; ++gone) slow(time[i], 4096, 1, gone);
     empties = 0;
+    in_interrupt = 1;
+    for (puts_out = 3; puts_out < 14; puts_out += 5) for (unsigned bytes = 4096; bytes > 500; bytes /= 8) for (unsigned i = 0; i < 8; ++i) slow(time[i], bytes, 1, 0);
+    puts_out = later = in_interrupt = 0;
 }
 /* An audio track plays: in order, without a break, and what the drive tells goes with it. */
 static unsigned at_play(void) { uint8_t r[8]; assert(cd_stream_control(0x11, 0, r) == 1); return ((r[5] >> 4) * 10u + (r[5] & 15u)) * 4500u + ((r[6] >> 4) * 10u + (r[6] & 15u)) * 75u + (r[7] >> 4) * 10u + (r[7] & 15u) - 150u; }

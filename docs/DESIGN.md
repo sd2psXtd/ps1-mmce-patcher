@@ -291,7 +291,9 @@ Now sound and pictures go their own ways:
   follows from the distance of the last two. A first look at 412 bytes tells if it is sound of this film. This also happens
   while a picture sector waits for a place in the player's ring; the picture is read again afterwards.
 - The pictures step over sound sectors that have been played.
-- If the sound is more than 20 sectors ahead at the end of a frame, the next frame is left out. Its first 412 bytes tell how long
+- The sound is read ahead only if at most one of its sectors waits in the controller. Each jump from the pictures to the sound and back costs
+  the card the three sectors it has ready (below).
+- If the sound is more than 16 sectors ahead at the end of a frame, the next frame is left out. Its first 412 bytes tell how long
   it is, and the first 412 bytes behind it must be the start of the frame after it. Nothing else of it is read.
 - Some films fill each frame's place up with empty sectors (Need for Speed III: 8 of 9). Before a frame is looked at, they are
   stepped over, up to the last sound sector.
@@ -299,12 +301,37 @@ Now sound and pictures go their own ways:
 - The end of a frame is seen in the buffer (last sector of its frame, delivered just now). A look must not pass for it: the first
   sector of a frame that has only one, a black picture, is the last one as well. Wipeout's film once stood still for ever, because the same
   one was looked at again and again. So a look at a frame wipes the header out.
+- **The pictures keep to the sound.** After each sound sector the credit is moved half of the way to where the pictures should be: 17
+  sectors before their sound if all three buffers are in use, 11 with two. That is as far as the sound can be ahead. Before, the
+  pictures ran on their own clock, a little faster than the sound, waited for its next sector, and came after three to six VBlanks
+  in turn in place of four.
 - If a look shows something else, the sound waits for the pictures again until the next one in order has been played.
 
 This works only for Sony's movie library: the data callback must be its `data_ready_callback`. The signature tables lack that
 function in some versions, so `image_facts.c data_ready` takes the address that `CdRead2` passes to `CdDataCallback`.
 
-What it does on the console, with a wired controller (which costs a third of the bus): Wipeout 149 sectors a second instead
+**Patience.** The card keeps the next three sectors in a row ready. After a jump it has none of them and answers `BUSY` for about a
+millisecond. The tick used to go back to the program after three such answers, so with two jumps for each sound sector a film lost much
+of its VBlanks: the intro of Need for Speed III showed 8 pictures a second. A film now waits for seven (`irq_work`): 15 pictures a second,
+the film's own rate, and 46 `BUSY` answers in a run in place of 1157 (console, BlueRetro only). Everything else still leaves after three.
+
+**No DMA at the last byte of a sound sector either.** If a transfer of the MDEC's comes between the look at the CPU cycle and the byte, the byte
+comes in the wrong cycle, and the sector is lost. In films that was one of seven. `cd_stream_sound` holds all DMA channels back for those four
+bytes, now it is about one of 25, and those are written again in time.
+
+**The program calls `StCdInterrupt` itself.** In films of 24 bits it leaves while the MDEC puts out and only notes that a sector is there
+(`StCdIntrFlag`). The program calls it again from the interrupt after that, which we do not see, and also if it got the sector from
+us meanwhile. Then the next sector may be there only in part, or the buffer holds sound that was read ahead. It took pictures with the end of a
+sound sector, the MDEC got fewer blocks than it puts out, and the picture stood still: for ever in Breath of Fire III (3 of 17 starts), for half a
+minute in Wipeout. `StCdInterrupt` asks `CdReady` first and leaves only for an error. So `cd_ready` tells a film's question from an interrupt of an error if no
+sector waits. It must do so twice: newer libraries look at what `CdReady` returns (5), Wipeout's older one ignores that and looks only at the
+seek error bit in the reply (`result[0] & 4`). A program that asks outside of interrupts gets 0 as from a drive. The other way round, `cd_stream_skip` does not read a
+sector a second time that the program took like that: the library drops the frame of a double sector. (`puts_out` in `tests/test_stream.c`.)
+
+Counting the sectors a second does not show such faults: the film ran at 150 all the time. Count the pictures that change on the
+screen (`bench/RIG_BACKLOG.md`).
+
+What the leaving out does on the console, with a wired controller (which costs a third of the bus): Wipeout 149 sectors a second instead
 of 118, Breath of Fire III 142 instead of 114, Syphon Filter 2 149. The sound starts anew at 2 to 5 of 100 sectors. How often
 differs from run to run by a factor of three, so one run each does not tell which of two rules is better.
 

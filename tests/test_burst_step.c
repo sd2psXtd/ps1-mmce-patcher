@@ -79,7 +79,7 @@ static void close_transaction(void) { if (dma_channels != 0x0fedcba9) die("DMA c
 static int burst_rx(uint32_t *data, uint32_t bytes, uint32_t seed, unsigned speed) {
     unsigned reload = speed & 0xfffu;
     if ((speed >> 12 & 15u) != clock_mode) die("the loop needs the clock mode");
-    if (dma_channels != (0x0fedcba9 & 0x07777777)) die("a DMA runs beside a piece");
+    if (dma_channels & 0x08888888) die("a DMA runs beside a piece");
     if (speed >> 16) die("speed");
     uint32_t size = slice_size() - index_ * piece, a = 0x31425344u ^ (lba | index_ << 20 | format << 26 | 3u << 28);
     if (size > piece) size = piece;

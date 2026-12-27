@@ -27,7 +27,9 @@ First release with the game menu and the companion app.
 - **Speed:** reads in bursts without an acknowledge for each byte, up to 988 KiB/s on a console with a wireless controller and 750 with a
   wired one (137 before). The rate is measured at each start and follows the bus during the game.
 - **Sound of the disc:** films, XA music and audio tracks are played by the console's CD controller.
-- **Films** keep their sound if the console is too slow for all pictures.
+- **Films** keep their sound if the console is too slow for all pictures, and the pictures come evenly: the intro of Need for Speed III shows
+  15 a second (8 in earlier builds).
+- The picture of some films does not stand still any more (Breath of Fire III, Wipeout).
 - **Games on several discs:** playlists (`.m3u`); opening and closing the lid puts in the next disc.
 - **Programs:** all programs of a disc are patched, up to 48, including those in archive files, without a header, or packed. They may start and
   return to one another through LoadExec, Load, Exec or their own loaders.
