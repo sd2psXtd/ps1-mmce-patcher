@@ -83,12 +83,12 @@ static int burst_rx(uint32_t *data, uint32_t bytes, uint32_t seed, unsigned spee
     if (speed >> 16) die("speed");
     uint32_t size = slice_size() - index_ * piece, a = 0x31425344u ^ (lba | index_ << 20 | format << 26 | 3u << 28);
     if (size > piece) size = piece;
-    if (reload < 4 || reload > 33 || reload == 9) die("reload");
+    if (reload < 3 || reload > 33 || reload == 9) die("reload");
     if ((uintptr_t)data & 3) die("alignment");
     /* the line of a wired controller: its clock modes by rate */
     if (slow_line && clock_mode != (reload == 5 ? 14u : reload < 10 ? 13u : reload == 10 ? 8u : 0u)) die("clock mode of this rate");
     if (clock_mode & 3u) { *data++ = 0; bytes -= 4; }
-    if (reload != 4) ++slow_pieces;
+    if (reload != 3) ++slow_pieces;
     if (reload == works_from) ++best_pieces;
     if (bytes != size) die("piece length");
     for (uint32_t i = 0; i < bytes; ++i) ((uint8_t *)data)[i] = raw(lba, slice_start() + index_ * piece + i);

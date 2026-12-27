@@ -24,7 +24,7 @@ First release with the game menu and the companion app.
 
 ### Patcher
 
-- **Speed:** reads in bursts without an acknowledge for each byte, up to 988 KiB/s on a console with a wireless controller and 750 with a
+- **Speed:** reads in bursts without an acknowledge for each byte, up to 1270 KiB/s on a console with a wireless controller and 750 with a
   wired one (137 before). The rate is measured at each start and follows the bus during the game.
 - **Sound of the disc:** films, XA music and audio tracks are played by the console's CD controller.
 - **Films** keep their sound if the console is too slow for all pictures, and the pictures come evenly: the intro of Need for Speed III shows

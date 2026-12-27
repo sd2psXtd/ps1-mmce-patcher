@@ -136,12 +136,12 @@ readers ask for whole pieces of 256 or 412 bytes, and the resident reads its pac
 pack* below).
 
 **The rate is never fixed.** What the wiring takes depends on the setup, for example on a wired controller,
-which shares the lines with the card. `payload/burst_rate.h` lists 12 burst rates (reload 4 to 33), and the card
+which shares the lines with the card. `payload/burst_rate.h` lists 13 burst rates (reload 3 to 33), and the card
 can follow the clock in six ways (firmware `doc/ps1-mmce-burst.md`, *Clock modes*). The launcher tries every rate
 with every clock mode (`launcher/burst_probe.c`) and hands the game a ladder of up to seven pairs, fastest first,
 each with the clock mode that lost the fewest pieces. One lost piece of 16 is allowed: once a single unlucky piece
-cost a game its best rate for the whole session. A clean clock (no controller, or a BlueRetro) gives reload 4 in
-mode 0; a wired controller reload 5 in mode E. From reload 10 on the pair without hysteresis comes first, so the ladder
+cost a game its best rate for the whole session. A clean clock (no controller, or a BlueRetro) gives reload 3 in
+mode 8; a wired controller reload 5 in mode E. From reload 10 on the pair without hysteresis comes first, so the ladder
 still holds if a controller is plugged in during the game.
 
 In the game (`burst_count`) a rate stays in use while fewer than a fifth of its pieces fail: that is about what the
@@ -149,6 +149,19 @@ next slower one would cost. After every 256 good pieces (100 KB) the faster rate
 comes the acknowledged path (if it is there), from which a burst is tried again every four reads. Its own rate was measured by the
 launcher too, and `read_result` lowers it if the link fails. A failed read is repeated up to 48 times before the game
 hears of it.
+
+**The receive loop** (`payload/burst_rx.S`). SIO0 must get each byte while the one before it is shifted out: if the clock pauses for just
+one bit, the receiver takes a bit that nobody sent. At reload 3 that window is 24 CPU cycles, and waiting for "room for a byte"
+takes up to 10 of them. A loop that waits for each byte loses one piece in five there or all of them, which looked like a limit of the wiring.
+So only one byte in four waits; the other three are written 8 * reload cycles after the one before, and the console's clock and the CPU's are
+the same one. All channels of the DMA are held for the length of a piece, interrupts are off, and the loop runs once against memory first, so
+that it is in the cache. After "all sent" it waits one byte's time more: that comes up to one bit before the last byte is in the FIFO, too
+early to read it from reload 10 on.
+
+| KiB/s, BlueRetro only, no bad piece | reload 3 | reload 4 | reload 5 | reload 8 | reload 12 | reload 27 |
+|---|---|---|---|---|---|---|
+| pieces of 2048 bytes | 1270 | 970 | 784 | 498 | 335 | 150 |
+| pieces of 412 bytes | 1075 | 849 | 699 | 457 | 313 | 143 |
 
 **What a burst read looks like.** One request brings up to a whole sector: pieces of 256 bytes of user data, or of 412
 bytes with the header in front (five of them end where the user data ends). Each piece has two sums that start from

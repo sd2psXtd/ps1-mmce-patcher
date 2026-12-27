@@ -760,7 +760,7 @@ static __attribute__((noinline)) int burst_pieces(unsigned slot, uint32_t what, 
     /* handle, sector, count (more than any read; it ends with the selection), format, piece size; first piece */
     if (error || (!next && (send_zeroed((uint8_t)(what >> 28)) || send_u32(what & 0xfffffu) ||
             send_u32(8u << 16 | (way & 0xf000u) | BURST_ZEROS << 8 | (what >> 26 & 3u) << 8 | piece >> 8) || send_zeroed((uint8_t)piece))) ||
-            send_zeroed((uint8_t)((next ? ahead << 4 : 0u) | (what >> 20 & 15u))) || receive_byte(&status)) status = 0xff;
+            send_zeroed((uint8_t)((ahead & -next) << 4 | (what >> 20 & 15u))) || receive_byte(&status)) status = 0xff;
     burst_asked = key;
     const uint32_t channels = DPCR;
     DPCR = 0;

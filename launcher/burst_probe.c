@@ -69,7 +69,7 @@ uint32_t probe_burst(const sio_bus_t *bus, unsigned slot, uint8_t disc, uint32_t
         unsigned least = rounds * PIECES / 16u + 1u;
         for (unsigned mode = 0; mode < sizeof modes[0] && least; ++mode) {
             const struct source from = {bus, slot, disc, reload,
-                                        burst_reload(rate) | (unsigned)modes[found && rate >= 5u][mode] << 12, PIECE, 0};
+                                        burst_reload(rate) | (unsigned)modes[found && rate >= 6u][mode] << 12, PIECE, 0};
             unsigned bad = 0;
             for (unsigned round = 0; round < rounds && bad < least; ++round) {
                 const unsigned before = bad, limit = least < round + 2u ? least : round + 2u;

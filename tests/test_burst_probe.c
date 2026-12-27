@@ -41,9 +41,12 @@ static void die(const char *what) { fprintf(stderr, "burst probe: %s (%04x %04x 
 int main(void) {
     for (unsigned i = 0; i < sizeof sector; ++i) sector[i] = (uint8_t)rand();
     all(0);
-    if (probe() != 1 || ladder[0] != 4 || ladder[1] != 5 || (ladder[6] & 0xfffu) != 12) die("a clean link");
+    if (probe() != 1 || ladder[0] != 3 || ladder[1] != 4 || (ladder[6] & 0xfffu) != 10) die("a clean link");
     all(1);
     if (probe() || ladder[0]) die("a dead link");
+    all(0);   /* the console without a controller: reload 3 only without hysteresis */
+    loss[3][0] = 1; for (unsigned m = 13; m < 16; ++m) loss[3][m] = loss[4][m] = 1;
+    if (probe() != 1 || ladder[0] != 0x8003 || ladder[1] != 4) die("reload 3 in its own mode");
     /* a wired controller: reload 5 loses one piece in 200 in its best mode, a quarter in another */
     unsigned best = 0;
     for (unsigned n = 0; n < 1000; ++n) {
