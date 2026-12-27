@@ -39,8 +39,8 @@ def ask(method, path, body=None, token=token, host=None):
     r = c.getresponse(); data = r.read(); c.close(); return r.status, data
 
 
-def call(name, want=200, token=None, **args):
-    status, data = ask('POST', '/' + name, json.dumps(args), token or globals()['token']); assert status == want, (name, status, data); return json.loads(data)
+def call(what, want=200, token=None, **args):
+    status, data = ask('POST', '/' + what, json.dumps(args), token or globals()['token']); assert status == want, (what, status, data); return json.loads(data)
 
 
 def finish():
@@ -122,6 +122,18 @@ status, data = ask('GET', '/picture?' + urllib.parse.urlencode(dict(path=paths[2
 assert 'error' in call('cover', 400, paths=paths, width=3, height=h, pixels='') and 'error' in call('title', 400, path=paths[0], title='  ')
 for p in paths: mmce_disc.verify(p)
 
+# a background: its name, its checksum, the picture of it, removed again
+wide, high = cover.SCREEN; assert call('start')['screen'] == [wide, high] and call('card', path=str(sd))['backgrounds'] == []
+photo = base64.b64encode(b''.join(bytes((x // 2, y, 90, 255)) for y in range(high) for x in range(wide))).decode()
+assert call('background', path=str(sd), name='Sea: ' + 'ä' * 30, pixels=photo)['backgrounds'] and call('background', path=str(sd), name='Hill', pixels=photo)['name'] == 'Hill'
+there = call('card', path=str(sd))['backgrounds']; assert there[0] == 'Hill' and len(there) == 2 and all(len(n.encode()) <= 43 for n in there), there
+raw = (sd / 'MMCE-LAUNCHER/BACKGROUNDS/Hill.mcv').read_bytes(); total = 0x811c9dc5
+for v in raw[16:]: total = (total ^ v) * 0x01000193 & 0xffffffff
+assert cover.size(raw) == (wide, high) and struct.unpack_from('<I', raw, 8)[0] == total
+status, data = ask('GET', '/background_picture?' + urllib.parse.urlencode(dict(path=str(sd), name='Hill', token=token))); assert status == 200 and data[:4] == b'\x89PNG'
+assert 'error' in call('background', 400, path=str(sd), name='x', pixels='') and 'error' in call('background_remove', 400, path=str(sd), name='../STATE')
+assert call('background_remove', path=str(sd), name='Hill')['backgrounds'] == there[1:]
+
 # an old image without the list of programs; a job that is stopped; a full card is told before
 with open(paths[1], 'r+b') as f:
     gen, at, blobs = mmce_disc.read_directory(f); f.seek(mmce_disc.DIR_B if at == mmce_disc.DIR_A else mmce_disc.DIR_A)
@@ -151,7 +163,7 @@ ours.write_bytes(ours.read_bytes() + b'!'); assert call('card', path=str(sd))['l
 # covers from an address: only the serial number goes out, only pictures come in
 assert 'error' in call('covers', 400, address='http://x/{serial}') and 'error' in call('covers', 400, address='https://x/'); call('covers', address='https://example.invalid/{serial}.jpg')
 assert ask('GET', '/find_cover?' + urllib.parse.urlencode(dict(serial='../x', token=token)))[0] == 400
-assert json.loads((work / 'settings.json').read_text())['card'] == str(sd) and [f for f in call('folders', path=str(sd))['folders']] == ['Games', 'stopped']
+assert json.loads((work / 'settings.json').read_text())['card'] == str(sd) and [f for f in call('folders', path=str(sd))['folders']] == ['Games', 'MMCE-LAUNCHER', 'stopped']
 server.shutdown()
 
 # the packed app (make app): its page, its fonts and the launcher come out of the one file

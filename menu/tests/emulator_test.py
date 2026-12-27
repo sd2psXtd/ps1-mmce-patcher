@@ -31,6 +31,7 @@ def saves(image):
 
 
 def main():
+    if card.exists(): sys.exit('%s has a card of an earlier run: give a new folder' % work)
     subprocess.run([sys.executable, str(HERE / 'samples.py'), str(card)], check=True)
     one, two = card / 'MemoryCards/1/1.mcd', work / 'samples-work/slot2.mcd'
     before1, before2 = saves(one), saves(two)

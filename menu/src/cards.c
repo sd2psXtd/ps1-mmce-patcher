@@ -23,7 +23,8 @@ static unsigned side;                             /* the slot in use */
 static int show_deleted;
 static uint8_t image[MC_SECTOR_SIZE + IMAGE + 4]; /* a save or a card on its way; a file that is longer shows */
 
-static unsigned rows(void) { return (unsigned)(SCREEN_H - 40 - 34 - 24) / ROW_H; }
+enum { HEAD = LIST_Y + 1, TOP = HEAD + 21, HALF = PAGE_W / 2 };
+static unsigned rows(void) { return (unsigned)(PAGE_END - 1 - TOP) / ROW_H; }
 static const char *card_error(int error) {
     switch (error) {
     case MC_VERIFY: return "The card did not keep what was written";
@@ -51,7 +52,7 @@ static void read_again(unsigned slot) {
 }
 static void list_saves(slot_t *s) {
     s->count = saves_list((const uint8_t (*)[128])s->dir, s->save, show_deleted, &s->free);
-    s->known = 0; cursor_set(&s->at, s->at.at, s->count, rows()); s->at.slide = 0;
+    s->known = 0; cursor_set(&s->at, s->at.at, s->count, rows());
 }
 void cards_enter(void) { for (unsigned i = 0; i < 2; ++i) { read_again(i); slots[i].mmce = 0; slots[i].name[0] = 0; } }
 
@@ -97,9 +98,9 @@ static const char *doing;
 static void working(unsigned part, unsigned whole) {
     int x, y;
     video_begin(); draw_page();
-    window(300, 70, &x, &y, doing);
-    progress(x + 14, y + 8, 272, part, whole);
-    text(SMALL, x + 14, y + 19, "Do not take a card out now.", theme->dim, theme->panel);
+    window(320, 38, &x, &y, doing);
+    progress(x + 14, y + 8, 292, part, whole);
+    text(SMALL, x + 14, y + 23, "Do not take a card out now.", theme->dim);
     video_end();
 }
 static int blocks_read(unsigned slot, const unsigned *chain, unsigned count, uint8_t *to, unsigned whole) {
@@ -353,34 +354,38 @@ void cards_input(uint16_t p) {
     }
 }
 void cards_draw(void) {
+    fill(PAGE_X + HALF - 1, PAGE_Y, 2, PAGE_END - PAGE_Y, theme->line);
+    fill(PAGE_X, TOP - 3, PAGE_W, 1, theme->line);
     for (unsigned i = 0; i < 2; ++i) {
         slot_t *s = &slots[i]; const int active = i == side; char line[48];
-        const list_box_t b = {16 + (int)i * 244, 62, 236, rows(), ROW_H}, words = {b.x + 14, b.y, b.w - 14, b.rows, ROW_H};
-        const uint32_t behind = mix(theme->top, theme->bottom, 40);
+        const list_box_t b = {LIST_X + (int)i * (HALF - 1), TOP, HALF - 7, rows(), ROW_H, SMALL, 0, 0}, words = {b.x + 26, b.y, b.w - 26, b.rows, ROW_H, SMALL, 0, 0};
         const uint32_t ink = active ? theme->accent : theme->dim;
-        int x = text(BODY, b.x + 4, 41, S_CARD, ink, behind);
-        x = text(BODY, x + 5, 41, i ? "Slot 2" : "Slot 1", ink, behind);
-        if (s->name[0]) text_n(SMALL, x + 8, 44, s->name, (unsigned)text_fit(SMALL, s->name, 84), theme->dim, behind);
+        if (active) fill(PAGE_X + 2 + (int)i * (HALF - 1), PAGE_Y + 1, HALF - 3, TOP - 4 - PAGE_Y, mix(theme->back, theme->line, 70));
+        const int x = text(SMALL, b.x + 4, HEAD, i ? "Slot 2" : "Slot 1", ink);
+        if (s->name[0]) text_n(SMALL, x + 10, HEAD, s->name, (unsigned)text_fit(SMALL, s->name, 100), theme->dim);
         if (s->state == READY) {                             /* 15 blocks */
             str_put(line, str_number(line, 0, sizeof line, s->free), sizeof line, " free");
-            text(SMALL, b.x + b.w - 4 - text_width(SMALL, line), 41, line, ink, behind);
-            for (unsigned k = 0; k < 15; ++k) fill(b.x + b.w - 4 - 60 + (int)k * 4, 55, 3, 3, mc_dir_is_free(s->dir[k + 1]) || s->dir[k + 1][0] >> 4 == 10 ? theme->line : theme->accent);
+            text(SMALL, b.x + b.w - 6 - text_width(SMALL, line), HEAD, line, ink);
+            for (unsigned k = 0; k < 15; ++k) fill(b.x + 4 + (int)k * 15, HEAD + 11, 13, 4, mc_dir_is_free(s->dir[k + 1]) || s->dir[k + 1][0] >> 4 == 10 ? mix(theme->back, theme->line, 90) : theme->accent);
         }
-        if (active) fill_round(b.x - 2, b.y - 1, b.w + 4, (int)b.rows * ROW_H + 8, theme->accent);
-        list_panel(&b);
         const char *const none = s->state == NOTHING ? "No memory card" : s->state == READING ? "Reading" : s->state == BLANK ? "Not formatted" : s->count ? 0 : "No saves";
-        if (none) { text(BODY, b.x + (b.w - text_width(BODY, none)) / 2, b.y + 40, none, theme->dim, theme->panel); continue; }
+        if (none) { centered(SMALL, b.x, b.w, b.y + 50, none, theme->dim); continue; }
         cursor_t shown = s->at;
-        if (active) list_focus(&b, &s->at, s->count); else { shown.at = ~0u; shown.slide = 0; }
+        if (active) list_focus(&b, &s->at, s->count); else shown.at = ~0u;
         for (unsigned k = s->at.first; k < s->count && k < s->at.first + b.rows; ++k) {
-            const save_t *v = &s->save[k]; const int y = b.y + 4 + (int)(k - s->at.first) * ROW_H;
+            const save_t *v = &s->save[k]; const int y = b.y + 1 + (int)(k - s->at.first) * ROW_H;
             str_number(line, 0, sizeof line, v->blocks);
-            list_text(&words, active ? &s->at : &shown, k, k < s->known ? v->title : v->code, 0, line, v->deleted ? theme->dim : theme->text);
+            list_text(&words, &shown, k, k < s->known ? v->title : v->code, 0, line, v->deleted ? theme->dim : theme->text);
             if (k < s->known && v->frames) {
                 const unsigned pace = v->frames == 3 ? 11 : 16;
-                icon_draw(i * 45u + k * 3u + video_frame / pace % v->frames, b.x + 10, y, 26, 16, v->deleted ? 56 : 128);
+                icon_draw(i * 45u + k * 3u + video_frame / pace % v->frames, b.x + 6, y, 26, 16, v->deleted ? 56 : 128);
             }
         }
         list_scrollbar(&b, &s->at, s->count);
+        if (active && s->at.at < s->count) {
+            const save_t *v = &s->save[s->at.at];
+            str_put(line, str_number(line, 0, sizeof line, v->blocks), sizeof line, v->blocks == 1 ? " block" : " blocks");
+            ui_info(v->code, line);
+        }
     }
 }

@@ -54,7 +54,7 @@ dist: all check
 
 # menu/src/font_data.inc from the fonts in menu/assets
 font:
-	mkdir -p $(BUILD) && cc -O2 -w menu/tools/mkfont.c -lm -o $(BUILD)/mkfont && $(BUILD)/mkfont menu/assets > menu/src/font_data.inc
+	$(PYTHON) menu/tools/mkfont.py menu/assets > menu/src/font_data.inc
 
 clean:
 	cmake -E remove_directory $(BUILD)

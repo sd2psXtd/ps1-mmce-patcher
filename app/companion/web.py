@@ -39,7 +39,7 @@ class App:
 
     # ---- one method for a request; the arguments are the JSON object's ----
     def start(self):
-        return dict(version=VERSION, settings=self.settings, places=card.places(), cover=[cover.WIDTH, cover.HEIGHT], home=str(pathlib.Path.home()))
+        return dict(version=VERSION, settings=self.settings, places=card.places(), cover=[cover.WIDTH, cover.HEIGHT], screen=cover.SCREEN, home=str(pathlib.Path.home()))
 
     def folders(self, path=''):
         """For the page's own folder dialog: a browser does not tell a page where a file is."""
@@ -59,7 +59,7 @@ class App:
         root = self.root(path)
         self.remember(card=str(root))
         games = card.games(root)
-        return dict(path=str(root), games=games, folder=card.games_folder(games), launcher=card.launcher_state(root), **card.space(root))
+        return dict(path=str(root), games=games, folder=card.games_folder(games), backgrounds=card.backgrounds(root), launcher=card.launcher_state(root), **card.space(root))
 
     def sources(self, path, card_path=''):
         root = pathlib.Path(path).expanduser().resolve()
@@ -103,13 +103,18 @@ class App:
         return {}
 
     def cover(self, paths, width, height, pixels):
-        """pixels: base64 of 4 bytes a pixel, as a canvas has them."""
-        rgba = base64.b64decode(pixels)
-        rgb = bytearray(len(rgba) // 4 * 3)
-        for c in range(3):
-            rgb[c::3] = rgba[c::4]
-        card.put_cover(paths, cover.encode(width, height, bytes(rgb)))
+        card.put_cover(paths, cover.encode(width, height, self.rgb(pixels)))
         return {}
+
+    def background(self, path, name, pixels):
+        root = self.root(path)
+        name = card.put_background(root, name, cover.background(self.rgb(pixels)))
+        return dict(name=name, backgrounds=card.backgrounds(root))
+
+    def background_remove(self, path, name):
+        root = self.root(path)
+        card.background_path(root, name).unlink()
+        return dict(backgrounds=card.backgrounds(root))
 
     def title(self, path, title):
         card.put_title(path, title)
@@ -131,15 +136,28 @@ class App:
         return {}
 
     @staticmethod
+    def rgb(pixels):
+        """pixels: base64 of 4 bytes a pixel, as a canvas has them."""
+        rgba = base64.b64decode(pixels)
+        rgb = bytearray(len(rgba) // 4 * 3)
+        for c in range(3):
+            rgb[c::3] = rgba[c::4]
+        return bytes(rgb)
+
+    @staticmethod
     def root(path):
         root = pathlib.Path(path).expanduser().resolve()
         if not path or not root.is_dir():
             raise ValueError('The card is not there: %s' % path)
         return root
 
-    # ---- these two answer with a picture ----
+    # ---- these answer with a picture ----
     def picture(self, path):
         blob = card.get_cover(path)
+        return 'image/png', cover.png(blob) if cover.size(blob) else b''
+
+    def background_picture(self, path, name):
+        blob = card.background_path(self.root(path), name).read_bytes()
         return 'image/png', cover.png(blob) if cover.size(blob) else b''
 
     def find_cover(self, serial):
@@ -159,8 +177,8 @@ class App:
         return kind, data
 
 
-CALLS = ('start', 'folders', 'card', 'sources', 'pack', 'programs', 'jobs', 'cancel', 'clear', 'cover', 'title', 'playlist', 'install', 'covers')
-PICTURES = ('picture', 'find_cover')
+CALLS = ('start', 'folders', 'card', 'sources', 'pack', 'programs', 'jobs', 'cancel', 'clear', 'cover', 'title', 'playlist', 'install', 'covers', 'background', 'background_remove')
+PICTURES = ('picture', 'find_cover', 'background_picture')
 
 
 class Handler(http.server.BaseHTTPRequestHandler):

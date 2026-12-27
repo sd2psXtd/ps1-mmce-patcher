@@ -53,6 +53,20 @@ def cover(k, w=176, h=112):
     return b'MCV1' + struct.pack('<HH', w, h) + bytes(8) + pal + px
 
 
+def background():
+    """Hills in the evening."""
+    w, h = 512, 240
+    pal = [min(31, 3 + i // 9) | min(31, 1 + i // 14) << 5 | max(2, 14 - i // 16) << 10 for i in range(128)] + [(i // 24) | (1 + i // 14) << 5 | (3 + i // 12) << 10 for i in range(128)]
+    px = bytearray()
+    for y in range(h):
+        for x in range(w):
+            hill = next((k for k in (2, 1, 0) if y > 100 + 38 * k + (22 - 4 * k) * math.sin(x / (46 + 17 * k) + 2 * k)), None)
+            px.append(min(127, y * 127 // 170) if hill is None else 128 + 110 - 40 * hill)
+    data = struct.pack('<256H', *pal) + bytes(px); total = 0x811c9dc5
+    for v in data: total = (total ^ v) * 0x01000193 & 0xffffffff
+    return b'MCV1' + struct.pack('<HHI4x', w, h, total) + data
+
+
 def memory_card(saves):
     """128 KiB; saves: (code, title, blocks, pictures, deleted)."""
     card = bytearray(131072); block = 1
@@ -99,6 +113,8 @@ def main():
         if k % 4 != 2:
             with open(out, 'r+b') as f: mmce_disc.put_blob(f, 'XCOV', cover(k))
     cards = root / 'MemoryCards/1'; cards.mkdir(parents=True, exist_ok=True); (cards / '1.mcd').write_bytes(memory_card(ONE)); (work / 'slot2.mcd').write_bytes(memory_card(TWO))
+    scenes = root / 'MMCE-LAUNCHER/BACKGROUNDS'; scenes.mkdir(parents=True, exist_ok=True); (scenes / 'Evening.mcv').write_bytes(background())
+    (scenes / 'Broken.mcv').write_bytes(background()[:-9] + b'broken it')         # its checksum is wrong: never shown
     (root / 'Homebrew').mkdir(exist_ok=True); (root / 'Homebrew/Hello.exe').write_bytes(exe())
     for n in ('PS1-Games/.hidden', 'Music', 'Photos'): (root / n).mkdir(exist_ok=True)
     (root / 'Music/notes.txt').write_text('nothing to start here\n')

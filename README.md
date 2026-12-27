@@ -77,7 +77,8 @@ This repository contains no game files, no BIOS and no code from Sony's library.
 
 ## Licence
 
-MIT, see [LICENSE](LICENSE). The fonts are Barlow by Jeremy Tribby (SIL Open Font License, `menu/assets/OFL.txt`);
-`menu/tools/stb_truetype.h` is by Sean Barrett (public domain).
+MIT, see [LICENSE](LICENSE). The launcher's fonts are unscii by Viznut (public domain) and Spleen by
+Frederic Cambus (BSD 2-Clause, `menu/assets/spleen-LICENSE.txt`), the companion app's is Barlow by Jeremy Tribby (SIL Open Font License,
+`menu/assets/OFL.txt`).
 
 *PlayStation is a trademark of Sony Interactive Entertainment. This project has nothing to do with Sony.*

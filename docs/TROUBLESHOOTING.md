@@ -21,7 +21,7 @@ afterwards.
 ## The game starts, but something is missing
 
 Some games leave less room than the patcher needs for all its parts. It then leaves out the least important ones, and says so
-in the summary before the start.
+in the summary before the start. The launcher shows it only with *Settings*, *Debug* on.
 
 | Message | Effect |
 |---|---|

@@ -1,8 +1,9 @@
-"""Covers for the launcher: blob XCOV (docs/FILES.md), 8 bits a pixel with a palette of 15-bit colours."""
+"""Covers (blob XCOV) and background pictures for the launcher (docs/FILES.md): 8 bits a pixel with a palette of 15-bit colours."""
 import struct
 import zlib
 
 WIDTH, HEIGHT = 176, 112                # drawn at 174 x 110; the launcher's pixels are 0.625 as wide as high: a square
+SCREEN = 512, 240                       # a background: the whole picture, 4:3
 HEAD = '<4sHH8x'
 BLACK = 0x8000                          # 0 would be a hole
 
@@ -14,6 +15,18 @@ def encode(width, height, rgb):
     pixels = reduce_bits(width, height, rgb)
     palette, index = median_cut(pixels, 256)
     return struct.pack(HEAD, b'MCV1', width, height) + struct.pack('<256H', *palette) + bytes(index[p] for p in pixels)
+
+
+def background(rgb):
+    """rgb: 3 bytes a pixel, SCREEN of them. The checksum (FNV-1a) shows the launcher what got lost on the way."""
+    if len(rgb) != SCREEN[0] * SCREEN[1] * 3:
+        raise ValueError('a background has %d x %d pixels' % SCREEN)
+    pixels = reduce_bits(*SCREEN, rgb)
+    palette, index = median_cut(pixels, 256)
+    data, total = struct.pack('<256H', *palette) + bytes(index[p] for p in pixels), 0x811c9dc5
+    for b in data:
+        total = (total ^ b) * 0x01000193 & 0xffffffff
+    return struct.pack('<4sHHI4x', b'MCV1', *SCREEN, total) + data
 
 
 def reduce_bits(width, height, rgb):
@@ -74,7 +87,7 @@ def median_cut(pixels, colours):
 
 
 def size(blob):
-    """(width, height) of a cover, or None if it is none."""
+    """(width, height) of a cover or a background, or None if it is none."""
     if not blob or len(blob) < 528:
         return None
     magic, width, height = struct.unpack_from(HEAD, blob)

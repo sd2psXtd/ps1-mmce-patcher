@@ -77,9 +77,33 @@ to date*.
 
 The list is there at once after the start; a search in the background finds what is new. Programs (`.exe`) start too.
 
-**Settings:** theme, NTSC or PAL for the menu, the page it begins with, start of the last game after 3, 5 or 10 seconds,
-covers, a new search, and which card has the games. Beside the slot is the speed of the link that the menu measured: about 850 kHz with a
+**Settings:** Up and down choose, left and right change. Everything is kept on the card.
+
+| | |
+|---|---|
+| Colours | Black, Grey, Blue, Green, Amber, Console, Winter, Midnight |
+| Background | Plain, Gradient, Shapes, Stars, the cover of the chosen game, or [your own pictures](#your-own-background) |
+| Background brightness | Dark, Medium, Bright; Full dims a picture only behind the lists |
+| Text size | Normal: 16 games on the screen; Large: 11 |
+| Covers | Off, Small in the corner of the list, Large beside a narrower list |
+| First page | the page the menu begins with |
+| Start the last game | off, or after 3, 5 or 10 seconds without a button |
+| Debug | Off: a game's start shows a bar; On: everything the patcher does, as text |
+| Video | NTSC or PAL for the menu; games choose for themselves |
+| Games card | the slot of the card with the games |
+| Search for games again | reads the whole card anew |
+
+Beside the slot is the speed of the link that the menu measured: about 850 kHz with a
 wired controller, 2800 kHz and more without. Files that the menu writes are read back and compared.
+
+![The settings](images/settings.png)
+
+### Your own background
+
+In the companion app: *Card*, *Add a picture* under *Backgrounds for the launcher*. It fits the picture to the screen and puts it into
+`MMCE-LAUNCHER/BACKGROUNDS` on the card, as many as you like. Then choose it in the launcher under *Settings*, *Background*.
+
+### Memory cards
 
 **Cards** looks after memory cards in both slots: copy, move, delete, bring deleted saves back, format, change the virtual card,
 keep saves (`.mcs`) and whole cards (`.mcd`) as files on the SD card and put them back. Left and right change the
@@ -89,7 +113,11 @@ memory card, Cross is for the chosen save, Triangle for the whole card. Everythi
 
 ## Starting a game
 
-The screen shows what the patcher does. Then the game starts.
+The screen shows how far the start is and what is being done. Then the game starts. If the patcher has to stop, the reason
+appears as text. With *Settings*, *Debug* on, everything it does and all its warnings appear as text; switch it on if a game does not
+run as it should.
+
+![A game starts](images/start.png)
 
 - **The first start takes longer.** Every program on the disc is examined and patched. That takes 5 to 30 seconds for most games
   and up to a few minutes for discs with very many programs. **Do not switch off meanwhile**; if it happens, the next start does
@@ -97,7 +125,7 @@ The screen shows what the patcher does. Then the game starts.
 - **Later starts** take a few seconds.
 - **After an update** of the launcher, the first start of each game takes longer again. Each time that leaves some unused space
   in the image; `mmce_disc.py compact GAME.mmcd` gives it back.
-- A line in the summary such as `NO ROOM FOR ...` means that the game runs without that part. See
+- With Debug on, a line in the summary such as `NO ROOM FOR ...` means that the game runs without that part. See
   [Troubleshooting](TROUBLESHOOTING.md).
 
 **Speed.** The patcher measures the bus at each start. With a wireless adapter in the controller port, a card can deliver up to
@@ -124,7 +152,7 @@ console's lid, wait a second, close it.** That puts in the next disc, and after 
 
 ## What is written to the SD card
 
-- `MMCE-LAUNCHER/`: the list of games, settings, saves you kept as files,
+- `MMCE-LAUNCHER/`: the list of games, settings, background pictures, saves you kept as files,
 - `PV2PAYLD.BIN` in the top folder: part of the patcher; it is replaced when it does not fit the launcher,
 - playlists beside games on several discs,
 - in each image: what the patcher found and the patched sectors. The game's own sectors are never changed.

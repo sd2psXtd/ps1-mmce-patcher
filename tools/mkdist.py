@@ -26,7 +26,8 @@ takes longer than the later ones.
 User guide, troubleshooting, compatibility:
 https://github.com/sd2psXtd/ps1-mmce-patcher
 
-LICENSE: this project. OFL.txt: the fonts (Barlow by Jeremy Tribby).
+LICENSE: this project. OFL.txt: the app's font (Barlow by Jeremy Tribby).
+spleen-LICENSE.txt: the launcher's large font (Spleen by Frederic Cambus).
 '''
 
 
@@ -58,7 +59,7 @@ def main():
     out = a.build / 'dist'
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
-    licences = [('LICENSE', ROOT / 'LICENSE'), ('OFL.txt', ROOT / 'menu/assets/OFL.txt')]
+    licences = [('LICENSE', ROOT / 'LICENSE'), ('OFL.txt', ROOT / 'menu/assets/OFL.txt'), ('spleen-LICENSE.txt', ROOT / 'menu/assets/spleen-LICENSE.txt')]
     name = 'mmce-game-patcher-' + version
     pack(out / (name + '.zip'), name, [(menu.name, menu), (app.name, app), ('README.txt', README % version), ('CHANGELOG.md', ROOT / 'CHANGELOG.md'), *licences])
     name = 'mmce-game-patcher-core-' + version

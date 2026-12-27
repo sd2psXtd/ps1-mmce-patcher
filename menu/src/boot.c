@@ -8,6 +8,7 @@
 #include "platform.h"
 #include "pv2_request.h"
 #include "str.h"
+#include "video.h"
 static int str_length_ok(unsigned n) { return n && n < PV2_REQUEST_PATH; }
 extern const uint8_t pv2_launcher_begin[], pv2_launcher_end[];
 extern const uint8_t pv2_payload_begin[], pv2_payload_end[];
@@ -20,11 +21,11 @@ static int payload_install(mcfs_t *fs, void (*status)(const char *))
     const uint32_t size = (uint32_t)(pv2_payload_end - pv2_payload_begin);
     if (!file_same(fs, PAYLOAD_FILE, pv2_payload_begin, size))
         return 0;
-    status("Writing " PAYLOAD_FILE);
+    status("Updating the patcher's file");
     return file_write(fs, PAYLOAD_FILE, pv2_payload_begin, size);
 }
 
-int boot_disc(mcfs_t *fs, const char *cue, void (*status)(const char *), void (*restart)(void))
+int boot_disc(mcfs_t *fs, const char *cue, void (*status)(const char *), void (*restart)(void), const boot_bar_t *bar)
 {
     uintptr_t stack;
     const unsigned slot = fs->slot;
@@ -56,8 +57,17 @@ int boot_disc(mcfs_t *fs, const char *cue, void (*status)(const char *), void (*
     volatile struct pv2_request *request = (volatile struct pv2_request *)PV2_REQUEST_ADDRESS;
     for (unsigned i = 0; i < PV2_REQUEST_PATH; ++i)
         request->cue[i] = i <= length ? cue[i] : 0;
-    request->slot  = slot;
-    request->check = ~PV2_REQUEST_MAGIC ^ slot;
+    const uint32_t word = bar ? slot | PV2_REQUEST_BAR : slot;
+    if (bar)
+    {
+        uint32_t palette, y = video_hand_over(bar->text, &palette);
+        request->bar.color = bar->color;
+        request->bar.back  = bar->back;
+        request->bar.at    = (y + (uint32_t)bar->y) << 16 | (uint32_t)bar->x;
+        request->bar.clut  = palette;
+    }
+    request->slot  = word;
+    request->check = ~PV2_REQUEST_MAGIC ^ word;
     request->magic = PV2_REQUEST_MAGIC;
     loader_bios_a0(0x44, 0, 0, 0); /* FlushCache */
     ((void (*)(void))PV2_LAUNCHER_ADDRESS)();
@@ -73,5 +83,5 @@ int boot_program(mcfs_t *fs, const char *path, void (*status)(const char *))
 {
     tell = status;
     (void)link_measure(fs, path, 96);                        /* a program has no checksum, and the loader keeps this speed */
-    return psx_launch(fs, path, fs->slot, exe_status, 0);
+    return psx_launch(fs, path, fs->slot, status ? exe_status : 0, 0);
 }

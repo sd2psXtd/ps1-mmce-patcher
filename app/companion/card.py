@@ -11,6 +11,7 @@ from . import cover, known, mmce_disc, names, resource
 HOME = 'MMCE-LAUNCHER'
 LEFT_OUT = {HOME.lower(), 'memorycards', 'system volume information', '$recycle.bin', 'lost.dir'}
 PATH_MAX = 239                          # what the patcher takes
+BACKGROUNDS = 'MMCE-LAUNCHER/BACKGROUNDS'
 # What was found in images, by path, size and time: a card inside the memory card device takes seconds for each of them.
 memory, memory_file, reading = {}, None, [0, 0]
 
@@ -183,6 +184,29 @@ def get_cover(path):
     with open(path, 'rb') as f:
         mmce_disc.read_header(f)
         return mmce_disc.get_blob(f, 'XCOV')
+
+
+# ---- background pictures ----
+def backgrounds(root):
+    try:
+        return sorted((p.stem for p in (pathlib.Path(root) / BACKGROUNDS).iterdir() if p.suffix.lower() == '.mcv' and not p.name.startswith('.')), key=str.lower)
+    except OSError:
+        return []
+
+
+def background_path(root, name):
+    if name not in backgrounds(root):
+        raise ValueError('There is no background %s on the card' % name)
+    return pathlib.Path(root) / BACKGROUNDS / (name + '.mcv')
+
+
+def put_background(root, name, blob):
+    """The name as the launcher can show it: up to 43 bytes."""
+    name = names.clean(names.clean(name).encode('utf-8')[:43].decode('utf-8', 'ignore')) or 'Picture'
+    folder = pathlib.Path(root) / BACKGROUNDS
+    folder.mkdir(parents=True, exist_ok=True)
+    replace(folder / (name + '.mcv'), blob)
+    return name
 
 
 def put_title(path, text):

@@ -1,6 +1,6 @@
 'use strict';
 const token = location.hash.slice(1), $ = (q, from = document) => from.querySelector(q), all = (q, from = document) => [...from.querySelectorAll(q)];
-let at = null, sources = null, shape = [176, 112], open = null, version = 0;
+let at = null, sources = null, shape = [176, 112], screenShape = [512, 240], open = null, version = 0;
 const wanted = new Set();                                   // games made just now whose covers are to be found
 
 async function call(name, args = {}) {
@@ -63,7 +63,7 @@ function show() {
     other: 'BOOT.EXE on this card is another program. It is kept as BOOT-OLD.EXE if you install the launcher.'}[at.launcher.now] + (at.launcher.here ? '' : ' This copy of MMCE Companion comes without the launcher.');
   $('#install').disabled = !at || !at.launcher.here || at.launcher.now === 'same';
   $('#install').textContent = at && at.launcher.now === 'older' ? 'Update the launcher' : 'Install the launcher';
-  choose();
+  choose(); scenes();
 }
 $('#filter').oninput = show;
 $('#again').onclick = doing(() => read(at.path));
@@ -72,14 +72,18 @@ $('#install').onclick = doing(async () => { const r = await call('install', {pat
 
 // ---- covers ----
 async function cover(blob, paths) {
-  const image = await createImageBitmap(blob), side = Math.min(image.width, image.height), wide = image.width / image.height;
-  const [w, h] = shape, canvas = make('canvas', {width: w, height: h}), c = canvas.getContext('2d', {willReadFrequently: true});
-  c.imageSmoothingQuality = 'high';
-  if (wide > 0.8 && wide < 1.3) c.drawImage(image, 0, 0, w, h);                           // nearly square: all of it
-  else c.drawImage(image, (image.width - side) / 2, (image.height - side) / 2, side, side, 0, 0, w, h);
+  const image = await createImageBitmap(blob), wide = image.width / image.height;
+  await call('cover', {paths, width: shape[0], height: shape[1], pixels: pixels(image, ...shape, wide > 0.8 && wide < 1.3 ? wide : 1)});       // nearly square: all of it
+}
+// The middle of the picture, `wide` times as wide as high, on w x h pixels whatever shape they have on the TV.
+function pixels(image, w, h, wide) {
+  const canvas = make('canvas', {width: w, height: h}), c = canvas.getContext('2d', {willReadFrequently: true});
+  const iw = Math.min(image.width, image.height * wide), ih = Math.min(image.height, image.width / wide);
+  c.imageSmoothingQuality = 'high'; c.fillRect(0, 0, w, h);
+  c.drawImage(image, (image.width - iw) / 2, (image.height - ih) / 2, iw, ih, 0, 0, w, h);
   const bytes = c.getImageData(0, 0, w, h).data; let text = '';
   for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192));
-  await call('cover', {paths, width: w, height: h, pixels: btoa(text)});
+  return btoa(text);
 }
 async function find(serial, paths) {
   const r = await fetch(picture('find_cover', {serial}));
@@ -95,6 +99,25 @@ $('#missing').onclick = doing(async () => {
   }
   b.disabled = false; version = Date.now(); show(); say(`${good} of ${plural(list.length, 'cover')} found`);
 });
+
+// ---- backgrounds ----
+function scenes() {
+  $('#scene-add').disabled = !at;
+  $('.scenes').replaceChildren(...(at ? at.backgrounds : []).map(name => make('figure', {}, make('img', {alt: '', src: picture('background_picture', {path: at.path, name, v: version})}),
+    make('figcaption', {}, make('span', {title: name}, name), make('button', {className: 'plain', onclick: doing(async () => { at.backgrounds = (await call('background_remove', {path: at.path, name})).backgrounds; scenes(); })}, 'Remove')))));
+}
+async function addScenes(files) {
+  const list = [...files].filter(f => f.type.startsWith('image/'));
+  if (!at) throw new Error('Choose the SD card first');
+  if (!list.length) throw new Error('Drop a picture file here');
+  for (const f of list) { say(`Adding ${f.name}`); at.backgrounds = (await call('background', {path: at.path, name: f.name.replace(/\.[^.]+$/, ''), pixels: pixels(await createImageBitmap(f), ...screenShape, 4 / 3)})).backgrounds; }
+  version = Date.now(); scenes(); say(`${plural(list.length, 'background')} on the card`);
+}
+$('#scene-add').onclick = () => $('#scenes input').click();
+$('#scenes input').onchange = doing(async e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) await addScenes(f); });
+const wall = $('#scenes');
+wall.ondragover = e => { e.preventDefault(); wall.classList.add('over'); }; wall.ondragleave = e => { if (!wall.contains(e.relatedTarget)) wall.classList.remove('over'); };
+wall.ondrop = doing(async e => { e.preventDefault(); wall.classList.remove('over'); await addScenes(e.dataTransfer.files); });
 
 // ---- a game ----
 function detail(g) {
@@ -216,7 +239,7 @@ all('[data-tab]').forEach(b => b.onclick = () => tab(b.dataset.tab));
 $('#address-save').onclick = doing(async () => { await call('covers', {address: $('#address').value.trim()}); say('Saved'); });
 doing(async () => {
   show();
-  const s = await call('start'); shape = s.cover; settings = s.settings; $('#address').value = s.settings.covers;
+  const s = await call('start'); shape = s.cover; screenShape = s.screen; settings = s.settings; $('#address').value = s.settings.covers;
   const likely = s.places.find(p => p.path === s.settings.card) || s.places.find(p => p.likely);
   if (likely) await read(likely.path); else if (s.settings.card) await read(s.settings.card).catch(() => { });
   watch();

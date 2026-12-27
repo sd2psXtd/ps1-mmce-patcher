@@ -4,6 +4,8 @@
 #include "library.h"
 enum { RECENT_MAX = 12, FAVOURITES_MAX = 512 };
 enum { AUTO_OFF, AUTO_3, AUTO_5, AUTO_10 };
+enum { COVERS_OFF, COVERS_SMALL, COVERS_LARGE, COVERS_COUNT };
+enum { PICTURE_NAME = 48 };
 typedef struct { char path[PATH_MAX]; uint16_t starts; uint8_t slot, spare; } recent_t;
 typedef struct {
     char magic[4]; uint32_t sum;
@@ -11,6 +13,8 @@ typedef struct {
     uint32_t favourite_count, recent_count;
     recent_t recent[RECENT_MAX];
     uint32_t favourites[FAVOURITES_MAX];
+    uint8_t background, light, large_text, debug;   /* from here on: only in files MLS2 */
+    char picture[PICTURE_NAME];         /* background BACKGROUND_PICTURE: which */
 } state_t;
 extern state_t state;
 extern int state_changed;

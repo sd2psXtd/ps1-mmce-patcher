@@ -12,7 +12,10 @@ First release with the game menu and the companion app.
 - All games of the card in one list with covers; favourites, games started last, folders.
 - Games on several discs as one entry, playlists, a disc queue.
 - Memory card manager for both slots, with files on the SD card.
-- Starts the last game by itself, if you want that. Themes, NTSC and PAL.
+- Starts the last game by itself, if you want that. NTSC and PAL.
+- A game's start shows a bar, the percentage and what is being done; with *Debug* on, the messages of the patcher.
+- Looks as you like it: eight sets of colours, backgrounds (moving shapes, stars, the cover of the game, your own pictures), two sizes
+  of text and of covers.
 - Measures how fast the link to the card may be, and reads back what it writes.
 
 ### MMCE Companion (new)
@@ -20,7 +23,7 @@ First release with the game menu and the companion app.
 - Makes `.mmcd` images from CUE/BIN, BIN, ISO, zip and CHD, with the `.sbi` or `.lsd` file beside them; warns if a disc looks as if
   that file is missing.
 - Tells which games are known not to work.
-- Covers, titles, playlists; brings images of older versions up to date; installs the launcher.
+- Covers, titles, playlists, background pictures for the launcher; brings images of older versions up to date; installs the launcher.
 
 ### Patcher
 
@@ -29,11 +32,18 @@ First release with the game menu and the companion app.
 - **Sound of the disc:** films, XA music and audio tracks are played by the console's CD controller.
 - **Films** keep their sound if the console is too slow for all pictures, and the pictures come evenly: the intro of Need for Speed III shows
   15 a second (8 in earlier builds).
+- The sound of films is whole again: the CD controller lost bytes if the program had set the bus to its fastest (Need for Speed III), and
+  the gaps that are left are fewer.
+- Consoles with both video clocks: the sound of films ran by the wrong one in 60 Hz games, and in some starts of 50 Hz games.
+- Wipeout's menu music has no holes any more.
+- Music from the disc does not delay the picture any more: parts of the character screen of Street Fighter EX2 Plus flickered.
 - The picture of some films does not stand still any more (Breath of Fire III, Wipeout).
 - **Games on several discs:** playlists (`.m3u`); opening and closing the lid puts in the next disc.
 - **Programs:** all programs of a disc are patched, up to 48, including those in archive files, without a header, or packed. They may start and
   return to one another through LoadExec, Load, Exec or their own loaders.
 - All retail BIOS versions are known now, those of the last SCPH-102 and SCPH-1002 too: games had less room for the patcher's code there.
+- 25 more games on European consoles, among them Crash Bash, Vandal Hearts II and Wild Arms 2: they have Sony's check for modified consoles,
+  which is over by itself there.
 - Large programs, programs with their stack or data in the kernel's memory, and those with checksums over themselves.
 - **Saving** while music plays: reads do not get in the way of the BIOS's memory card functions any more (Need for Speed III).
 - Many games' own ways to use the library, see [How the patcher works](docs/DESIGN.md).

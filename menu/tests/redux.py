@@ -59,6 +59,7 @@ def main():
     ap.add_argument('--exe', default=str(ROOT / 'build/menu/mmce-launcher.exe')); ap.add_argument('--vram', action='store_true')
     ap.add_argument('--redux', default=str(ROOT / '../pcsx-redux/pcsx-redux')); ap.add_argument('--bios', default=str(ROOT / '../pcsx-redux/src/mips/openbios/openbios.bin'))
     ap.add_argument('--template', default=str(ROOT / 'tools/redux-template')); ap.add_argument('--mcd', default='')
+    ap.add_argument('--cycles', type=int, default=0, help='CPU cycles per byte of the card (0: at once)')
     a = ap.parse_args(); out = pathlib.Path(a.out).resolve(); out.mkdir(parents=True, exist_ok=True)
     for f in pathlib.Path(a.template).iterdir():
         if f.is_file(): shutil.copyfile(f, out / f.name)
@@ -67,7 +68,7 @@ def main():
     for old in (*out.glob('*.raw'), *out.glob('*.png')): old.unlink()
     profile = json.loads((out / 'pcsx.json').read_text())
     profile['emulator'].update(Bios=a.bios, Dynarec=False, **{'8Megs': False}, IsoPath='', PsxExe='', EXP1Filepath='', PIOConnected=False, AutoUpdate=False,
-                               MMCE1Enabled=True, MMCE1Root=str(pathlib.Path(a.card).resolve()), MMCE2Enabled=False, Mcd1=str(out / 'card1.mcd'), Mcd2=str(out / 'card2.mcd'), MMCEByteCycles=0)
+                               MMCE1Enabled=True, MMCE1Root=str(pathlib.Path(a.card).resolve()), MMCE2Enabled=False, Mcd1=str(out / 'card1.mcd'), Mcd2=str(out / 'card2.mcd'), MMCEByteCycles=a.cycles)
     profile['emulator']['Debug'].update(Debug=True, GdbServer=False, WebServer=False, FirstChanceException=0)
     profile['SPU']['Mute'] = True
     (out / 'pcsx.json').write_text(json.dumps(profile))

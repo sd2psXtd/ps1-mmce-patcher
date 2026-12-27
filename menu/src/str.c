@@ -44,8 +44,9 @@ void latin1(char *to, unsigned room, const char *utf8, unsigned length) {
 }
 void copy(void *to, const void *from, unsigned bytes) { uint8_t *d = to; const uint8_t *s = from; while (bytes--) *d++ = *s++; }
 void clear(void *to, unsigned bytes) { uint8_t *d = to; while (bytes--) *d++ = 0; }
-uint32_t checksum(const void *data, unsigned bytes) {     /* FNV-1a */
-    const uint8_t *s = data; uint32_t h = 0x811c9dc5u;
+uint32_t checksum_on(uint32_t h, const void *data, unsigned bytes) {     /* FNV-1a */
+    const uint8_t *s = data;
     while (bytes--) h = (h ^ *s++) * 0x01000193u;
     return h;
 }
+uint32_t checksum(const void *data, unsigned bytes) { return checksum_on(CHECKSUM_START, data, bytes); }

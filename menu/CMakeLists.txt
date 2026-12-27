@@ -26,7 +26,7 @@ if(CMAKE_CROSSCOMPILING)
     set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/patcher-embed.S" PROPERTIES
         OBJECT_DEPENDS "${PATCHER_BUILD}/loader.bin;${PATCHER_BUILD}/PV2PAYLD.BIN")
     add_executable(launcher_elf src/start.S src/main.c src/cards.c src/saves.c src/library.c src/state.c src/link.c src/details.c
-        src/ui.c src/video.c src/str.c src/boot.c src/runtime.c "${CMAKE_CURRENT_BINARY_DIR}/patcher-embed.S"
+        src/background.c src/ui.c src/video.c src/str.c src/boot.c src/runtime.c "${CMAKE_CURRENT_BINARY_DIR}/patcher-embed.S"
         "${LOADER_ROOT}/src/platform.c" "${LOADER_ROOT}/src/loader_bios.c" "${LOADER_ROOT}/src/loader_bios.S")
     target_include_directories(launcher_elf PRIVATE src "${LOADER_ROOT}/src" "${CMAKE_CURRENT_SOURCE_DIR}/../launcher")
     target_link_libraries(launcher_elf PRIVATE psx_card psx_mmce)

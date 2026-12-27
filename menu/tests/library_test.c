@@ -63,6 +63,13 @@ int main(void) {
     recent_remove(0); assert(!strcmp(state.recent[0].path, "o.mmcd"));
     favourite_toggle(5); favourite_toggle(6); favourite_toggle(5); assert(!is_favourite(5) && is_favourite(6));
     state.theme = 3; assert(!state_save(&fs)); state_defaults(); assert(!state_load(&fs) && state.theme == 3 && is_favourite(6) && state.recent_count == RECENT_MAX - 1);
+    {   /* a file of the first version, without the background: the rest of it stays */
+        item_t *const f = item("MMCE-LAUNCHER/STATE.DAT"); const unsigned old = __builtin_offsetof(state_t, background);
+        assert(f->size == sizeof state && f->data[3] == '2');
+        f->data[3] = '1'; f->size = old; const uint32_t sum = checksum(f->data + 8, old - 8); memcpy(f->data + 4, &sum, 4); state_defaults();
+        assert(!state_load(&fs) && state.theme == 3 && is_favourite(6) && state.background && !state.picture[0]);
+        assert(!state_save(&fs) && item("MMCE-LAUNCHER/STATE.DAT")->size == sizeof state && !state_load(&fs) && is_favourite(6));
+    }
     item("MMCE-LAUNCHER/STATE.DAT")->data[30] ^= 1; assert(state_load(&fs) && !state.theme && state.covers);
     puts("library: ok"); return 0;
 }

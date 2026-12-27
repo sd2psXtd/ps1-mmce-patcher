@@ -1,14 +1,17 @@
 #include "state.h"
+#include "background.h"
 #include "link.h"
 #include "str.h"
 state_t state;
 int state_changed;
 #define STATE_FILE HOME "/STATE.DAT"
-static uint32_t state_sum(void) { return checksum(&state.theme, sizeof state - (unsigned)((const uint8_t *)&state.theme - (const uint8_t *)&state)); }
+enum { OLD_SIZE = __builtin_offsetof(state_t, background) };       /* MLS1, before there were backgrounds */
+static uint32_t state_sum(unsigned size) { return checksum(&state.theme, size - __builtin_offsetof(state_t, theme)); }
+static void look_defaults(void) { clear(&state.background, sizeof state - OLD_SIZE); state.background = BACKGROUND_SHAPES; state.light = 1; }
 void state_defaults(void) {
     clear(&state, sizeof state);
-    state.magic[0] = 'M'; state.magic[1] = 'L'; state.magic[2] = 'S'; state.magic[3] = '1';
-    state.covers = 1;
+    state.magic[0] = 'M'; state.magic[1] = 'L'; state.magic[2] = 'S'; state.magic[3] = '2';
+    state.covers = COVERS_SMALL; look_defaults();
 }
 int state_load(mcfs_t *fs) {
     mcfs_file_t file; uint32_t got = 0;
@@ -16,15 +19,19 @@ int state_load(mcfs_t *fs) {
     if (!error) {
         error = mcfs_read(fs, &file, &state, sizeof state, &got);
         (void)mcfs_close(fs, &file);
-        if (error || got != sizeof state || state.magic[0] != 'M' || state.magic[3] != '1' || state.sum != state_sum() ||
+        const unsigned size = state.magic[3] == '1' ? OLD_SIZE : sizeof state;
+        if (error == MMCE_FS_RESULT_EOF && got == OLD_SIZE) error = 0;
+        if (error || got != size || state.magic[0] != 'M' || (state.magic[3] != '1' && state.magic[3] != '2') || state.sum != state_sum(size) ||
             state.favourite_count > FAVOURITES_MAX || state.recent_count > RECENT_MAX) error = error ? error : 1;
         for (unsigned i = 0; i < RECENT_MAX; ++i) state.recent[i].path[PATH_MAX - 1] = 0;
+        if (size == OLD_SIZE) { look_defaults(); state.magic[3] = '2'; }
+        state.picture[PICTURE_NAME - 1] = 0;
     }
     if (error) state_defaults();
     return error;
 }
 int state_save(mcfs_t *fs) {
-    state.sum = state_sum();
+    state.sum = state_sum(sizeof state);
     (void)mcfs_mkdir(fs, HOME);
     const int error = file_write(fs, STATE_FILE, &state, sizeof state);
     if (!error) state_changed = 0;

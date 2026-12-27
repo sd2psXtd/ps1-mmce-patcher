@@ -19,7 +19,7 @@ All numbers are little endian. Checksums are FNV-1a, 32 bits.
 | 528 | width × height | a byte a pixel, rows from the top |
 
 A colour of 0 would be transparent on the console; black is `0x8000`. The
-launcher shows a cover in 174 × 110 pixels of its screen of 512 × 240, whose
+launcher shows a cover in up to 172 × 108 pixels of its screen of 512 × 240, whose
 pixels are 0.625 times as wide as high: a square on the TV. The app makes
 176 × 112. For a playlist, the cover of the first disc counts.
 
@@ -60,7 +60,8 @@ names that begin with a dot.
 | File | |
 |---|---|
 | `LIBRARY.DAT` | the list of games: `MLB1`, number of games, bytes of names, checksum, the entries (`game_t` in `menu/src/library.h`), the paths. Without it, or with a wrong checksum, the list is empty until the search has ended |
-| `STATE.DAT` | settings, recent games, favourites: `state_t` in `menu/src/state.h`, begins with `MLS1` and a checksum. A favourite is the checksum of the game's path |
+| `STATE.DAT` | settings, recent games, favourites: `state_t` in `menu/src/state.h`, begins with `MLS2` and a checksum. `MLS1` files, without the background, are read too. A favourite is the checksum of the game's path |
+| `BACKGROUNDS/*.mcv` | background pictures: the format of a cover with 512 × 240 pixels; at offset 8 the checksum of everything from offset 16 on (0: not checked), then four bytes of 0. The name is what the settings show: up to 47 bytes with `.mcv`. The launcher takes 48 pictures |
 | `Disc queue.m3u` | the last disc queue |
 | `SAVES/*.mcs` | a save: its directory entry (128 bytes), then its blocks of 8192 bytes. The usual format of memory card programs |
 | `CARDS/*.mcd` | a whole memory card, 131072 bytes; `.mcr` is read too |
