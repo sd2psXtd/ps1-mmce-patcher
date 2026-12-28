@@ -1,6 +1,7 @@
 """Finds disc images on the computer that can become .mmcd images."""
 import pathlib
 import shutil
+import sys
 import zipfile
 
 from . import card, known, mmce_disc, names
@@ -8,6 +9,12 @@ from . import card, known, mmce_disc, names
 SYNC = b'\0' + b'\xff' * 10 + b'\0'
 IMAGES = ('.cue', '.iso', '.bin', '.img')
 UNPACKED_MAX = 2 << 30      # of one archive: a disc has 0.9 GB
+
+
+def chdman():
+    """The program that unpacks CHD images: installed, or beside this app (on Windows nothing installs it where programs are found)."""
+    here = pathlib.Path(sys.executable if getattr(sys, 'frozen', False) else sys.argv[0]).resolve().parent
+    return shutil.which('chdman') or shutil.which('chdman', path=str(here))
 
 
 def archived(z):
@@ -67,7 +74,7 @@ def sheet(path):
 
 def look(text, folder):
     """(bytes, game ID or '', audio tracks) of what a CUE sheet describes."""
-    files = mmce_disc.parse_cue(text.decode('latin-1'))
+    files = mmce_disc.parse_cue(mmce_disc.cue_string(text))
     paths = [folder / name for name, _ in files]
     for p in paths:
         if not p.is_file():
@@ -89,7 +96,7 @@ def find(root):
         entry = dict(path=str(p), kind='cue', bytes=0, id='', audio=0, error='')
         try:
             text = p.read_bytes()
-            used |= {str(p.parent / name).lower() for name, _ in mmce_disc.parse_cue(text.decode('latin-1'))}
+            used |= {str(p.parent / name).lower() for name, _ in mmce_disc.parse_cue(mmce_disc.cue_string(text))}
             entry['bytes'], entry['id'], entry['audio'] = look(text, p.parent)
         except (mmce_disc.DiscError, OSError, IndexError) as e:
             entry['error'] = str(e) or 'unreadable'
@@ -100,8 +107,8 @@ def find(root):
             continue
         entry = dict(path=str(p), kind=kind[1:], bytes=p.stat().st_size, id='', audio=0, error='')
         if kind == '.chd':
-            if not shutil.which('chdman'):
-                entry['error'] = 'CHD images need the program chdman (part of MAME)'
+            if not chdman():
+                entry['error'] = 'CHD images need the program chdman (part of MAME): install it, or put it into the folder of this app'
         elif kind == '.zip':                    # its game ID is inside the compressed data: not read here, a folder may hold thousands
             try:
                 with zipfile.ZipFile(p) as z:

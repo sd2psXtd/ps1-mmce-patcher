@@ -17,8 +17,9 @@ The card can be in either slot. The other slot is free for an ordinary memory ca
 
 1. Start the companion app.
    - The program for your system (`mmce-companion-macos` for Apple silicon, `-windows.exe`, `-linux`) needs nothing else. It is
-     not signed, so macOS and Windows ask before they start it the first time.
-   - `python3 mmce-companion.pyz` does the same with Python 3.9 or newer.
+     not signed, so macOS and Windows ask before they start it the first time. Windows 10 or newer: *More info*, *Run anyway*. If a
+     virus scanner does not let it through, use the next one.
+   - `python3 mmce-companion.pyz` does the same with Python 3.9 or newer (on Windows: `py mmce-companion.pyz`).
 
    It opens a page in your browser. The page comes from your own computer, and nothing is sent anywhere (one
    exception: covers, see below).
@@ -35,7 +36,7 @@ can also start a `.mmcd` or `.m3u` file by itself.
 
 - CUE sheets with their BIN files, single BIN files, ISO,
 - zip archives with one of these,
-- CHD, if `chdman` (part of MAME) is installed.
+- CHD, if `chdman` (part of MAME) is installed, or lies in the folder of the app (Windows: `chdman.exe` from the MAME download).
 
 The files on the computer stay as they are. Discs of one game get a playlist. Without the app:
 
@@ -129,7 +130,7 @@ run as it should.
   [Troubleshooting](TROUBLESHOOTING.md).
 
 **Speed.** The patcher measures the bus at each start. With a wireless adapter in the controller port, a card can deliver up to
-about 980 KiB/s, with a wired controller about 750, because it shares the lines and makes them slower. A disc drive has 300.
+about 1270 KiB/s, with a wired controller about 750, because it shares the lines and makes them slower. A disc drive has 300.
 Games get less than that, for they work in between. If a controller is plugged in during a game, the rate goes down by itself.
 
 **Saving** goes to the memory card in the console, as with a disc. An MMCE card changes to the game's own virtual card if it is

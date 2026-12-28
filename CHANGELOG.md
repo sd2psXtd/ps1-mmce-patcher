@@ -23,6 +23,8 @@ First release with the game menu and the companion app.
 - Makes `.mmcd` images from CUE/BIN, BIN, ISO, zip and CHD, with the `.sbi` or `.lsd` file beside them; warns if a disc looks as if
   that file is missing.
 - Tells which games are known not to work.
+- On Windows it reaches all drives, shows a card by its name, and waits for virus scanners. Runs with or without Python.
+- Names with accents and umlauts, also in CUE sheets of any encoding.
 - Covers, titles, playlists, background pictures for the launcher; brings images of older versions up to date; installs the launcher.
 
 ### Patcher

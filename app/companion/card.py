@@ -5,6 +5,7 @@ import pathlib
 import shutil
 import string
 import sys
+import time
 
 from . import cover, known, mmce_disc, names, resource
 
@@ -28,16 +29,38 @@ def remember_in(path):
         pass
 
 
+REMOVABLE, FIXED, NETWORK, RAM_DISK = 2, 3, 4, 6         # what GetDriveTypeW says
+
+
+def windows_drives(*kinds):
+    import ctypes
+    kernel = ctypes.windll.kernel32
+    kernel.SetErrorMode(1)              # an empty card reader is no reason for a message box
+    there = kernel.GetLogicalDrives()
+    roots = [letter + ':\\' for k, letter in enumerate(string.ascii_uppercase) if there >> k & 1]
+    return [root for root in roots if kernel.GetDriveTypeW(root) in kinds]
+
+
+def drive_name(root):
+    """E:\\ with the card's name, as the Explorer shows it."""
+    if sys.platform != 'win32':
+        return root
+    import ctypes
+    label = ctypes.create_unicode_buffer(261)
+    ctypes.windll.kernel32.GetVolumeInformationW(root, label, len(label), None, None, None, None, 0)
+    return '%s (%s)' % (label.value, root[:2]) if label.value else root
+
+
+def other_places():
+    """For the folder dialog: on Windows, the drives that are no SD card. They are not looked into: a network drive may be away."""
+    return [dict(path=root, name=root, likely=False) for root in windows_drives(FIXED, NETWORK, RAM_DISK)] if sys.platform == 'win32' else []
+
+
 def places():
     """Folders that may be an SD card."""
     found = []
     if sys.platform == 'win32':
-        import ctypes
-        drives = ctypes.windll.kernel32.GetLogicalDrives()
-        for k, letter in enumerate(string.ascii_uppercase):
-            root = letter + ':\\'
-            if drives >> k & 1 and ctypes.windll.kernel32.GetDriveTypeW(root) == 2:   # removable
-                found.append(pathlib.Path(root))
+        found = [pathlib.Path(root) for root in windows_drives(REMOVABLE)]
     elif sys.platform == 'darwin':
         found = [p for p in pathlib.Path('/Volumes').iterdir() if p.is_dir() and not p.is_symlink()]
     else:
@@ -52,7 +75,7 @@ def places():
             inside = {q.name.lower() for q in p.iterdir()}
         except OSError:
             continue
-        out.append(dict(path=str(p), name=p.name or str(p), likely=bool(inside & {HOME.lower(), 'memorycards', 'pv2payld.bin'})))
+        out.append(dict(path=str(p), name=p.name or drive_name(str(p)), likely=bool(inside & {HOME.lower(), 'memorycards', 'pv2payld.bin'})))
     return sorted(out, key=lambda p: (not p['likely'], p['name'].lower()))
 
 
@@ -168,7 +191,19 @@ def replace(path, data):
         f.write(data)
         f.flush()
         os.fsync(f.fileno())
-    os.replace(part, path)
+    put_in_place(part, path)
+
+
+def put_in_place(part, path, patience=5):
+    """os.replace. Windows refuses while somebody has one of the files open: a virus scanner a new file, our own page a cover."""
+    end = time.monotonic() + patience
+    while True:
+        try:
+            return os.replace(part, path)
+        except PermissionError:
+            if sys.platform != 'win32' or time.monotonic() > end:
+                raise
+            time.sleep(0.1)
 
 
 def put_cover(paths, blob):
@@ -241,7 +276,7 @@ def install(root):
         raise ValueError('this copy of the app comes without the launcher')
     if launcher_state(root)['now'] == 'other':
         old = next(p for n in range(1, 100) for p in [there.with_name('BOOT-OLD%s.EXE' % (n if n > 1 else ''))] if not p.exists())
-        os.replace(there, old)
+        put_in_place(there, old)
         kept = old.name
     replace(there, ours)
     return kept

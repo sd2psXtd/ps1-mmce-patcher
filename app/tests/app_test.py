@@ -113,6 +113,25 @@ def sectors(p): d = pathlib.Path(p).read_bytes(); return d.count(b'SYSTEM.CNF'),
 assert sectors(done[0]['result']) == sectors(sd / 'Games/PS1/Cloud Harvest (USA) (Rev 1)/Cloud Harvest (USA) (Rev 1).mmcd') and not (work / 'Flat.iso').exists() and not list(zd.rglob('*.part'))
 assert [f['there'] for f in call('sources', path=str(zips), card_path=str(zd))['found']] == [True, True, False, False]; call('clear')
 
+# names with other letters: a CUE sheet in UTF-8, with a mark at its start, in the old Windows encoding; an ISO without a sheet
+letters, ld = work / 'Bücher é', work / 'ld ü'; letters.mkdir(); ld.mkdir()
+for name, encoding in (('Größe (Germany)', 'utf-8'), ('Pokémon (France)', 'utf-8-sig'), ('Año’s (Spain)', 'cp1252')):
+    (letters / (name + '.bin')).write_bytes(both[1]); (letters / (name + '.cue')).write_bytes(both[0].decode().replace('Cloud Harvest (USA) (Rev 1)', name).encode(encoding))
+(letters / 'Çelik.iso').write_bytes(flat); found = call('sources', path=str(letters))['found']
+assert len(found) == 4 and not any(f['error'] for f in found), found
+call('pack', card_path=str(ld), items=[dict(path=f['path'], bytes=f['bytes']) for f in found]); done = finish(); assert [j['state'] for j in done] == ['done'] * 4, done
+for j in done: mmce_disc.verify(j['result'])
+mmce_disc.unpack(next(ld.rglob('Größe*.mmcd')), work / 'back'); assert (work / 'back/Größe (Germany).bin').read_bytes() == both[1]; call('clear')
+
+# chdman beside the app; on Windows, a file that somebody has open for a moment
+from companion import source
+tool = work / ('chdman.exe' if os.name == 'nt' else 'chdman'); really = sys.argv[0], os.environ['PATH']; sys.argv[0], os.environ['PATH'] = str(work / 'app.pyz'), ''
+assert source.chdman() is None; tool.write_bytes(b'#!/bin/sh\n'); tool.chmod(0o755); assert source.chdman() and pathlib.Path(source.chdman()).resolve() == tool; tool.unlink(); sys.argv[0], os.environ['PATH'] = really
+new, there = work / 'new', work / 'there'; new.write_bytes(b'new'); there.write_bytes(b'old'); held = open(there, 'rb'); threading.Timer(0.5, held.close).start()
+card.put_in_place(new, there); assert there.read_bytes() == b'new' and not new.exists()
+if os.name == 'nt':
+    drives = call('folders')['places']; assert any(p['path'].upper() == 'C:\\' for p in drives) and len({p['path'] for p in drives}) == len(drives), drives
+
 # a cover and a title for all discs; the picture comes back
 paths = [d['path'] for d in games[2]['discs']]
 call('cover', paths=paths, width=w, height=h, pixels=base64.b64encode(bytes((200, 40, 90, 255)) * (w * h)).decode())
@@ -176,5 +195,7 @@ if len(sys.argv) > 1:
             status, data = ask('GET', path, token=None); assert status == 200 and want in data, path
         assert call('card', path=str(sd), token=token)['launcher']['here'] is True
     finally:
-        run.terminate(); run.wait()
+        if os.name == 'nt': subprocess.run(['taskkill', '/F', '/T', '/PID', str(run.pid)], stdout=subprocess.DEVNULL)      # the program without Python is two processes
+        else: run.terminate()
+        run.wait()
 print('app: ok')

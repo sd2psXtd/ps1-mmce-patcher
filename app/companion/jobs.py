@@ -1,4 +1,5 @@
 """Work that takes a while: one job after the other, in a thread of its own."""
+import contextlib
 import os
 import pathlib
 import shutil
@@ -8,6 +9,20 @@ import threading
 import time
 
 from . import card, known, mmce_disc, names, source
+
+
+@contextlib.contextmanager
+def scratch():
+    """A folder for a while. If something cannot be removed at once (a virus scanner has it open), that is not the job's failure."""
+    folder = tempfile.mkdtemp(prefix='mmce-companion-')
+    try:
+        yield pathlib.Path(folder)
+    finally:
+        for wait in (0, 0.5, 2):
+            time.sleep(wait)
+            shutil.rmtree(folder, ignore_errors=True)
+            if not os.path.exists(folder):
+                break
 
 
 class Stopped(Exception):
@@ -110,10 +125,10 @@ def make_image(path, folder):
             mmce_disc.pack(image if text is None else image.with_suffix('.cue'), part, text, job.progress, job.warn)
         try:
             if path.suffix.lower() == '.chd':
-                with tempfile.TemporaryDirectory(prefix='mmce-companion-') as temp:
+                with scratch() as temp:
                     job.text = 'Unpacking the CHD image'
-                    cue = pathlib.Path(temp) / (stem + '.cue')
-                    run = subprocess.Popen(['chdman', 'extractcd', '-i', str(path), '-o', str(cue), '-ob', str(cue.with_suffix('.bin'))], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                    cue = temp / (stem + '.cue')
+                    run = subprocess.Popen([source.chdman() or 'chdman', 'extractcd', '-i', str(path), '-o', str(cue), '-ob', str(cue.with_suffix('.bin'))], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
                     while run.poll() is None:
                         if job.stop:
                             run.kill()
@@ -126,13 +141,13 @@ def make_image(path, folder):
                     subchannel(path, cue)
                     mmce_disc.pack(cue, part, progress=job.progress, warn=job.warn)
             elif path.suffix.lower() == '.zip':
-                with tempfile.TemporaryDirectory(prefix='mmce-companion-') as temp:
+                with scratch() as temp:
                     job.text = 'Unpacking the archive'
 
                     def going_on():
                         if job.stop:
                             raise Stopped
-                    image = source.unpack(path, pathlib.Path(temp), going_on)
+                    image = source.unpack(path, temp, going_on)
                     subchannel(path, image)
                     write(image)
             else:
@@ -140,9 +155,10 @@ def make_image(path, folder):
             job.text = 'Finishing'
             with open(part, 'rb+') as f:
                 os.fsync(f.fileno())
-            os.replace(part, out)
+            card.put_in_place(part, out)
         except BaseException:
-            part.unlink(missing_ok=True)
+            with contextlib.suppress(OSError):  # the reason is more important
+                part.unlink(missing_ok=True)
             raise
         job.text = ''
         job.warn(known.about(card.image(out)['id'])['known'])

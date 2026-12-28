@@ -62,8 +62,8 @@ program that starts EXE files does as well.
 
 **The app does not find the card.** Type or choose the path in the dialog. On Linux the card has to be mounted.
 
-**The app cannot make images from CHD files.** Install `chdman`; it is part of MAME (`brew install rom-tools`, `apt install
-mame-tools`).
+**The app cannot make images from CHD files.** It needs `chdman`, which is part of MAME (`brew install rom-tools`, `apt install
+mame-tools`). On Windows, take `chdman.exe` from the [MAME download](https://www.mamedev.org/release.html) and put it into the folder of the app.
 
 ## Reporting a fault
 

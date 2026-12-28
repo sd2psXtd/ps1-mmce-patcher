@@ -53,7 +53,7 @@ class App:
                     inside.append(e.name)
             except OSError:
                 pass
-        return dict(path=str(here), up=str(here.parent) if here.parent != here else '', folders=sorted(inside, key=str.lower), separator=os.sep, places=card.places())
+        return dict(path=str(here), up=str(here.parent) if here.parent != here else '', folders=sorted(inside, key=str.lower), separator=os.sep, places=card.places() + card.other_places())
 
     def card(self, path):
         root = self.root(path)
@@ -234,10 +234,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.answer(status, 'application/json', json.dumps(reply).encode())
 
 
+class Server(http.server.ThreadingHTTPServer):
+    allow_reuse_address = sys.platform != 'win32'       # there it would let two programs have the same port
+
+
 def serve(port=0):
     """(server, address); serve_forever() is the caller's."""
     app = App()
-    server = http.server.ThreadingHTTPServer(('127.0.0.1', port), type('H', (Handler,), dict(app=app)))
+    server = Server(('127.0.0.1', port), type('H', (Handler,), dict(app=app)))
     server.daemon_threads = True
     return server, 'http://127.0.0.1:%d/#%s' % (server.server_address[1], app.token)
 
