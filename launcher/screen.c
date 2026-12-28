@@ -48,10 +48,10 @@ static void clear(void) {
     gpu((240u << 16) | 320);
     row = col = 0;
 }
-void screen_clear(void) { if (!screen_bar.look.color) clear(); }
+void screen_clear(void) { if (!BAR) clear(); }
 /* 50 pictures a second or 60, 240 lines where every TV shows them; as wide as the host's with the bar. */
 void screen_mode(uint32_t pal) {
-    SCREEN_GP1(0x08000001u + (screen_bar.look.color != 0) + (pal << 3));
+    SCREEN_GP1(0x08000001u + (BAR != 0) + (pal << 3));
     SCREEN_GP1(pal ? 0x07000000u | 0x11fu << 10 | 0x2fu : 0x07000000u | 0x100u << 10 | 0x10u);
 }
 void screen_init(void) {
@@ -106,15 +106,15 @@ static void line_at(int line, const char *s) {
         SCREEN_GP0(PV2_FONT_CELL << 16 | PV2_FONT_CELL);
     }
 }
-void screen_step(void) { if (screen_bar.look.color) message(0); }
+void screen_step(void) { if (BAR) message(0); }
 void stage(const char *s) {
-    if (screen_bar.look.color) line_at(PV2_BAR_STAGE, s);
+    if (BAR) line_at(PV2_BAR_STAGE, s);
     message(s);
 }
 /* Retail BIOS putchar can block on its inherited TTY/serial driver. */
 void screen_bar_part(uint32_t parts) { screen_bar.limit = screen_bar.now + (int32_t)((uint32_t)(SCREEN_BAR - screen_bar.now) / parts); }
 void message(const char *s) {
-    if (screen_bar.look.color) {
+    if (BAR) {
         screen_bar.now += (screen_bar.limit - screen_bar.now) >> 4;
         box(screen_bar.look.color, 0, PV2_BAR_HEIGHT << 16 | (uint32_t)screen_bar.now >> 8);
         const unsigned percent = (uint32_t)screen_bar.now * 100u / SCREEN_BAR;

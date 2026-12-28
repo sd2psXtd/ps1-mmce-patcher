@@ -566,7 +566,7 @@ EARLY static struct extent open_disc(struct console_registers *was) {
     *(volatile uint32_t *)0xbf8010f0 = 0;
     for (unsigned i = 0; i < 7; ++i) *(volatile uint32_t *)(0xbf801088u + i * 16) = 0;
     *(volatile uint16_t *)0xbf801daa = 0;
-    if (!screen_bar.look.color) screen_init();
+    if (!BAR) screen_init();
     screen_bar_part(4);
     message(ONCE("MMCE GAME PATCHER"));
     stage(ONCE("Opening the disc"));
@@ -731,9 +731,9 @@ void launcher_main(void) {
     message(game_id_state);
     for (unsigned i = 0; i < WARN_COUNT; ++i) if (warnings >> i & 1u) message(warning_text[i]);
     new_warnings |= warnings & ~all_warnings;
-    const unsigned pause = screen_bar.look.color ? 0 : new_warnings ? 4 : warnings ? 1 : 0;
+    const unsigned pause = BAR ? 0 : new_warnings ? 4 : warnings ? 1 : 0;
     screen_bar.now = screen_bar.limit = SCREEN_BAR;
-    stage(screen_bar.look.color ? "Starting the game" : pause == 4 ? "STARTING GAME IN 4 S - SEE WARNING" : "STARTING GAME");
+    stage(BAR ? "Starting the game" : pause == 4 ? "STARTING GAME IN 4 S - SEE WARNING" : "STARTING GAME");
     for (unsigned i = 0; i < 20u * pause && bus->wait_us; ++i) bus->wait_us(bus->ctx, 50000);
     *(volatile uint16_t *)0xbf80104a = 0x10; *(volatile uint32_t *)0xbf801070 = ~128u;
     *(volatile uint16_t *)0xbf801048 = was.sio_mode; *(volatile uint16_t *)0xbf80104e = was.sio_baud;

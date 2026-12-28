@@ -15,3 +15,8 @@ void screen_step(void);
 /* A share of what is left of it is for what comes next: one of `parts` equal ones. */
 void screen_bar_part(uint32_t parts);
 void digest_message(const char *,const uint8_t[32]);
+#ifdef PV2_TEST_CUE   /* started without a host menu: never a bar, and no room for one beside the messages on the card */
+#define BAR 0u
+#else
+#define BAR screen_bar.look.color
+#endif
