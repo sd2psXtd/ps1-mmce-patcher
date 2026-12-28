@@ -34,7 +34,7 @@ _Static_assert(sizeof(struct pv2_layout_workspace) <= DISC_SECTOR - PV2_STACK_WI
 /* Not in the detection workspace window (0x801f8000): without kernel RAM the
  * boot resident goes into the high window, which overlaps it, and installing
  * it overwrote the plan before the guarded commit (PLAN_REJECTED). */
-patch_plan plan;
+PLANNED patch_plan plan;
 /* The facts of the image being patched. Those of the boot EXE are kept in the
  * disc image (blob PV2F), so only its first start with a build analyses it. */
 struct facts_cache {
@@ -43,7 +43,7 @@ struct facts_cache {
 };
 /* The record of the guarded commit comes after all planning: it shares the RAM
  * of the facts and the placement; and what a disc's record in the pack is made in comes after that. */
-static union { struct { struct facts_cache cache; struct placement place; } plan; patch_record record; struct pv2_disc_record disc[2]; } work;
+PLANNED static union { struct { struct facts_cache cache; struct placement place; } plan; patch_record record; struct pv2_disc_record disc[2]; } work;
 #define cache work.plan.cache
 #define place work.plan.place
 #define facts cache.facts
@@ -253,9 +253,15 @@ static void stack_window(struct pv2_target *t) {
     else if (facts.window_status == PV2_STACK_WINDOW_UNKNOWN_CRT0) message("NO STACK WINDOW: CRT0 NOT RECOGNISED");
     else if (facts.window_status == PV2_STACK_WINDOW_NO_RESERVE) { hex_message("NO STACK WINDOW: HEAP END ", w->heap_end); hex_message("  SP ", w->sp); }
 }
+/* Loaded by the boot EXE beside itself, without a libcd start of its own (a menu with a film player: FIFA, Euro 2000), or a piece
+ * of a file whose entry nobody knows (ps1-mmce tools/psx_raw.py part; the film player of Star Wars Episode I). */
+int part_of_boot(const struct pv2_target *t, const struct pv2_image_facts *f) {
+    return t->module && !t->boot && (!t->entry || (!f->removes_cd_driver && !f->reset_callback && !f->detected.count[PV2_LIBCD_CdInit]));
+}
 /* What this module demands of every resident that runs beside it. */
 static void module_demands(const struct pv2_target *t) {
-    module_forbid[t->index] = (struct pv2_range){facts.writes_from, 0x80200000u};
+    /* (A part of the boot program also writes that one's variables: only its own place is out of bounds.) */
+    module_forbid[t->index] = part_of_boot(t, &facts) ? (struct pv2_range){t->base, t->base + t->size} : (struct pv2_range){facts.writes_from, 0x80200000u};
     if (!share_kfree_known) {
         for (uint32_t i = 0; i < kernel_free_count; ++i) share_kfree[i] = kernel_free[i];
         share_kfree_count = kernel_free_count; share_kfree_known = 1;
@@ -367,12 +373,12 @@ static int entry_patchable(const struct pv2_target *t) {
  * room); no earlier module keeps segments of its own (they take kernel RAM:
  * NHL 98); without boot libcd room the common kernel RAM holds at least this
  * module's resident (Namco Museum 3). */
-static int want_sharing(const struct pv2_target *t, const struct placement *p, int placed, uint32_t need) {
+static int want_sharing(const struct pv2_target *t, const struct placement *p, int placed, uint32_t need, int part) {
     uint32_t low = 0x80200000u, room = 0;
     for (uint32_t m = 0; m < module_count; ++m)
         if (module_forbid[m].end && module_forbid[m].start < low) low = module_forbid[m].start;
     for (uint32_t i = 0; i < share_kfree_count; ++i) room += share_kfree[i].end - share_kfree[i].start;
-    if (share_off || t->by_table || t->summed || redirect.count > SHARED_MODULES || (low == 0x80010000u && (p->stream || room < need))) return 0;
+    if (share_off || (boot_again && !part) || t->by_table || t->summed || redirect.count > SHARED_MODULES || (low == 0x80010000u && (p->stream || room < need))) return 0;
     for (uint32_t i = 0; i + 1u < redirect.count; ++i) if (redirect.e[i].flags & MODULE_SEGMENTS) return 0;
     return !placed || outside_text(t, p);
 }
@@ -490,14 +496,18 @@ static void mark_readable(const struct pv2_target *t, const struct placement *p)
  * Discworld 368 bytes (was 1536; 256 bytes mattered for Spyro YotD). */
 enum { STREAM_BUFFER = 2352u, IRQ_STACK = 1280u };
 
-/* Does the start-up code end with "jr ra" after main? Then the program goes back to the one that started it with BIOS Exec. */
+/* Does the start-up code end with "jr ra" after main? Then the program goes back to the one that started it with BIOS Exec.
+ * Or it only jumps to main (WWF In Your House, its films), and that one has a "jr ra" of its own: before the next function begins. */
 static int returns(const struct pv2_target *t) {
-    uint32_t at = t->entry;
-    for (uint32_t n = 0; n < 400u && at >= t->base && at - t->base < t->size; ++n) {
+    uint32_t at = t->entry, jumped = 0, frames = 0, most = 400u;
+    for (uint32_t n = 0; n < most && at >= t->base && at - t->base < t->size; ++n) {
         const uint32_t w = *(const uint32_t *)(const void *)(t->data + (at - t->base)), op = w >> 26, fn = op ? 64u : w & 63u;
         if (w == 0x03e00008u) return 1;
+        if (jumped && w >> 16 == 0x27bdu && w & 0x8000u) { most = 4096u; if (++frames > 1u) return 0; }   /* addiu sp, sp, -n */
+        if (frames) { at += 4u; continue; }
         if (fn == 8u || fn == 13u) return 0;          /* jr, break */
-        if (op == 2u) at = 0x80000000u | (w & 0x3ffffffu) << 2;
+        jumped = op == 2u;
+        if (jumped) at = 0x80000000u | (w & 0x3ffffffu) << 2;
         else at += op == 3u || fn == 9u ? 8u : w >> 16 == 0x1000u ? 4u + (uint32_t)(int16_t)w * 4u : 4u;
     }
     return 0;
@@ -539,6 +549,8 @@ static const char *plan_resident(struct pv2_target *t, int mode, struct placemen
     stack_window(t);
     kernel_ranges(t, &facts);
     if (t->module && !t->boot) module_demands(t);
+    const int part = part_of_boot(t, &facts);
+    if (part) { message("MODULE IS A PART OF THE BOOT PROGRAM"); kernel_free_count = 0; }   /* no RAM of its own, only the shared resident */
     if ((!t->module || t->first) && module_ram_taken()) return REPACK;
     int share_idle = 0;
     p->sector_frame = facts.sector_frame; p->whole = facts.whole_reads != 0;
@@ -563,6 +575,7 @@ static const char *plan_resident(struct pv2_target *t, int mode, struct placemen
         if (g.disc_mode && g.data_fd != 0xff) mode &= ~PV2_NEED_DISC;
         else if (g.disc_mode) message("STREAM: NO RAW DATA FILE, 2048-BYTE SECTORS ONLY");
         mode |= PV2_NEED_STREAM | PV2_NEED_SCAN | PV2_NEED_MDEC;
+        if (!facts.detected.count[PV2_LIBCD_StCdInterrupt]) mode |= PV2_NEED_PACE;
         if (g.sound_map) mode |= PV2_NEED_SOUND | PV2_NEED_SKIP;
         if (discs.tracks > 1) by_name |= PV2_NEED_AUDIO;
         if (g.music) mode |= PV2_NEED_MUSIC;
@@ -584,7 +597,8 @@ static const char *plan_resident(struct pv2_target *t, int mode, struct placemen
         .entries = p->hooks.entries, .entry_count = p->hooks.entry_count,
         .kernel = kernel_free, .kernel_count = kernel_free_count,
         .window = t->win, .mode = mode, .use_idle = p->use_idle || share_idle, .load_exec = by_name,
-        .may_drop_scan = facts.detected.count[PV2_LIBCD_StCdInterrupt] != 0,   /* who has the player does not load another */
+        /* Who has the player does not load another. Who drives the MDEC without it has one of its own (Metal Gear Solid). */
+        .may_drop_scan = facts.detected.count[PV2_LIBCD_StCdInterrupt] ? 1 : facts.decodes ? 2 : 0,
         .allow_window = !t->module || t->hi_data, .scratch_bytes = p->scratch_bytes + p->tramp_bytes,
         .context = t
     };
@@ -624,7 +638,7 @@ static const char *plan_resident(struct pv2_target *t, int mode, struct placemen
         return SHARE_FAILED;
     }
     p->scratch = result.scratch;
-    if (t->module && !t->boot && want_sharing(t, p, !failed, need)) {
+    if (t->module && !t->boot && want_sharing(t, p, !failed, need, part)) {
         const char *why = share_module(t, &facts, p);
         if (!why) return 0;   /* t->shared */
         message(why);
@@ -738,7 +752,8 @@ static const char *plan_patches(struct pv2_target *t, struct placement *p) {
     plan.required_dependencies = plan.resolved_dependencies = 1;
     plan.jump_base = code.start; plan.jump_words = (code.end - code.start + 3u) / 4u;
     for (uint32_t i = 0; i < layout->call_count; ++i)
-        if (add_patch(t, pv2_call_pc(&layout->calls[i]), name_target(p, layout->calls[i].name), PATCH_RETARGET)) return HOOKS_BAD;
+        if (!pv2_leave_word(&p->hooks, &layout->calls[i], tget32(t, pv2_call_pc(&layout->calls[i]))) &&
+            add_patch(t, pv2_call_pc(&layout->calls[i]), name_target(p, layout->calls[i].name), PATCH_RETARGET)) return HOOKS_BAD;
     if (p->load_exec & ~PV2_NEED_AUDIO) {
         uint32_t load_exec = placed_at(p, &p->payload->load_exec), load = placed_at(p, &p->payload->load);
         for (uint32_t i = 0; i < facts.exec_sites; ++i) {
@@ -791,6 +806,7 @@ static const char *install_stream(struct pv2_target *t, const struct placement *
     uint32_t sc = placed_at(p, &p->payload->stream_config), irq = placed_at(p, &p->payload->vblank);
     if (!sc || !p->scratch || !irq) return "PAYLOAD STREAM CONFIG MISSING";
     tput32(t, sc + 4, p->scratch); tput32(t, sc + 8, STREAM_BUFFER);    /* buffer, capacity */
+    if (facts.plain_read_mode) tput32(t, sc + 12, 0);
     /* CdRead2_95 (1995-era CdRead2, replaced) installs the game's kept
      * stream library callbacks: refuse a game that calls it without them. */
     uint32_t ready = found->count[PV2_LIBCD_data_ready_callback] == 1 ? found->address[PV2_LIBCD_data_ready_callback] : 0;
@@ -807,6 +823,7 @@ static const char *install_stream(struct pv2_target *t, const struct placement *
     tput32(t, sc + 48, music ? 2 : 0);
     tput32(t, sc + 52, p->mode & PV2_NEED_SKIP ? placed_at(p, &p->payload->skip) : 0);
     tput32(t, sc + 56, g.sector_lines);
+    tput32(t, sc + 60, (p->mode & (PV2_NEED_MDEC | PV2_NEED_PACE)) == (PV2_NEED_MDEC | PV2_NEED_PACE) ? placed_at(p, &p->payload->pace) : 0);
     if (t->kuseg) ready &= 0x1fffffffu;   /* cd_stream_skip compares it with what the program passes */
     tput32(t, sc + 20, ready); tput32(t, sc + 24, interrupt);   /* st_data_ready, st_interrupt */
     movie_library(t, sc, p->scratch);   /* the magic number, whose bytes 1 and 2 stay: only 0 and 3 are written */
@@ -1047,12 +1064,22 @@ static void boot_facts(const struct pv2_target *t) {
     if (write_all(f.fd, (const uint8_t *)&cache, sizeof cache) | close_file(&f)) message("BOOT EXE ANALYSIS NOT KEPT");
 }
 
-/* Does the program write the kernel's current thread? lw rt,0x108($zero), the process block, and sw rs,0(rt) at most three behind. */
+/* Does the program write the kernel's current thread? lw rt,0x108($zero), the process block, and sw rs,0(rt) at most three behind.
+ * Or that thread's registers, its stack and where it goes on: sw rs,0x7c(rt) and sw rs,0x88(rt) (Who Wants to Be a Millionaire). */
 static int sets_thread(const struct pv2_target *t) {
+    enum { FAR = 40 };
     const uint32_t *w = (const uint32_t *)(const void *)t->data, *const end = w + (t->size - t->hole) / 4u;
-    for (; w + 3 < end; ++w)
-        if ((*w & 0xffe0ffffu) == 0x8c000108u)
-            for (uint32_t i = 1; i < 4u; ++i) if (!((w[i] ^ 0xac000000u ^ (*w << 5 & 0x03e00000u)) & 0xffe0ffffu)) return 1;
+    for (; w + FAR < end; ++w)
+        if ((*w & 0xffe0ffffu) == 0x8c000108u) {
+            uint32_t stack = 0, pc = 0;
+            for (uint32_t i = 1; i < FAR; ++i) {
+                const uint32_t x = w[i], base = 1u << (x >> 21 & 31u);
+                if (i < 4u && !((x ^ 0xac000000u ^ (*w << 5 & 0x03e00000u)) & 0xffe0ffffu)) return 1;
+                if ((x & 0xfc00ffffu) == 0xac00007cu) stack |= base;
+                if ((x & 0xfc00ffffu) == 0xac000088u) pc |= base;
+                if (stack & pc) return 1;
+            }
+        }
     return 0;
 }
 /* A jump to just below the program, where the boot EXE has left the code that starts the next one. */

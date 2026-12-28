@@ -184,9 +184,11 @@ static void __attribute__((noinline)) tally(const struct pv2_libcd_workspace *ws
  * tell them apart (Psy-Q 4.6/4.7 single-function objects; Gran Turismo 2,
  * where none of the three resolves). CdInit stores the default sync, ready
  * and read callbacks in that order, which names each variable. A setter name
- * that is already resolved must write its CdInit variable (else nothing
- * changes: fail closed); an unresolved name takes the one setter hit that
- * writes its variable, and other labels of that name are dropped. */
+ * that is already resolved must write its CdInit variable. If it does not, a
+ * placement run named a twin that merely follows (libetc's SetVideoMode behind
+ * CdReadSync in Test Drive 6, CdSetDebug): the label is dropped. An unresolved
+ * name takes the one setter hit that writes its variable, and other labels of
+ * that name are dropped. */
 static uint32_t __attribute__((noinline)) word_at(const pv2_image *im, uint32_t a, int *ok) {
     if (a < im->base || a - im->base > im->size - 4u) { *ok = 0; return 0; }
     return load(image_at(im, a));
@@ -205,6 +207,7 @@ static void callbacks_by_cdinit(const pv2_image *im, struct pv2_libcd_workspace 
     static const uint16_t names[3] = {PV2_LIBCD_CdSyncCallback, PV2_LIBCD_CdReadyCallback, PV2_LIBCD_CdReadCallback};
     uint32_t stores[3], count = 0, init, size = 0, i, o, k;
     uint32_t pick[3] = {0, 0, 0};
+    uint8_t wrong[3] = {0, 0, 0};
     tally(ws, out);
     if (out->count[PV2_LIBCD_CdInit] != 1) return;
     init = out->address[PV2_LIBCD_CdInit];
@@ -229,8 +232,8 @@ static void callbacks_by_cdinit(const pv2_image *im, struct pv2_libcd_workspace 
     if (count != 3 || stores[0] == stores[1] || stores[1] == stores[2] || stores[0] == stores[2]) return;
     for (k = 0; k < 3; ++k) {
         if (out->count[names[k]] == 1) {
-            if (setter_var(im, out->address[names[k]]) != stores[k]) return;   /* contradiction */
-            continue;
+            if (setter_var(im, out->address[names[k]]) == stores[k]) continue;
+            wrong[k] = 1;
         }
         for (i = 0; i < n; ++i) {
             const struct pv2_body *b = &pv2_bodies[ws->hits[i].body];
@@ -240,13 +243,13 @@ static void callbacks_by_cdinit(const pv2_image *im, struct pv2_libcd_workspace 
         }
     }
     for (k = 0; k < 3; ++k) {
-        if (!pick[k]) continue;
+        if (!pick[k] && !wrong[k]) continue;
         for (i = 0; i < out->accepted_count; ++i)
             if (ws->accepted[i].name == names[k] && ws->accepted[i].address != pick[k]) {
                 ws->accepted[i] = ws->accepted[--out->accepted_count];
                 --i;
             }
-        for (i = 0; i < n; ++i)
+        for (i = 0; i < n && pick[k]; ++i)
             if (ws->hits[i].address == pick[k] && pv2_bodies[ws->hits[i].body].name == names[k]) {
                 if (!accept(ws, out, names[k], pick[k], pv2_bodies[ws->hits[i].body].words)) return;
                 break;
@@ -381,7 +384,8 @@ static void accessors_by_command(const pv2_image *im, struct pv2_libcd_workspace
  * DsDataCallback: nothing places them. Found by what it does: addiu sp,sp,-24;
  * sw ra,16(sp); move a1,a0; jal DMACallback; li a0,3 (addiu or ori). DMACallback
  * is the second entry of libetc's table (lui v0; lw v0,..(v0); addiu sp,sp,-24;
- * sw ra,16(sp); lw v0,4(v0)). Every copy counts.
+ * sw ra,16(sp); lw v0,4(v0)). Every copy counts. In a part of the boot program with a film player libetc is not there to be
+ * looked at (2002 FIFA World Cup).
  * After the conflict check: a second copy must not spoil the rules above. */
 static int data_callbacks(const pv2_image *im, struct pv2_libcd_workspace *ws, struct pv2_libcd_result *out) {
     uint32_t *count = &out->count[PV2_LIBCD_CdDataCallback], *address = &out->address[PV2_LIBCD_CdDataCallback];
@@ -391,8 +395,10 @@ static int data_callbacks(const pv2_image *im, struct pv2_libcd_workspace *ws, s
         const uint8_t *f = im->bytes + 4u * i - 16u;
         const uint32_t a = image_pc(im, 4u * i - 16u), w = load(f + 12), to = (a & 0xf0000000u) | ((w & 0x03ffffffu) << 2);
         int ok = 1;
-        if (w >> 26 != 3u || load(f) != 0x27bdffe8u || load(f + 4) != 0xafbf0010u || load(f + 8) != 0x00802821u ||
-            word_at(im, to, &ok) >> 16 != 0x3c02u || word_at(im, to + 4u, &ok) >> 16 != 0x8c42u ||
+        if (w >> 26 != 3u || load(f) != 0x27bdffe8u || load(f + 4) != 0xafbf0010u || load(f + 8) != 0x00802821u) continue;
+        const uint32_t first = word_at(im, to, &ok);
+        if (!ok) { if (out->count[PV2_LIBCD_StCdInterrupt] != 1u) continue; }
+        else if (first >> 16 != 0x3c02u || word_at(im, to + 4u, &ok) >> 16 != 0x8c42u ||
             word_at(im, to + 8u, &ok) != 0x27bdffe8u || word_at(im, to + 12u, &ok) != 0xafbf0010u ||
             word_at(im, to + 16u, &ok) != 0x8c420004u || !ok) continue;
         const uint32_t before = out->accepted_count;

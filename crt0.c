@@ -120,6 +120,38 @@ uint32_t pv2_high_refs(const uint8_t *text, uint32_t size, uint32_t lo, uint32_t
     return found;
 }
 
+/* A buffer handed on as address and size, from below lo to above it: f(address, size) with the pair in neighbouring arguments
+ * (Metal Gear Solid keeps speech at 0x801e7800, 0x18000 bytes, through its stack reserve). Follows up to 16 words from each lui that
+ * may start such an address to the call; a branch that takes the lui along is followed both ways. Returns the address, 0 if none. */
+static uint32_t high_buffer(const uint8_t *text, uint32_t words, uint32_t from, uint32_t lo, uint32_t sp) {
+    for (uint32_t i = 0; (i = next_lui(text, i, words, from, lo)) < words; ++i) {
+        const uint32_t before = i ? load(text + 4u * i - 4u) : 0;
+        const uint32_t far = before >> 26 == 1u || (before >> 26 >= 4u && before >> 26 <= 7u) ? i + (uint32_t)(int32_t)(int16_t)before : 0;
+        for (int way = 0; way < (far && far < words ? 2 : 1); ++way) {
+            uint32_t v[4] = {0}, known = 0, call = 0;
+            for (uint32_t n = 0, j = i; n < 16u && j < words; ++n, j = n == 1u && way ? far : j + 1u) {
+                const uint32_t w = load(text + 4u * j), op = w >> 26, rs = (w >> 21 & 31u) - 4u, rt = (w >> 16 & 31u) - 4u;
+                const uint32_t rd = op ? rt : (w >> 11 & 31u) - 4u, imm = w & 0xffffu;
+                if (op == 3u && !call) { call = 1; continue; }
+                if (op >= 1u && op <= 7u) break;
+                if (op < 0x28u && rd < 4u) {
+                    const uint32_t base = rs == 0u - 4u ? 0 : rs < 4u ? v[rs] : 0;
+                    const int is = rs == 0u - 4u || (rs < 4u && known >> rs & 1u);
+                    known &= ~(1u << rd);
+                    if (op == 15u) { v[rd] = imm << 16; known |= 1u << rd; }
+                    else if (is && op == 9u) { v[rd] = base + (uint32_t)(int32_t)(int16_t)imm; known |= 1u << rd; }
+                    else if (is && op == 13u) { v[rd] = base | imm; known |= 1u << rd; }
+                }
+                if (!call) continue;
+                for (uint32_t k = 0; k < 3u; ++k)
+                    if ((known >> k & 3u) == 3u && v[k] >= from && v[k] < lo && v[k + 1u] > lo - v[k] && v[k + 1u] <= sp - v[k]) return v[k];
+                break;
+            }
+        }
+    }
+    return 0;
+}
+
 /* What a program's stack may take: its two largest frames (addiu sp,sp,-n, given back within 64 KiB) and 4 KiB, 8 KiB at least.
  * Six hundred boot programs of the corpus ask for more than that (Tekken 2 has two frames of 30 KiB). */
 static uint32_t stack_margin(const pv2_image *im) {
@@ -149,7 +181,8 @@ enum pv2_stack_window_status pv2_stack_window(const pv2_image *im,
         if (hi > launcher_stack_low) hi = launcher_stack_low;
     }
     if (hi > lo + PV2_STACK_WINDOW_STAGE) hi = lo + PV2_STACK_WINDOW_STAGE;
-    out->reference = pv2_high_refs(im->bytes, image_stored(im), lo, c.sp - 0x1000u);
+    out->reference = pv2_high_refs(im->bytes, image_stored(im), lo, c.sp - 0x180u);
+    if (!out->reference) out->reference = high_buffer(im->bytes, image_stored(im) / 4u, im->base + im->size, lo, c.sp);
     if (out->reference) return PV2_STACK_WINDOW_GAME_REFERENCE;
     if (hi <= lo + 64u) return PV2_STACK_WINDOW_TOO_SMALL;
     out->start = lo;

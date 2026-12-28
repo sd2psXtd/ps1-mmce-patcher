@@ -29,7 +29,8 @@ struct pv2_layout_func {
 };
 struct pv2_layout_ref { uint32_t pc, to; int16_t src, dst; uint8_t kind, deferred; };
 /* A J/JAL to a hooked function: word index in the 2 MB of KSEG0, name. */
-struct pv2_layout_call { uint32_t word : 19, name : 13; };
+/* data: perhaps no call (words around it that are no instruction): a number that looks like one. */
+struct pv2_layout_call { uint32_t word : 19, data : 1, name : 12; };
 static inline uint32_t pv2_call_pc(const struct pv2_layout_call *c) { return 0x80000000u + 4u * c->word; }
 
 struct pv2_layout_workspace {

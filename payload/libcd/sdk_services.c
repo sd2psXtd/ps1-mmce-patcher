@@ -12,7 +12,13 @@ int cd_control_b(uint8_t command, const uint8_t *parameter, uint8_t *result) {
     return cd_sync(0, result) == 2;
 }
 
-uint8_t cd_status(void) { return cd_command_status(); }
+/* What the drive said last. It says something at every sector and at the end of a read as well (Casper waits for a plain
+ * 2 after CdRead), so that is the drive as it is now; the error of the last command stays until the next one. */
+uint8_t cd_status(void) {
+    uint8_t now[8];
+    cd_make_status(now, 0);
+    return now[0] | (cd_command_status() & 1u);
+}
 
 void cd_single_track_result(uint8_t *result) {
     if (!result) return;

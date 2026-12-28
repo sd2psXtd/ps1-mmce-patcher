@@ -30,6 +30,7 @@ uint32_t boot_room;       /* pack offset of BOOT_ROOM bytes for the boot_image, 
 static struct pv2_range boot_zeros;   /* BOOT_PACKED: sectors of its text that were not in memory, all zeros */
 #define BOOT_ROOM 32768u
 static struct pv2_range boot_text;
+static uint32_t beside_count;                 /* modules without libcd calls that leave the boot EXE's text alone */
 
 #define MODULE_SCRATCH 0x80010000u  /* free until the boot EXE is loaded */
 #define MODULE_LIMIT 0x801c0000u
@@ -271,7 +272,7 @@ static void find_modules(struct extent boot) {
     const uint32_t boot_lba = boot.lba;
     struct candidate again[COPIES], self = {boot.lba, boot.size, 0};
     uint32_t boot_size = 0, copies = 0, others = 0, packed = 0, listed = 0;
-    module_count = 0;
+    module_count = 0; boot_again = 0; beside_count = 0;
     boot_text = (struct pv2_range){0, 0};
     if (!read_sectors(boot_lba, 2048, exe_head) && exe_head[0] == 'P' && exe_head[1] == 'S' && exe_head[2] == '-') {
         boot_size = 2048u + le32(exe_head + 0x1c);   /* file size as the directory states it (whole sectors) */
@@ -312,13 +313,14 @@ static void find_modules(struct extent boot) {
         if (read_program(&e, 0, exe_head, 2048)) die("ISO FILE HEADER READ FAILED");
         add_module(&k, 0, limit);
     }
-    if (!(others | packed) && listed_program(boot_lba) < 2u) return;
+    const uint32_t itself = listed_program(boot_lba) >= 2u;
+    if (!(others | packed | itself)) return;
     if (!boot_size) return;
     for (uint32_t c = 0; c <= copies; ++c) {
         if (c == copies && !(listed | packed)) break;
         if (read_sectors(boot_lba, 2048, exe_head)) die("ISO FILE HEADER READ FAILED");
         if (c < copies) add_module(&again[c], BOOT_AGAIN, limit);
-        else add_module(&self, packed ? BOOT_PACKED : BOOT_AGAIN, most);
+        else { add_module(&self, packed ? BOOT_PACKED : BOOT_AGAIN, most); boot_again = itself ? 2 : 1; }
     }
 }
 /* The index caches the module list and the redirect table of a finished
@@ -459,7 +461,7 @@ static uint32_t make_record(struct pv2_target *t, struct pv2_redirect_entry *e, 
     r->word[0] = le32(entry); r->word[1] = le32(entry + 4u); r->patched = 1;
     wput32(entry, 0x08000000u | ((t->starter_at >> 2) & 0x03ffffffu)); wput32(entry + 4u, 0);   /* j starter; nop */
     e->flags |= MODULE_ENTRY;
-    if (t->back && apart(module_text[t->index], boot_text)) e->flags |= MODULE_BACK;
+    if (t->back && (t->called || apart(module_text[t->index], boot_text))) e->flags |= MODULE_BACK;
     message(t->back ? "MODULE ENTRY LEADS TO THE STARTER, MAY RETURN" : "MODULE ENTRY LEADS TO THE STARTER");
     return at;
 }
@@ -641,6 +643,32 @@ static uint32_t crc_behind(uint32_t c, uint32_t bytes) {
     }
     return c;
 }
+/* Or the sum is kept elsewhere: that of the file's bytes in the table of the archive which the program begins, the sector before
+ * (Ark of Time reads it until it is right); or that of its words in a short start program (Warhammer: Shadow of the Horned Rat;
+ * Andretti Racing), for which the last word of the header, used by nobody, makes up. The place in the table, WORD_SUM or 0. */
+#define WORD_SUM 0x40000000u   /* in value_behind */
+enum { SPARE_WORD = 2044, START_PROGRAM = 32u * 2048u };
+static struct extent boot_file;
+static __attribute__((noinline)) uint32_t file_sum(uint8_t *buf, const struct pv2_range *hole, uint32_t sectors, uint32_t words) {
+    uint32_t sum = 0;
+    for (uint32_t s = 0; s < sectors; ++s) {
+        const uint8_t *p = program_sector(buf, hole, s);
+        for (uint32_t i = 0; i < 2048u; ++i) sum += words ? (uint32_t)p[i] << (i & 3u) * 8u : p[i];
+    }
+    return sum;
+}
+static __attribute__((noinline)) uint32_t sum_elsewhere(uint32_t lba, uint8_t *buf, const struct pv2_range *hole, uint32_t sectors, uint32_t *room, uint32_t *sum) {
+    if (!read_sectors(lba - 1u, 2048u, (uint8_t *)room)) {
+        for (uint32_t i = 0; i < 511u; ++i) if (room[i] == sectors * 2048u && room[i + 1u] == (*sum = file_sum(buf, hole, sectors, 0))) return 4u * (i + 1u);
+    }
+    if (le32(buf + SPARE_WORD) || boot_file.size > START_PROGRAM || read_sectors(boot_file.lba, boot_file.size, (uint8_t *)room)) return 0;
+    *sum = file_sum(buf, hole, sectors, 1);
+    for (const uint32_t *w = room + 512, *end = room + boot_file.size / 4u - 6u; w < end; ++w) {
+        if (*w >> 26 != 15u || (*w & 0xffffu) != *sum >> 16) continue;
+        for (uint32_t k = 1; k < 6u; ++k) if (w[k] >> 26 == 13u && (w[k] & 0xffffu) == (*sum & 0xffffu)) return WORD_SUM;   /* lui; ori */
+    }
+    return 0;
+}
 static int apart_from_any(uint32_t m) {
     int any = apart(module_text[m], boot_text);
     for (uint32_t k = 0; k < module_count; ++k) any |= k != m && apart(module_text[m], module_text[k]);
@@ -705,7 +733,7 @@ static uint32_t pack_module(uint8_t fd, uint32_t m, uint32_t pack_off) {
     *e = (struct pv2_redirect_entry){.lba = modules[m].lba, .count = packed ? (file.size + 2047u) / 2048u : sectors, .pack_offset = pack_off,
                                      .flags = MODULE_REFUSED, .name_hash = modules[m].hash};
     if (base < PV2_PROGRAM_LOW || base >= 0x80200000u || tsize > 0x80200000u - base || (tsize & 3u) || (base & 3u) ||
-        total > size + 2047u || (packed && (!g.overlay || first || (tsize & 2047u))) || load_program(modules[m].lba, sectors, buf, &hole)) {
+        total > size + 2047u || (packed && (!g.overlay || (tsize & 2047u))) || load_program(modules[m].lba, sectors, buf, &hole)) {
         if (first) die("BOOT EXE LAYOUT UNSUPPORTED");
         e->count = (modules[m].size + 2047u) / 2048u;   /* not patchable: no pack data */
         refuse_sectors(e);
@@ -722,11 +750,20 @@ static uint32_t pack_module(uint8_t fd, uint32_t m, uint32_t pack_off) {
     const uint32_t hi_bytes = room - record_room - K_STAGE < HI_STAGE ? room - record_room - K_STAGE : HI_STAGE;
     uint8_t *hi = record + record_room;
     take_payload_room((struct pv2_range){(uint32_t)(uintptr_t)record, (uint32_t)(uintptr_t)hi + K_STAGE + hi_bytes});
+    uint32_t sum_was = 0;
+    const uint32_t elsewhere = g.overlay && !packed && !modules[m].boot && total == sectors * 2048u && room >= START_PROGRAM ?
+                               sum_elsewhere(e->lba, buf, &hole, sectors, (uint32_t *)(void *)record, &sum_was) : 0, table = elsewhere & ~WORD_SUM;
+    if (elsewhere) message("PROGRAM WITH A SUM KEPT ELSEWHERE");
     for (uint32_t b = 0; b < K_STAGE + hi_bytes; ++b) hi[b] = 0;
     struct pv2_target t = {.base = base, .size = tsize, .hole_at = hole.end > hole.start ? (hole.start - 1u) * 2048u : 0, .hole = (hole.end - hole.start) * 2048u,
                            .data = buf + 2048, .module = 1, .first = first, .kuseg = kuseg, .index = (int)m, .boot = modules[m].boot != 0,
                            .entry = kuseg ? pv2_kuseg_fold(le32(buf + 0x10)) : le32(buf + 0x10), .hi_data = hi, .hi_bytes = hi_bytes, .record_room = record_room,
                            .inside = packed, .apart = !modules[m].boot && !packed && apart_from_any(m), .image = index < PV2_IMAGES - 1u ? &head_buffer.image[index] : 0};
+    /* A program without a header whose entry is a function (addiu sp,sp,-n): the boot program calls it, over a part of itself
+     * that has done its work, and goes on after it (Agent Armstrong's film player). */
+    struct raw_program raw;
+    if (!t.boot && !packed && t.entry - base < tsize && *(const uint32_t *)(const void *)at_target(&t, t.entry) >> 15 == 0x4f7bu && find_raw(modules[m].lba, &raw))
+        t.called = t.apart = 1;
     const struct pv2_program program = {t.data, t.base, t.size, t.entry, 1, t.kuseg, t.hole_at, t.hole};
     /* Without an overlay the module's own resident reads other modules
      * unpatched from the disc (docs/DESIGN.md, Without an overlay): PV2_NEED_REDIRECT is
@@ -751,13 +788,16 @@ static uint32_t pack_module(uint8_t fd, uint32_t m, uint32_t pack_off) {
                            le32(at_target(&t, last)) == text_crc(buf, &hole, tsize, 1) ? CRC16 : 0;
     if (crc16) crc = 1;
     if (crc) message("PROGRAM WITH A CRC");
-    t.summed = summed || crc;
+    t.summed = summed || crc || elsewhere;
     const char *why = patch_target(&t, mode);
     if (why && first) {
         if (why == REPACK && !repacked) return 0;
         die(why);
     }
-    if (why == NO_LIBCD_CALLS) { message("MODULE UNCHANGED: NO LIBCD CALLS"); why = 0; }
+    if (why == NO_LIBCD_CALLS) {
+        message("MODULE UNCHANGED: NO LIBCD CALLS"); why = 0;
+        beside_count += !t.boot && !packed && !first && (base >= boot_text.end || base + tsize <= boot_text.start);
+    }
     else if (truncated && !why) why = "MODULE SHORTER THAN ITS HEADER";
     uint32_t tail = 0, block = 0, block_bytes = 0, starter = 0;
     e->flags = 0;
@@ -796,13 +836,16 @@ static uint32_t pack_module(uint8_t fd, uint32_t m, uint32_t pack_off) {
         sector_sum[s][0] = !g.overlay || sum[0] != sector_sum[s][0] || sum[1] != sector_sum[s][1];
     }
     mark(config, 20u); mark(session, SESSION_BYTES); mark(starter, sizeof(struct pv2_starter_params)); mark(block, block_bytes);
-    const uint32_t runs = run_count, sum_at = summed || crc16 ? 2048u + last - base : crc ? TEXT_CRC : 0;
+    const uint32_t runs = run_count, sum_at = summed || crc16 ? 2048u + last - base : crc ? TEXT_CRC : elsewhere & WORD_SUM ? SPARE_WORD : 0;
     mark(sum_at, 4u);
     if (!packed) make_runs(index, sectors, pack_off);
     e->record = pack_off;
     for (uint32_t i = runs; i < run_count; ++i) if (head_buffer.run[i].data != NO_DATA) e->record += head_buffer.run[i].count * 2048u;
+    if (table) e->record += 2048u;
     if (starter) starter_params((void *)at_target(&t, t.starter_at + PV2_STARTER_PARAMS), e->record);
     if (summed) wput32(at_target(&t, last), text_sum(buf, &hole, tsize));
+    if (elsewhere) sum_was -= file_sum(buf, &hole, sectors, elsewhere & WORD_SUM);
+    if (elsewhere & WORD_SUM) wput32(buf + SPARE_WORD, sum_was);
     if (crc) wput32(crc16 ? at_target(&t, last) : buf + TEXT_CRC, text_crc(buf, &hole, tsize, crc16));
     for (uint32_t i = runs; i < run_count; ++i) {
         const struct pack_run *r = &head_buffer.run[i];
@@ -812,6 +855,13 @@ static uint32_t pack_module(uint8_t fd, uint32_t m, uint32_t pack_off) {
             if (write_all(fd, program_sector(buf, &hole, s), n * 2048u)) die("PACK WRITE FAILED");
         }
         pack_off += r->count * 2048u;
+    }
+    if (table) {   /* its sector, with the new sum */
+        if (read_sectors(e->lba - 1u, 2048u, dir_buffer)) die("MODULE READ FAILED");
+        wput32(dir_buffer + table, le32(dir_buffer + table) - sum_was);
+        if (write_all(fd, dir_buffer, 2048u)) die("PACK WRITE FAILED");
+        add_run(e->lba - 1u, 1, HEAD_GROUP, pack_off / 2048u);
+        pack_off += 2048u;
     }
     if (packed) {   /* the text is part of the record */
         if (write_all(fd, record, sizeof(struct pv2_module_record))) die("PACK WRITE FAILED");
@@ -833,9 +883,9 @@ static uint32_t pack_module(uint8_t fd, uint32_t m, uint32_t pack_off) {
     }
     if (t.shared) shared[index].file_off = pack_offset(e, block);
     value_at[index][0] = pack_offset(e, config); value_at[index][1] = pack_offset(e, session);
-    value_at[index][2] = pack_offset(e, starter); value_at[index][3] = pack_offset(e, sum_at);
+    value_at[index][2] = pack_offset(e, starter); value_at[index][3] = table ? pack_off - 2048u + table : pack_offset(e, sum_at);
     const uint32_t value[3] = {config, session, starter};
-    for (uint32_t k = 0; k < 3u; ++k) value_behind[index][k] = crc && value[k] && !(value[k] & IN_RECORD) ? 2048u + tsize - value[k] - (crc16 ? CRC16_TRAILER : 0) + crc16 : 0;
+    for (uint32_t k = 0; k < 3u; ++k) value_behind[index][k] = crc && value[k] && !(value[k] & IN_RECORD) ? 2048u + tsize - value[k] - (crc16 ? CRC16_TRAILER : 0) + crc16 : elsewhere & WORD_SUM;
     if (packed && !(pack_off = pack_wrapper(fd, m, e, pack_off + tail))) die("PACKED PROGRAM WITHOUT ROOM FOR THE STARTER");
     if (packed) return pack_off;
     if (first) boot_zeros = (struct pv2_range){hole.start - 1u, hole.end - 1u};
@@ -878,7 +928,8 @@ static __attribute__((noinline)) void renew(uint8_t fd, uint32_t i, uint32_t k, 
     if (!at) return;
     if (sum_at && at < redirect.e[i].record) {   /* part of the text (text_sum) */
         if (read_file(&f, at, was, bytes) || read_file(&f, sum_at, &sum, 4)) die("PACK READ FAILED");
-        if (value_behind[i][k]) {
+        if (value_behind[i][k] == WORD_SUM) for (uint32_t w = 0; w < bytes / 4u; ++w) sum += was[w] - ((const uint32_t *)now)[w];
+        else if (value_behind[i][k]) {
             for (uint32_t w = 0; w < bytes / 4u; ++w) was[w] ^= ((const uint32_t *)now)[w];
             crc_begin(value_behind[i][k] & CRC16);
             sum ^= crc_behind(crc_words(0, was, bytes), (value_behind[i][k] & ~CRC16) - bytes);
@@ -984,7 +1035,7 @@ uint32_t packed_boot(void) {
  * another one starts by name; hi_copy clears the RAM around and jumps there. Starter, hi_copy and
  * a stack for both take the last 4 KB of RAM or, if the program needs those, the first. */
 uint32_t load_packed(uint32_t i, uint32_t block[START_WORDS]) {
-    enum { LAUNCHER = 0x801c0000, TOP = 0x801ff000, BOTTOM = 0x80010000, COPY = 0xc20, STACK = 0xff0 };
+    enum { LAUNCHER = 0x801c0000, TOP = 0x801ff000, BOTTOM = 0x80010000, COPY = 0xc60, STACK = 0xff0 };
     _Static_assert(PV2_STARTER_MAX <= COPY, "module starter below hi_copy");
     const struct pv2_redirect_entry *e = &redirect.e[i];
     struct file pack = {g.bus, g.slot, (uint8_t)g.pack_fd};
@@ -994,7 +1045,9 @@ uint32_t load_packed(uint32_t i, uint32_t block[START_WORDS]) {
     const uint32_t low = r.bss_end && bss < r.to ? bss : r.to, at = end <= TOP && bss_end <= TOP ? TOP : BOTTOM;
     if (at == BOTTOM && low < BOTTOM + 0x1000u) die("NO ROOM TO START THE BOOT EXE");
     const uint32_t all = (r.bytes + 2047u) / 2048u, below = r.to < LAUNCHER ? (LAUNCHER - r.to) / 2048u : 0;
-    const uint32_t zeros = boot_zeros.end - boot_zeros.start, loaded = below < all ? below : all;
+    /* Unpacked on the PC, it is a segment of the record: all of it comes with the starter. */
+    const int inside = r.count && r.seg[0].to == r.to && r.seg[0].bytes == r.bytes;
+    const uint32_t zeros = boot_zeros.end - boot_zeros.start, loaded = inside ? 0 : below < all ? below : all;
     uint32_t s = 0, tries = 0;
     take_payload_room((struct pv2_range){r.to, r.to + all * 2048u});
     while (s < loaded) {
@@ -1008,12 +1061,12 @@ uint32_t load_packed(uint32_t i, uint32_t block[START_WORDS]) {
         }
         s += n;
     }
-    if (s - boot_zeros.start < zeros) s = boot_zeros.end;
+    if (!inside && s - boot_zeros.start < zeros) s = boot_zeros.end;
     read_starter((uint8_t *)(uintptr_t)at);
     starter_params((struct pv2_starter_params *)(uintptr_t)(at + PV2_STARTER_PARAMS), 0);
     for (uint32_t k = 0; k < PV2_MODULES * PV2_SEGMENTS; ++k)
         if (module_seg[0][k] && seg_range(module_seg[0][k]).start < 0x80010000u) remove_cd_driver();
-    const uint32_t rest = s < all ? s * 2048u : r.bytes, gap_end = boot_zeros.end < loaded ? boot_zeros.end : loaded;
+    const uint32_t rest = !inside && s < all ? s * 2048u : r.bytes, gap_end = boot_zeros.end < loaded ? boot_zeros.end : loaded;
     const uint32_t params[START_WORDS] = {0, 0, 0, 0, 0, at + PV2_STARTER_BY_NAME, 0, at + STACK,
         at == BOTTOM ? BOTTOM + 0x1000u : BOTTOM, r.to < LAUNCHER ? r.to : LAUNCHER,
         r.to + boot_zeros.start * 2048u, r.to + gap_end * 2048u,
@@ -1038,7 +1091,7 @@ static void find_or_build(struct extent boot) {
     stage("Looking for the game's programs");
     walk_directories(); read_programs();
     redirect.count = 0;
-    index_key(boot.lba);
+    index_key(boot.lba); boot_file = boot;
     if (no_blob_views) {   /* nowhere to keep a pack: only discs without modules run */
         find_modules(boot);
         if (module_count) die("MODULES NEED A PACK: MMCE FIRMWARE WITHOUT BLOB VIEWS");
@@ -1061,9 +1114,9 @@ again:
     find_modules(boot);
     hex_message("DIRECTORY SCANNED, MODULES ", module_count);
     /* The boot EXE comes last and ends all sharing (pack_module). Known before the others are written, it saves writing
-     * them twice (40 seconds with NBA Jam Extreme). One too large to be packed again leaves the sharing alone. */
-    if (module_count && (modules[module_count - 1u].boot == BOOT_PACKED ||
-                         (modules[module_count - 1u].boot && boot_text.end - boot_text.start <= (PROGRAM_ROOM - 1u) * 2048u))) share_off = 1;
+     * them twice (40 seconds with NBA Jam Extreme): then only parts of the boot EXE share (want_sharing). One too large to
+     * be packed again leaves the sharing alone. */
+    if (boot_again && modules[module_count - 1u].boot != BOOT_PACKED && boot_text.end - boot_text.start > (PROGRAM_ROOM - 1u) * 2048u) boot_again = 0;
     run_count = 0;
     if (several_discs()) { fd = create_pack(); pack_off = PV2_PACK_MODULES; }   /* also without modules: the disc's record */
     for (uint32_t m = 0; m < module_count; ++m) {
@@ -1074,6 +1127,11 @@ again:
         if (fd == 0xff) {
             message("FIRST START: PREPARING THE GAME. LATER STARTS ARE FASTER");
             fd = create_pack(); pack_off = PV2_PACK_MODULES;
+        }
+        if (boot_again == 1 && m + 1u == module_count && shared_count && shared_count + beside_count == redirect.count) {
+            message("THE BOOT EXE STAYS: ALL MODULES ARE PARTS OF IT");
+            module_count = m;
+            break;
         }
         static char progress[] = "Preparing program 00 of 00";
         progress[18] = (char)('0' + (m + 1u) / 10u); progress[19] = (char)('0' + (m + 1u) % 10u);

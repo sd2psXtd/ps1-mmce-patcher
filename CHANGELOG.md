@@ -46,7 +46,10 @@ First release with the game menu and the companion app.
   which is over by itself there.
 - Large programs, programs with their stack or data in the kernel's memory, and those with checksums over themselves.
 - **Saving** while music plays: reads do not get in the way of the BIOS's memory card functions any more (Need for Speed III).
-- Many games' own ways to use the library, see [How the patcher works](docs/DESIGN.md).
+- Many games' own ways to use the library, see [How the patcher works](docs/DESIGN.md). Among those that stopped in earlier builds and run now: 2002 FIFA World Cup,
+  Asterix & Obelix Take on Caesar, Beast Wars: Transmetals, Casper, Darkstalkers 3, Hot Shots Golf, NBA Shoot Out, NFL GameDay (Europe), Novastorm, Resident Evil 2 Dual Shock, Rise 2, Test Drive 6, The Hive, Wing Commander IV.
+- More room for the resident in nearly every game: it also uses the texts and tables that Sony's CD library leaves behind.
+- Films of programs that unpack them without Sony's library keep the pace of a drive (Votoms Gaiden, Phix).
 - Needs ps1-mmce 1.1.0. The build needs LLVM 23.
 
 ## Before

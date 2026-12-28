@@ -61,6 +61,8 @@ struct pv2_image_facts {
     uint32_t copied_loader;             /* has the code that calls LoadExec run at another address */
     uint32_t sector_frame;              /* stack of a function that takes a whole sector onto it (0: none) */
     uint32_t whole_reads;               /* CdRead is asked for whole sectors somewhere */
+    uint32_t plain_read_mode;           /* CdRead sets the mode it is given, without CdlModeSize1 */
+    uint32_t decodes;                   /* drives the MDEC (Sony's library has the address of its first DMA register) */
     uint32_t kept_temps;                /* calls after which a temporary register is read that nobody has set since */
 };
 

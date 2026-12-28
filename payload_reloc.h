@@ -43,6 +43,7 @@ struct pv2_payload {
         overlay_check, /* stream: looks for a movie player in what the game loads itself (PV2_NEED_SCAN) */
         audio, /* stream: cd_stream_audio (PV2_NEED_AUDIO) */
         mdec, /* stream: cd_stream_mdec (PV2_NEED_MDEC) */
+        pace, /* stream: cd_stream_pace (PV2_NEED_PACE, with PV2_NEED_MDEC) */
         sound, /* stream: cd_stream_sound (PV2_NEED_SOUND) */
         music, /* stream: cd_stream_music (PV2_NEED_MUSIC, with audio, sound and bursts) */
         skip, /* stream: cd_stream_skip (PV2_NEED_SKIP) */
@@ -84,6 +85,7 @@ void pv2_payload_tracks(const struct pv2_payload *p, uint32_t tracks);
 #define PV2_NEED_WHOLE 262144 /* stream: the program has CdRead bring whole sectors */
 #define PV2_NEED_WORKER 524288 /* stream variant although a smaller one has all that is called: reads go on from the VBlank interrupt */
 #define PV2_NEED_THREADS 1048576 /* stream: the program writes the kernel's current thread, perhaps in a callback */
+#define PV2_NEED_PACE 2097152 /* stream, only with PV2_NEED_MDEC: the program may have a movie player of its own, frames come as from a drive */
 #define PV2_THREAD_CALL 104u
 #define PV2_OPTIONAL (PV2_NEED_THREADS | PV2_NEED_WHOLE | PV2_NEED_BASE | PV2_NEED_SCAN | PV2_NEED_MDEC | PV2_NEED_SOUND | PV2_NEED_SKIP)   /* left out if there is no room */
 #define PV2_BURSTS_ONLY(mode) (((mode) & (PV2_NEED_BURST | PV2_NEED_BASE | PV2_NEED_REDIRECT)) == PV2_NEED_BURST)

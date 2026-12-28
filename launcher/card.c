@@ -1,11 +1,16 @@
 /* MMCE files and image blobs, and the payload file PV2PAYLD.BIN. */
 #include "launcher.h"
 int read_file(void *context, uint32_t at, void *dst, uint32_t length) {
-    struct file *f = context; uint64_t pos = 0; uint32_t got = 0; uint8_t result = 0xff;
+    struct file *f = context; uint64_t pos = 0; uint8_t result = 0xff;
     int e = mmce_fs_seek_file(f->bus, f->slot, f->fd, at, 0, &pos, &result);
     if (e || result || pos != at) return -1;
-    e = mmce_fs_read_file(f->bus, f->slot, f->fd, dst, length, &got, &result);
-    return e || (result != MMCE_FS_RESULT_OK && result != MMCE_FS_RESULT_EOF) || got != length ? -1 : 0;
+    for (uint8_t *to = dst; length;) {   /* a request of the MMCE is 1 MiB at most */
+        uint32_t n = length < 0x80000u ? length : 0x80000u, got = 0;
+        e = mmce_fs_read_file(f->bus, f->slot, f->fd, to, n, &got, &result);
+        if (e || (result != MMCE_FS_RESULT_OK && result != MMCE_FS_RESULT_EOF) || got != n) return -1;
+        to += n; length -= n;
+    }
+    return 0;
 }
 int file_size(struct file *f, uint32_t *size) {
     uint64_t pos = 0; uint8_t r = 0xff;
@@ -73,14 +78,14 @@ static void install_test_payload(const sio_bus_t *bus, unsigned slot) {
     message("TEST PAYLOAD WRITTEN");
 }
 #endif
-void check_payload_file(const sio_bus_t *bus, unsigned slot) {
+EARLY void check_payload_file(const sio_bus_t *bus, unsigned slot) {
     struct file f = {bus, slot, 0}; uint8_t result = 0xff; uint32_t size = 0;
 #ifdef PV2_TEST_PAYLOAD_RAM
     install_test_payload(bus, slot);
 #endif
-    if (mmce_fs_open_file(bus, slot, 0, payload_name, &f.fd, &result) || result) die("PV2PAYLD.BIN NOT FOUND AT CARD ROOT");
-    if (file_size(&f, &size) || size != payload_size) die("PV2PAYLD.BIN IS FROM ANOTHER BUILD");
-    if (close_file(&f)) die("PV2PAYLD.BIN CLOSE FAILED");
+    if (mmce_fs_open_file(bus, slot, 0, payload_name, &f.fd, &result) || result) die(ONCE("PV2PAYLD.BIN NOT FOUND AT CARD ROOT"));
+    if (file_size(&f, &size) || size != payload_size) die(ONCE("PV2PAYLD.BIN IS FROM ANOTHER BUILD"));
+    if (close_file(&f)) die(ONCE("PV2PAYLD.BIN CLOSE FAILED"));
     payload_bus = bus; payload_slot = slot;
 }
 int open_payload(struct file *f, unsigned part) {

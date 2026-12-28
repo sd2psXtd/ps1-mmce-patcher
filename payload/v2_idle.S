@@ -18,14 +18,44 @@
 .globl cd_idle_poll_thunk
 .ent cd_idle_poll_thunk
 cd_idle_poll_thunk:
+#ifndef MMCE_STREAM
     sll $v0,$sp,3       /* a stack in the scratchpad (0x1f8....): no room for us there (Asterix: Mega Madness has its */
     bltz $v0,2f         /* film decoder's tables below it) */
+#endif
     mfc0 $v0,$12
     nop
     andi $v0,$v0,1
     beqz $v0,2f
+#ifdef MMCE_STREAM
+    /* Not the stack that CdInit was called on: a task of the program with a few hundred bytes (Mortal Kombat Mythologies: 0x420 for each
+     * object, the next one's pointers below it), or the scratchpad. We need some 400, so then the poll has the stack of the VBlank step,
+     * with interrupts off like that. */
+    lui $v0,%hi(pv2_main_stack)
+    lw $v0,%lo(pv2_main_stack)($v0)
+    nop
+    subu $v0,$v0,$sp
+    addiu $v0,$v0,0x1000
+    sltiu $v0,$v0,0x7000
+    bnez $v0,1f
+    move $v0,$sp
+    mfc0 $v0,$12
+    nop
+    xori $v0,$v0,1
+    mtc0 $v0,$12
+    nop
+    nop
+    lui $k0,%hi(pv2_irq)
+    lw $k0,%lo(pv2_irq)($k0)
+    move $v0,$sp
+    beqz $k0,1f             /* no VBlank step in this program */
+    nop
+    move $sp,$k0
+1:  addiu $sp,$sp,-112
+    sw $v0,96($sp)
+#else
     nop
     addiu $sp,$sp,-112
+#endif
     sw $at,16($sp)
     sw $v1,20($sp)
     sw $a0,24($sp)
@@ -65,13 +95,19 @@ cd_idle_poll_thunk:
     lw $v0,92($sp)
     nop
     mtlo $v0
-    lw $v0,112+16($sp)      /* the wait's pass count */
+#ifdef MMCE_STREAM
+    lw $at,96($sp)
+    nop
+#else
+    addiu $at,$sp,112
+#endif
+    lw $v0,16($at)          /* the wait's pass count */
     nop
     addiu $v0,$v0,-IDLE_PASSES
     bltz $v0,1f
-    lw $at,16($sp)
-    sw $v0,112+16($sp)
-1:
+    nop
+    sw $v0,16($at)
+1:  lw $at,16($sp)
     lw $v1,20($sp)
     lw $a0,24($sp)
     lw $a1,28($sp)
@@ -89,8 +125,18 @@ cd_idle_poll_thunk:
     lw $t9,76($sp)
     lw $gp,80($sp)
     lw $ra,84($sp)
+#ifdef MMCE_STREAM
+    mfc0 $v0,$12
+    lw $sp,96($sp)
+    ori $v0,$v0,1
+    mtc0 $v0,$12
+    nop
+    nop
+2:
+#else
     addiu $sp,$sp,112
 2:
+#endif
     lw $v0,16($sp)
     jr $ra
     nop

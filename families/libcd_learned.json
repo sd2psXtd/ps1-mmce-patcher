@@ -2122,6 +2122,364 @@
    ]
   },
   {
+   "name": "BIOS_96B",
+   "note": "1996 BIOS.OBJ, longer CD_sync/CD_ready/CD_cw than BIOS_96 (Hot Shots Golf, Minna no Golf); names by BIOS_96's order and the call graph",
+   "slots": [
+    {
+     "offset": 0,
+     "name": "getintr",
+     "classes": "0110001010000000002000000000001100000011000000000000000011001100110000000111001000110000000001110101001101000001211100011100111111210000001010000011111000000010120111001000111110000000101201101110000000101200001111000000010120000111100000001012001111111101000000101110000000101200111111110100000010111000000010120121012100000",
+     "anchor": 25,
+     "anchor_key": 8873,
+     "hash": [
+      "4553e17f",
+      "8f596dde"
+     ]
+    },
+    {
+     "offset": 1300,
+     "name": "CD_sync",
+     "classes": "0000000000002001111111111111112011000011101100012111000111000011111212020000200011000020000001100011010001100011012011001000000001110000110000200000000000000",
+     "anchor": 7,
+     "anchor_key": 677933,
+     "hash": [
+      "2ac1afb3",
+      "4c5d83fa"
+     ],
+     "rules": [
+      [
+       276,
+       "CD_flush"
+      ],
+      [
+       344,
+       "getintr"
+      ]
+     ]
+    },
+    {
+     "offset": 1928,
+     "name": "CD_ready",
+     "classes": "00000000000020011111111111111201100001110110001211100011101000111112120200002000110000200000011000110100011000110120110010000111000011000020100001110000110000200000000000000",
+     "anchor": 7,
+     "anchor_key": 119262,
+     "hash": [
+      "89b776cf",
+      "28f57bf7"
+     ],
+     "rules": [
+      [
+       276,
+       "CD_flush"
+      ],
+      [
+       344,
+       "getintr"
+      ]
+     ]
+    },
+    {
+     "offset": 2620,
+     "name": "CD_cw",
+     "classes": "00000010100000000000010112100101000001100010112120200000010001000111001011011111001010000011000100001111000200111111111101111101201100001110110001211100011100001111121202000020001100002000000110001101000110001101201100100011100000000011101001100001110000000000000000",
+     "anchor": 13,
+     "anchor_key": 704457,
+     "hash": [
+      "eaa8404a",
+      "a4b32dae"
+     ],
+     "rules": [
+      [
+       200,
+       "CD_sync"
+      ],
+      [
+       668,
+       "CD_flush"
+      ],
+      [
+       736,
+       "getintr"
+      ]
+     ]
+    },
+    {
+     "offset": 3684,
+     "name": "CD_vol",
+     "sdk": "3458006876d8"
+    },
+    {
+     "offset": 3820,
+     "name": "CD_shell",
+     "classes": "11110000000111111000000121000201100000110200000201212011111100000",
+     "anchor": 9,
+     "anchor_key": 405852,
+     "hash": [
+      "2630177b",
+      "3dde7a1c"
+     ],
+     "rules": [
+      [
+       116,
+       "CD_cw"
+      ],
+      [
+       164,
+       "CD_cw"
+      ],
+      [
+       188,
+       "CD_cw"
+      ]
+     ]
+    },
+    {
+     "offset": 4080,
+     "name": "CD_flush",
+     "classes": "11001100000001100110011001100000011111111110111101101000",
+     "anchor": 16,
+     "anchor_key": 995392,
+     "hash": [
+      "75915b8e",
+      "75cff35b"
+     ]
+    },
+    {
+     "offset": 4304,
+     "name": "CD_initvol",
+     "classes": "110000000000011000000011000000110001100011001100011000110000",
+     "anchor": 3,
+     "anchor_key": 889266,
+     "hash": [
+      "0be3b6a0",
+      "d3d1c79c"
+     ]
+    },
+    {
+     "offset": 4544,
+     "name": "CD_initintr",
+     "words": 28,
+     "opaque": true
+    },
+    {
+     "offset": 4656,
+     "name": "CD_init",
+     "classes": "01010201112111111111111111001001201120110011000000011001100110011000000111111111101111011010000020110000000201111000011111100000012100020110000011020000020121201111101002000000200002000000000",
+     "anchor": 30,
+     "anchor_key": 811241,
+     "hash": [
+      "e4cbc9fd",
+      "5936933d"
+     ],
+     "rules": [
+      [
+       384,
+       "CD_cw"
+      ],
+      [
+       428,
+       "CD_cw"
+      ],
+      [
+       540,
+       "CD_cw"
+      ],
+      [
+       588,
+       "CD_cw"
+      ],
+      [
+       612,
+       "CD_cw"
+      ],
+      [
+       676,
+       "CD_cw"
+      ],
+      [
+       704,
+       "CD_cw"
+      ],
+      [
+       724,
+       "CD_sync"
+      ]
+     ]
+    },
+    {
+     "offset": 5420,
+     "name": "cd_read_retry",
+     "classes": "00000101000111110010111001000011201111112011110000111111000000121000201100000110200000201212011111010020001102000112011001100110011000000111111111101111011010011010000020001111100002110210112011100011101100000000000",
+     "anchor": 17,
+     "anchor_key": 96656,
+     "hash": [
+      "bb6b37e0",
+      "a26cafe7"
+     ],
+     "rules": [
+      [
+       272,
+       "CD_cw"
+      ],
+      [
+       320,
+       "CD_cw"
+      ],
+      [
+       344,
+       "CD_cw"
+      ],
+      [
+       408,
+       "CD_cw"
+      ],
+      [
+       436,
+       "CD_cw"
+      ],
+      [
+       672,
+       "CD_cw"
+      ],
+      [
+       724,
+       "CD_cw"
+      ]
+     ]
+    },
+    {
+     "offset": 6280,
+     "name": "CD_readm",
+     "classes": "011011000000200121121111111111011111111010000200202000000",
+     "anchor": 7,
+     "anchor_key": 736157,
+     "hash": [
+      "49874761",
+      "91e65a7c"
+     ],
+     "rules": [
+      [
+       180,
+       "CD_cw"
+      ],
+      [
+       192,
+       "CD_sync"
+      ],
+      [
+       200,
+       "cd_read_retry"
+      ]
+     ]
+    },
+    {
+     "offset": 6508,
+     "name": "CD_readsync",
+     "classes": "00000000000002001111111111111111120110000111011000121110001110000111112120200002000110000200000011000110100011000110120110011000110000201000002010002000100010000000000000",
+     "anchor": 4,
+     "anchor_key": 968713,
+     "hash": [
+      "0af7a599",
+      "0c6c2708"
+     ],
+     "rules": [
+      [
+       288,
+       "CD_flush"
+      ],
+      [
+       356,
+       "getintr"
+      ],
+      [
+       568,
+       "cd_read_retry"
+      ],
+      [
+       592,
+       "CD_datasync"
+      ]
+     ]
+    },
+    {
+     "offset": 7188,
+     "name": "CD_datasync",
+     "classes": "0000000020011111111111111120110000111000112111000111000011111212020000111000000000000000",
+     "anchor": 32,
+     "anchor_key": 426428,
+     "hash": [
+      "e78bdf75",
+      "421b924a"
+     ],
+     "rules": [
+      [
+       252,
+       "CD_flush"
+      ]
+     ]
+    },
+    {
+     "offset": 7540,
+     "name": "CD_getsector",
+     "classes": "1110100111110100110000011101100111101100000100000110000",
+     "anchor": 21,
+     "anchor_key": 67496,
+     "hash": [
+      "5300dcd8",
+      "4bbad8a7"
+     ]
+    },
+    {
+     "offset": 7760,
+     "name": "CD_set_test_parmnum",
+     "words": 3,
+     "opaque": true
+    },
+    {
+     "offset": 7772,
+     "name": "callback",
+     "classes": "011000000111020000001100011010001100011012011000000000",
+     "anchor": 12,
+     "anchor_key": 21894,
+     "hash": [
+      "11e38de7",
+      "785ffb43"
+     ],
+     "rules": [
+      [
+       52,
+       "getintr"
+      ]
+     ]
+    },
+    {
+     "offset": 7988,
+     "name": "cb_read",
+     "classes": "0000000111000111120111101011001120110120111110001100020111000111111100120110001000000000000",
+     "anchor": 5,
+     "anchor_key": 974644,
+     "hash": [
+      "513bf523",
+      "ff66645f"
+     ],
+     "rules": [
+      [
+       68,
+       "CD_getsector"
+      ],
+      [
+       212,
+       "cd_read_retry"
+      ],
+      [
+       284,
+       "CD_cw"
+      ]
+     ]
+    }
+   ]
+  },
+  {
    "name": "BIOS_GP",
    "note": "BIOS.OBJ that goes with READ_GP",
    "slots": [
@@ -4608,6 +4966,121 @@
    ]
   },
   {
+   "name": "CDROM_96B",
+   "note": "stream library that goes with SYS_96B; names by the call graph",
+   "slots": [
+    {
+     "offset": 0,
+     "name": "StCdInterrupt",
+     "classes": "110000110001110000011101111011212000000000000012111110101000011000111010121111011101110100111010011000001100000001100000011001111100020201100000201110000010000010101001110110011000110001100000011000111021111100000001100001100012100110112011000011000000011111111201111111010001110101211100000011110110000111111112011111101101010011000111010121111111000000110000110101001100011101012111000000110001110101210111111000000001111111101111101111111000001011101111101102011111101100000011110011101002011102111000002011111112111000111010020111021110000020110011001111100111000200000",
+     "anchor": 4,
+     "anchor_key": 1004481,
+     "hash": [
+      "77a9ab48",
+      "b5b4b561"
+     ],
+     "rules": [
+      [
+       128,
+       "CdReady"
+      ],
+      [
+       532,
+       "mem2mem"
+      ],
+      [
+       576,
+       "dma_execute"
+      ],
+      [
+       1964,
+       "mem2mem"
+      ],
+      [
+       2024,
+       "dma_execute"
+      ],
+      [
+       2116,
+       "mem2mem"
+      ],
+      [
+       2176,
+       "dma_execute"
+      ]
+     ]
+    },
+    {
+     "offset": 2292,
+     "name": "mem2mem",
+     "words": 12,
+     "opaque": true
+    },
+    {
+     "offset": 2340,
+     "name": "dma_execute",
+     "classes": "00000010000001100000000110010100000000110002010112120110000011100010000101000010111000000010001",
+     "anchor": 15,
+     "anchor_key": 781714,
+     "hash": [
+      "3a9b5ef1",
+      "9087273c"
+     ]
+    },
+    {
+     "offset": 2720,
+     "name": "StFreeRing",
+     "classes": "111100011000000000000002000000011000000001100000",
+     "anchor": 16,
+     "anchor_key": 644738,
+     "hash": [
+      "383a09d4",
+      "d17e664e"
+     ]
+    },
+    {
+     "offset": 2912,
+     "name": "StGetNext",
+     "classes": "111100000000111010111100000000011111100000000000",
+     "anchor": 10,
+     "anchor_key": 746050,
+     "hash": [
+      "f8e30397",
+      "b2d997ec"
+     ]
+    },
+    {
+     "offset": 3104,
+     "name": "CdRead2",
+     "classes": "000000020000001211112112100200000000",
+     "anchor": 8,
+     "anchor_key": 262777,
+     "hash": [
+      "c20c0e65",
+      "a62edb42"
+     ],
+     "rules": [
+      [
+       28,
+       "CdControl"
+      ],
+      [
+       80,
+       "CdDataCallback"
+      ],
+      [
+       92,
+       "CdReadyCallback"
+      ],
+      [
+       108,
+       "CdControl"
+      ]
+     ]
+    }
+   ]
+  },
+  {
    "name": "EVENT_40N",
    "note": "Psy-Q 4.0 source (sys.c 1.129, bios.c 1.86) built by the developer with another compiler and one function per object (Ninja - Shadow of Darkness, Attack of the Saucerman); names by the call graph and the SDK order",
    "slots": [
@@ -4934,6 +5407,59 @@
    ]
   },
   {
+   "name": "EVENT_96B",
+   "note": "1996 EVENT.OBJ: CdInit (31 words), default callbacks; goes with SYS_96B",
+   "slots": [
+    {
+     "offset": 0,
+     "name": "CdInit",
+     "classes": "0000200001211211212000012100000",
+     "anchor": 7,
+     "anchor_key": 97995,
+     "hash": [
+      "00bcebac",
+      "ed1008f4"
+     ],
+     "rules": [
+      [
+       16,
+       "CdReset"
+      ],
+      [
+       40,
+       "CdSyncCallback"
+      ],
+      [
+       52,
+       "CdReadyCallback"
+      ],
+      [
+       64,
+       "CdReadCallback"
+      ]
+     ]
+    },
+    {
+     "offset": 124,
+     "name": "def_cbsync",
+     "words": 10,
+     "opaque": true
+    },
+    {
+     "offset": 164,
+     "name": "def_cbready",
+     "words": 10,
+     "opaque": true
+    },
+    {
+     "offset": 204,
+     "name": "def_cbread",
+     "words": 10,
+     "opaque": true
+    }
+   ]
+  },
+  {
    "name": "EVENT_GP",
    "note": "CdInit that goes with READ_GP",
    "slots": [
@@ -4992,6 +5518,23 @@
      "hash": [
       "8ccdd74a",
       "9044cecb"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "GETSECTOR_NS",
+   "note": "a program's own CdGetSector: 2048 bytes one by one, whatever the size says",
+   "slots": [
+    {
+     "offset": 0,
+     "name": "CdGetSector",
+     "classes": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+     "anchor": 49,
+     "anchor_key": 110040,
+     "hash": [
+      "a4f95645",
+      "237971ef"
      ]
     }
    ]
@@ -6725,6 +7268,261 @@
      "offset": 1816,
      "name": "CdPosToInt",
      "sdk": "76f818cc03a7"
+    }
+   ]
+  },
+  {
+   "name": "SYS_96B",
+   "note": "1996 SYS.OBJ that goes with BIOS_96B (Hot Shots Golf, Minna no Golf); names by SYS_96's order and the call graph",
+   "slots": [
+    {
+     "offset": 0,
+     "name": "CdStatus",
+     "sdk": "7b154f6b90b3"
+    },
+    {
+     "offset": 16,
+     "name": "CdLastCom",
+     "sdk": "7b154f6b90b3"
+    },
+    {
+     "offset": 32,
+     "name": "CdReset",
+     "classes": "00000020202000000200000000",
+     "anchor": 4,
+     "anchor_key": 264054,
+     "hash": [
+      "c8f5a253",
+      "f9962215"
+     ],
+     "rules": [
+      [
+       24,
+       "CD_initintr"
+      ],
+      [
+       40,
+       "CD_init"
+      ],
+      [
+       68,
+       "CD_initvol"
+      ]
+     ]
+    },
+    {
+     "offset": 136,
+     "name": "CdFlush",
+     "sdk": "1ac555eb0893"
+    },
+    {
+     "offset": 168,
+     "name": "CdSetDebug",
+     "sdk": "dffacab97fe0"
+    },
+    {
+     "offset": 188,
+     "name": "CdComstr",
+     "sdk": "aa5bc1049383"
+    },
+    {
+     "offset": 240,
+     "name": "CdIntstr",
+     "sdk": "53254dbae653"
+    },
+    {
+     "offset": 292,
+     "name": "CdSync",
+     "sdk": "1ac555eb0893"
+    },
+    {
+     "offset": 324,
+     "name": "CdReady",
+     "sdk": "1ac555eb0893"
+    },
+    {
+     "offset": 356,
+     "name": "CdSyncCallback",
+     "sdk": "dffacab97fe0"
+    },
+    {
+     "offset": 376,
+     "name": "CdReadyCallback",
+     "sdk": "dffacab97fe0"
+    },
+    {
+     "offset": 396,
+     "name": "CdReadCallback",
+     "sdk": "dffacab97fe0"
+    },
+    {
+     "offset": 416,
+     "name": "CdControl",
+     "classes": "00000000001101001000000000011000020200012100100000200011000200000001001000000000000",
+     "anchor": 9,
+     "anchor_key": 598851,
+     "hash": [
+      "9cedb308",
+      "ef2c72db"
+     ],
+     "rules": [
+      [
+       132,
+       "CD_shell"
+      ],
+      [
+       160,
+       "CD_shell"
+      ],
+      [
+       200,
+       "CD_cw"
+      ],
+      [
+       236,
+       "CD_cw"
+      ]
+     ]
+    },
+    {
+     "offset": 748,
+     "name": "CdControlF",
+     "classes": "0000000000110100100000000011000020200012100100000200011000200000001001000000000000",
+     "anchor": 9,
+     "anchor_key": 377155,
+     "hash": [
+      "d692c80b",
+      "2988fef4"
+     ],
+     "rules": [
+      [
+       128,
+       "CD_shell"
+      ],
+      [
+       156,
+       "CD_shell"
+      ],
+      [
+       196,
+       "CD_cw"
+      ],
+      [
+       232,
+       "CD_cw"
+      ]
+     ]
+    },
+    {
+     "offset": 1076,
+     "name": "CdControlB",
+     "classes": "00000000001101001000000000011000020200012100100000200011000200000011000200200000000000000",
+     "anchor": 64,
+     "anchor_key": 941775,
+     "hash": [
+      "ee6240ea",
+      "ef66c88c"
+     ],
+     "rules": [
+      [
+       132,
+       "CD_shell"
+      ],
+      [
+       160,
+       "CD_shell"
+      ],
+      [
+       200,
+       "CD_cw"
+      ],
+      [
+       236,
+       "CD_cw"
+      ],
+      [
+       284,
+       "CD_sync"
+      ]
+     ]
+    },
+    {
+     "offset": 1432,
+     "name": "CdMix",
+     "words": 8,
+     "opaque": true,
+     "rules": [
+      [
+       8,
+       "CD_vol"
+      ]
+     ]
+    },
+    {
+     "offset": 1464,
+     "name": "CdGetSector",
+     "words": 8,
+     "opaque": true,
+     "rules": [
+      [
+       8,
+       "CD_getsector"
+      ]
+     ]
+    },
+    {
+     "offset": 1496,
+     "name": "CdDataCallback",
+     "sdk": "ce864e92a290"
+    },
+    {
+     "offset": 1532,
+     "name": "CdDataSync",
+     "sdk": "1ac555eb0893"
+    },
+    {
+     "offset": 1564,
+     "name": "CdReadSync",
+     "sdk": "1ac555eb0893"
+    },
+    {
+     "offset": 1596,
+     "name": "CdRead",
+     "classes": "0000000000000020002000000000000",
+     "anchor": 20,
+     "anchor_key": 261267,
+     "hash": [
+      "d9dd07a3",
+      "21edac8e"
+     ],
+     "rules": [
+      [
+       56,
+       "CD_readm"
+      ]
+     ]
+    },
+    {
+     "offset": 1720,
+     "name": "CdIntToPos",
+     "classes": "110000110000000001100000000000000000000000000000000000000000000000",
+     "anchor": 2,
+     "anchor_key": 359508,
+     "hash": [
+      "42f3eabf",
+      "3e8c8e00"
+     ]
+    },
+    {
+     "offset": 1984,
+     "name": "CdPosToInt",
+     "classes": "00000000000000000000000000000000",
+     "anchor": 1,
+     "anchor_key": 921047,
+     "hash": [
+      "fbcac522",
+      "a8e21a1c"
+     ]
     }
    ]
   },

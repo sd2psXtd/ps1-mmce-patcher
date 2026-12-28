@@ -21,7 +21,7 @@ static inline uint32_t image_stored(const pv2_image *im) { return (uint32_t)im->
 uint32_t __attribute__((weak, noinline)) image_pc(const pv2_image *im, uint32_t off) {
     return im->base + off + (off >= im->hole_at ? im->hole : 0u);
 }
-static inline const uint8_t *image_at(const pv2_image *im, uint32_t address) {
+const uint8_t *__attribute__((weak, noinline)) image_at(const pv2_image *im, uint32_t address) {
     uint32_t off = address - im->base;
     if (off >= im->hole_at) off = off - im->hole_at < im->hole ? im->hole_at - PV2_HOLE_EDGE : off - im->hole;
     return im->bytes + off;

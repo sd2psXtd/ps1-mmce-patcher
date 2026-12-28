@@ -16,6 +16,13 @@ struct pv2_resident_hooks {
     uint32_t sure_count;   /* names[] from here on: for entries that only code outside of the program may use */
 };
 
+/* A word that may be no call at all (the run length table of an MDEC decoder, where CdFlush at 0x80040030 is run 3, level
+ * 12: Big Bass World Championship) stays as it is, if a call there finds the way from the function's entry. */
+static inline int pv2_leave_word(const struct pv2_resident_hooks *h, const struct pv2_layout_call *c, uint32_t word) {
+    for (uint32_t e = 0; c->data && e < h->entry_count; ++e) if (((h->entries[e] >> 2 ^ word) & 0x7ffffu) == 0) return 1;
+    return 0;
+}
+
 /* Choose the smallest compatible variant and collect called and veneer names
  * in the order used by the launcher. */
 const struct pv2_payload *pv2_resident_hooks(const struct pv2_payload *variants, uint32_t variant_count,
@@ -50,7 +57,7 @@ struct pv2_resident_request {
     uint32_t kernel_count;
     struct pv2_range window;
     int mode, use_idle, load_exec, allow_window;   /* load_exec: PV2_NEED_LOAD_EXEC, PV2_NEED_LOAD, PV2_NEED_AUDIO */
-    int may_drop_scan;   /* PV2_NEED_SCAN in mode: the first thing to go after PV2_NEED_BASE */
+    int may_drop_scan;   /* PV2_NEED_SCAN in mode: 1 the first thing to go after PV2_NEED_BASE, 2 only for PV2_NEED_SOUND */
     uint32_t scratch_bytes;
     struct pv2_range home;   /* end nonzero: what the resident writes (but the scratch block) must be in here */
     /* Remove live module ranges from every allocation pass, including scratch.

@@ -89,6 +89,11 @@ cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g -I"$work" $P/t
 sed -n -e '/^static uint32_t crc_poly/p' -e '/^static uint32_t crc_step/,/^}/p' -e '/^static .*crc_words/,/^}/p' -e '/^static uint32_t crc_behind/,/^}/p' $P/launcher/pack.c > "$work/program_crc.inc"
 cc -std=c11 -Wall -Wextra -Werror -Wno-parentheses -fsanitize=address,undefined -g -I"$work" $P/tests/test_program_crc.c -o "$work/test_program_crc"
 "$work/test_program_crc"
+# Sums of a program that are kept outside it.
+sed -n -e '/^#define WORD_SUM/,/^enum { SPARE_WORD/p' -e '/^static struct extent boot_file/p' -e '/^static uint8_t \*program_sector/,/^}/p' -e '/^static .*uint32_t byte_sum/,/^}/p' $P/launcher/pack.c > "$work/program_sum.inc"
+sed -n -e '/^static .*uint32_t file_sum/,/^}/p' -e '/^static .*uint32_t sum_elsewhere/,/^}/p' -e '/^static .*void renew/,/^}/p' $P/launcher/pack.c >> "$work/program_sum.inc"
+cc -std=c11 -Wall -Wextra -Werror -Wno-parentheses -fsanitize=address,undefined -g -I"$work" $P/tests/test_program_sum.c -o "$work/test_program_sum"
+"$work/test_program_sum"
 # File read path and the ABORT it may owe, against a model of the card.
 sed -n -e '/^static mmce_fs_read_state_t pending;/,/^static uint32_t pending_delivered/p' -e '/^int pv2_file_step/,/^}/p' $P/payload/mmce_pipe.c > "$work/file_step.inc"
 cc -std=c99 -Wall -Wextra -Werror -fsanitize=address,undefined -g -I"$work" $P/tests/test_file_step.c -o "$work/test_file_step"

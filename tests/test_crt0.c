@@ -61,6 +61,17 @@ int main(void) {
     put(lui(7, 0x801f0000u)); put(0x34e7a000u);
     assert(pv2_stack_window(&image, entry, 0, &win) == PV2_STACK_WINDOW_GAME_REFERENCE);
     assert(win.start == 0 && win.end == 0 && win.reference == 0x801fa000u);
+    /* f(0x801e7800, 0x18000): a buffer from below the window through it. One that ends below it is none; the address may
+       come along with a branch to the call. */
+    at = 0xa00; put(lui(4, 0x801e0000u)); put(0x34847800u); put(lui(5, 0x10000u)); put(0x0c004000u); put(0x34a58000u);
+    assert(pv2_stack_window(&image, entry, 0, &win) == PV2_STACK_WINDOW_GAME_REFERENCE && win.reference == 0x801e7800u);
+    at = 0xa10; put(0x34a50000u);
+    assert(pv2_stack_window(&image, entry, 0, &win) == PV2_STACK_WINDOW_OK);
+    for (at = 0xa00; at < 0xa20;) put(0);
+    at = 0xa00; put(0x10400000u | 0x1fu); put(lui(4, 0x801e0000u));
+    at = 0xa80; put(0x34847800u); put(lui(5, 0x10000u)); put(0x0c004000u); put(0x34a58000u);
+    assert(pv2_stack_window(&image, entry, 0, &win) == PV2_STACK_WINDOW_GAME_REFERENCE && win.reference == 0x801e7800u);
+    for (at = 0xa80; at < 0xa90;) put(0);
     /* 8 MiB dev-kit _ramsize: the linear heap runs past the 2 MiB RAM and
        overwrites its top, so there is no reserve (fail closed). */
     entry = build(0x800000u, 0x8000u, -8);

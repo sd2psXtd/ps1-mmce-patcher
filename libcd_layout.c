@@ -285,6 +285,95 @@ static uint32_t add_unnamed(const pv2_image *image, struct pv2_layout_workspace 
     return n;
 }
 
+static int is_dead(const struct pv2_layout_func *f) { return !f->live && !f->taken; }
+static void add_range(struct pv2_layout_result *out, uint32_t start, uint32_t end) {
+    uint32_t k, small = 0;
+    out->dead_total += end - start; ++out->dead_ranges;
+    if (end - start > out->dead_end - out->dead_start) { out->dead_start = start; out->dead_end = end; }
+    if (out->range_count < PV2_LAYOUT_MAX_RANGES) small = out->range_count++;
+    else {
+        for (k = 1; k < PV2_LAYOUT_MAX_RANGES; ++k)
+            if (out->ranges[k].end - out->ranges[k].start < out->ranges[small].end - out->ranges[small].start) small = k;
+        if (end - start <= out->ranges[small].end - out->ranges[small].start) return;
+    }
+    out->ranges[small].start = start; out->ranges[small].end = end;
+}
+/* Data of libcd's driver: the names of the commands, texts of errors, tables of both and of the parameters of each
+ * command (1 to 1.5 KB in most programs). Where the dead functions alone use it, it is as dead as they are. Only what
+ * shows its own end counts: a text (to its NUL), a table of pointers to such texts or into dead functions (switch), at
+ * most 32 numbers below 4 (one for each command). Whatever anything else points at, or behind it, stays. */
+struct spots {
+    const pv2_image *image; const struct pv2_layout_workspace *ws;
+    uint32_t funcs, count, near;   /* near: bit n for the LUIs that reach a spot with n in their low bits */
+    struct { uint32_t start, end; } at[256];
+};
+static uint32_t text_end(const pv2_image *image, uint32_t a) {
+    if (a & 3u || a - image->base >= image->size - 256u) return 0;
+    const uint8_t *s = image_at(image, a), *p = s;
+    while (p - s < 250 && ((*p >= 32u && *p < 127u) || *p == 9u || *p == 10u)) ++p;
+    return !*p && p - s > 3 ? (a + (uint32_t)(p - s) + 4u) & ~3u : 0;
+}
+/* a: an address that dead code makes. */
+static void add_spot(struct spots *s, uint32_t a) {
+    const pv2_image *image = s->image;
+    uint32_t end = text_end(image, a), k, numbers_in = 0;
+    const int table = !end;
+    for (k = 0; k < s->count; ++k) if (s->at[k].start == a) return;
+    if (k >= sizeof s->at / sizeof s->at[0] || a & 3u || a - image->base >= image->size - 256u || find_func(s->ws, s->funcs, a) >= 0) return;
+    const int small = load(image_at(image, a)) < 4u;
+    if (table) for (end = a; end - a < 128u; end += 4u) {
+        const uint32_t w = load(image_at(image, end)), to = kseg0(w);
+        const int f = find_func(s->ws, s->funcs, to);
+        if (small ? w >= 4u : !text_end(image, to) && !(f >= 0 && is_dead(&s->ws->funcs[f]))) break;
+        numbers_in += w != 0;
+    }
+    if (end == a || (table && small && (end - a < 128u || numbers_in < 4u))) return;   /* variables */
+    for (; k && s->at[k - 1u].start > a; --k) s->at[k] = s->at[k - 1u];
+    s->at[k].start = a; s->at[k].end = end; ++s->count;
+    s->near |= 3u << ((a >> 16) & 31u);
+    if (table) for (; a < end; a += 4u) add_spot(s, kseg0(load(image_at(image, a))));
+}
+/* Something else uses a: that spot ends there, and what the rest of it points at (a table) is in use as well. */
+static void used(struct spots *s, uint32_t a) {
+    for (uint32_t k = 0; k < s->count; ++k) {
+        if (a < s->at[k].start || a >= s->at[k].end) continue;
+        uint32_t end = s->at[k].end;
+        s->at[k].end = a & ~3u;
+        while (end > s->at[k].end) used(s, kseg0(load(image_at(s->image, end -= 4u))));
+    }
+}
+static void dead_data(const pv2_image *image, uint32_t words, struct pv2_layout_workspace *ws, uint32_t n, struct pv2_layout_result *out) {
+    _Static_assert(sizeof(struct spots) <= sizeof ws->refs, "room");
+    struct spots *const s = (struct spots *)(void *)ws->refs;   /* the references are judged */
+    uint32_t i, k;
+    if (image->size < 1024u || !n) return;
+    s->image = image; s->ws = ws; s->funcs = n; s->count = 0; s->near = 0;
+    for (int dead = 1; dead >= 0; --dead) {   /* what the dead code uses; then the same without what anything else does */
+        const uint32_t stop = dead ? (uint32_t)(image_at(image, ws->funcs[n - 1u].end) - image->bytes) / 4u : words;
+        for (i = dead ? (uint32_t)(image_at(image, ws->funcs[0].start) - image->bytes) / 4u : 0;
+             (i = next_word(image->bytes, i, stop, 0xfc000000u, 0x3c000000u)) < stop; ++i) {
+            const uint32_t hi = load(image->bytes + 4u * i), reg = (hi >> 16) & 31u;
+            if (!dead && !(s->near >> (hi & 31u) & 1u)) continue;
+            const int f = find_func(ws, n, image_pc(image, 4u * i));
+            if ((f >= 0 && is_dead(&ws->funcs[f])) != dead) continue;
+            uint32_t left = 32u;
+            for (uint32_t m = i; left-- && (m = follow(image, words, i, m, reg)) < words;) {
+                const uint32_t v = load(image->bytes + 4u * m), op = v >> 26;
+                if (((v >> 21) & 31u) == reg && (op == 8u || op == 9u || op == 13u || op >= 32u)) {
+                    const uint32_t a = kseg0((hi << 16) + (op == 13u ? v & 0xffffu : (uint32_t)(int32_t)(int16_t)(v & 0xffffu)));
+                    if (dead) add_spot(s, a); else used(s, a);
+                }
+                if (writes_reg(v, reg)) break;
+            }
+        }
+    }
+    for (i = 0; i < s->count; i = k) {
+        uint32_t end = s->at[i].end;
+        for (k = i + 1u; k < s->count && s->at[k].start <= end; ++k) if (s->at[k].end > end) end = s->at[k].end;
+        if (end - s->at[i].start >= 64u) add_range(out, s->at[i].start, end);
+    }
+}
+
 static void layout(const pv2_image *image, const struct pv2_libcd_workspace *dws,
                    const struct pv2_libcd_result *detected,
                    const uint8_t hooked_names[PV2_LIBCD_NAMES], const int unnamed,
@@ -578,7 +667,8 @@ static void layout(const pv2_image *image, const struct pv2_libcd_workspace *dws
         if (r->deferred) continue;   /* KUSEG literal in a table proven dead / unused */
         if ((r->kind == PV2_REF_J || r->kind == PV2_REF_JAL) && r->to == d->start) {
             if (out->call_count >= PV2_LAYOUT_MAX_CALLS) goto overflow;
-            out->calls[out->call_count++] = (struct pv2_layout_call){(r->pc & 0x1fffffu) >> 2, d->name & 0x1fffu};
+            out->calls[out->call_count++] = (struct pv2_layout_call){(r->pc & 0x1fffffu) >> 2,
+                r->src < 0 && among_data(image, words, (uint32_t)(image_at(image, r->pc) - image->bytes) / 4u), d->name & 0xfffu};
             continue;
         }
         /* An address of a hooked function's entry (function pointer, e.g. a
@@ -602,7 +692,7 @@ static void layout(const pv2_image *image, const struct pv2_libcd_workspace *dws
         const struct pv2_layout_func *f = &ws->funcs[i];
         if (f->hooked == HOOKED) {
             if (out->hooked_count >= PV2_LAYOUT_MAX_HOOKED) goto overflow;
-            out->hooked[out->hooked_count++] = (struct pv2_layout_call){(f->start & 0x1fffffu) >> 2, f->name & 0x1fffu};
+            out->hooked[out->hooked_count++] = (struct pv2_layout_call){(f->start & 0x1fffffu) >> 2, 0, f->name & 0xfffu};
         }
         if (!f->live) continue;
         ++out->live_count;
@@ -624,7 +714,7 @@ static void layout(const pv2_image *image, const struct pv2_libcd_workspace *dws
     out->sure_hooked = out->hooked_count;
     for (i = 0; i < n; ++i)
         if (ws->funcs[i].hooked == DRIVER && outside_name(ws->funcs[i].name) && out->hooked_count < PV2_LAYOUT_MAX_HOOKED)
-            out->hooked[out->hooked_count++] = (struct pv2_layout_call){(ws->funcs[i].start & 0x1fffffu) >> 2, ws->funcs[i].name & 0x1fffu};
+            out->hooked[out->hooked_count++] = (struct pv2_layout_call){(ws->funcs[i].start & 0x1fffffu) >> 2, 0, ws->funcs[i].name & 0xfffu};
 
     /* 5b. CD hardware pointer tables (literal 1F801800-3 / DMA3 1F8010B0-BF
      * words, any KSEG alias) may only be addressed by replaced libcd code.
@@ -719,28 +809,16 @@ static void layout(const pv2_image *image, const struct pv2_libcd_workspace *dws
         }
     }
 
-    /* 6. Largest contiguous dead range. */
+    /* 6. What is dead: the ranges of code, then the data that only such code uses. */
     for (i = 0; i < n; ) {
         uint32_t start = ws->funcs[i].start, end = ws->funcs[i].end;
-        if (ws->funcs[i].live || ws->funcs[i].taken) { ++i; continue; }
+        if (!is_dead(&ws->funcs[i])) { ++i; continue; }
         j = i + 1u;
-        while (j < n && !ws->funcs[j].live && !ws->funcs[j].taken && ws->funcs[j].start == end) { end = ws->funcs[j].end; ++j; }
-        out->dead_total += end - start; ++out->dead_ranges;
-        if (out->range_count < PV2_LAYOUT_MAX_RANGES) {
-            out->ranges[out->range_count].start = start; out->ranges[out->range_count].end = end;
-            ++out->range_count;
-        } else {
-            uint32_t k, small = 0;
-            for (k = 1; k < PV2_LAYOUT_MAX_RANGES; ++k)
-                if (out->ranges[k].end - out->ranges[k].start < out->ranges[small].end - out->ranges[small].start)
-                    small = k;
-            if (end - start > out->ranges[small].end - out->ranges[small].start) {
-                out->ranges[small].start = start; out->ranges[small].end = end;
-            }
-        }
-        if (end - start > out->dead_end - out->dead_start) { out->dead_start = start; out->dead_end = end; }
+        while (j < n && is_dead(&ws->funcs[j]) && ws->funcs[j].start == end) { end = ws->funcs[j].end; ++j; }
+        add_range(out, start, end);
         i = j;
     }
+    dead_data(image, words, ws, n, out);
     out->status = PV2_LAYOUT_OK;
     return;
 overflow:

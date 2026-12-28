@@ -47,6 +47,16 @@ int main(void) {
     img[400] = jal(BASE + 800);
     kernel_use(&im, img, 4096, s, stubs_of(s), &f);
     assert(f.kernel_cuts == 2 && f.kernel_cut[1].start == 0x8000e000u && f.kernel_cut[1].end == 0x80010000u && !f.kernel_cut[1].exact);
+    /* the file goes on behind the start of the heap: no place for our code there, unless the library's driver is there too */
+    {
+        static const uint32_t start[] = {0x3c1d8020u, 0x3c048002u, 0x34842000u, 0x3c05001cu, 0x0c008010u, 0};   /* sp 0x80200000, heap 0x80022000 */
+        struct pv2_layout_result l = {.range_count = 3, .ranges = {{BASE + 0x100, BASE + 0x200}, {BASE + 0x1f00, BASE + 0x2100}, {BASE + 0x3000, BASE + 0x3100}}};
+        reset(); memcpy(img, start, sizeof start);
+        leave_exchanged_part(&im, BASE, BASE + 0x2500, &l); assert(l.ranges[1].end == BASE + 0x2100);
+        leave_exchanged_part(&im, BASE, 0, &l); assert(l.ranges[1].end == BASE + 0x2100);
+        leave_exchanged_part(&im, BASE, BASE + 0x1000, &l);
+        assert(l.ranges[0].end == BASE + 0x200 && l.ranges[1].start == BASE + 0x1f00 && l.ranges[1].end == BASE + 0x2000 && l.ranges[2].start == l.ranges[2].end);
+    }
     /* the other forms of a stub: and t2; ori t2; and t1; then jr and ori t1, or the other way round */
     reset(); stub(100, 0xa0, 0x72); img[50] = jal(BASE + 400);
     img[200] = 0x01405024u; img[201] = 0x354a00c0u; img[202] = 0x01204824u; img[203] = 0x35290008u; img[204] = 0x01400008u;
@@ -86,6 +96,19 @@ int main(void) {
         kernel_use(&im, img, 4096, s, stubs_of(s), &f);
         assert(!f.kernel_cuts);
         img[700] = 0x27bdffe8u; img[through ? 905 : 303] = 0x8e070000u;
+        kernel_use(&im, img, 4096, s, stubs_of(s), &f);
+        assert(!f.kernel_cuts);
+    }
+    /* an element of the kernel's chain of interrupts (word 1000): its handler there from the start, then stored by the program */
+    for (int stored = 0; stored < 2; ++stored) {
+        reset(); f.removes_cd_driver = 1; stub(200, 0xc0, 2);
+        img[300] = 0x3c058002u; img[302] = jal(BASE + 800); img[303] = 0x24a50000u | 4000u;   /* a1 */
+        img[700] = 0x8f8200d8u; img[704] = 0x03e00008u; img[705] = 0xaf8200d8u;
+        if (!stored) img[1002] = BASE + 2800;
+        else { img[400] = 0x3c0e8002u; img[401] = 0x25ce0000u | 2800u; img[402] = 0x3c018002u; img[403] = 0xac2e0000u | 4004u; img[404] = 0x3c0e1234u; }
+        kernel_use(&im, img, 4096, s, stubs_of(s), &f);
+        assert(f.kernel_cuts == 1 && f.kernel_cut[0].start == 0x8000f510u && f.kernel_cut[0].end == 0x8000f550u && f.kernel_cut[0].exact);
+        f.kernel_cuts = 0; img[stored ? 402 : 300] ^= 1u;   /* another element */
         kernel_use(&im, img, 4096, s, stubs_of(s), &f);
         assert(!f.kernel_cuts);
     }
@@ -251,7 +274,7 @@ int main(void) {
     static struct pv2_layout_result calls;
     reset();
     const uint32_t word = (BASE - 0x80000000u) / 4u;
-    calls.call_count = 1; calls.calls[0] = (struct pv2_layout_call){word + 220u, PV2_LIBCD_CdGetSector};
+    calls.call_count = 1; calls.calls[0] = (struct pv2_layout_call){word + 220u, 0, PV2_LIBCD_CdGetSector};
     img[200] = 0x27bdf6b8u; img[210] = 0x03e00008u; img[220] = jal(BASE + 8000);   /* 2376 bytes; one return in the middle */
     assert(sector_frame(&im, img, 4096, &calls) == 2376u);
     img[200] = 0x27bdf6bcu; assert(sector_frame(&im, img, 4096, &calls) == 2376u);   /* 2372: in eights */
@@ -267,7 +290,7 @@ int main(void) {
     calls.calls[0].word = word; img[1] = 0; assert(!sector_frame(&im, img, 4096, &calls));   /* no frame up to the start */
 
     /* CdRead asked for whole sectors: the mode is a constant, in the delay slot or before the call */
-    calls.calls[0] = (struct pv2_layout_call){word + 220u, PV2_LIBCD_CdRead};
+    calls.calls[0] = (struct pv2_layout_call){word + 220u, 0, PV2_LIBCD_CdRead};
     img[221] = 0x240600e8u; assert(whole_reads(&im, &calls));                 /* li a2,0xe8 */
     img[221] = 0x34060010u; assert(whole_reads(&im, &calls));                 /* ori; CdlModeSize0 */
     img[221] = 0x24060080u; assert(!whole_reads(&im, &calls));

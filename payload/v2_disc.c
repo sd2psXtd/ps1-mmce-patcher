@@ -50,6 +50,8 @@ static __attribute__((noinline)) struct cd_file *search_on_stack(struct cd_file 
 struct cd_file *cd_search_file(struct cd_file *out, const char *path) {
     PV2_STAT(++pv2_search_dbg.calls;)
     uint32_t saved = cd_disc_config.scratch, capacity = cd_disc_config.scratch_capacity;
+    /* The library copies the entry even to address 0, which is RAM, and returns its own one: The Hive finds it there. */
+    if (!out) out = (struct cd_file *)(uintptr_t)0x80000000u;
 #ifdef MMCE_STREAM
     /* The stream's sector buffer (the extra block placed with the resident):
      * idle during a search, which stops the stream first and holds

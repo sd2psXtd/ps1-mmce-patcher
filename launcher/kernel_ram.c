@@ -137,7 +137,7 @@ void kernel_ranges(const struct pv2_target *t, const struct pv2_image_facts *f) 
     (void)t; (void)f; return;
 #endif
     if (!kernel_known()) return;
-    if (!f->removes_cd_driver) { message("KERNEL RAM: GAME KEEPS BIOS CD DRIVER"); return; }
+    if (!f->removes_cd_driver && !part_of_boot(t, f)) { message("KERNEL RAM: GAME KEEPS BIOS CD DRIVER"); return; }
     for (uint32_t i = 0; i < PV2_KERNEL_RANGES; ++i) {
         /* Psy-Q libcard/libapi patch the kernel at 0x8000DF80 (9 words of
          * card SIO code, game-side copy: Spyro YotD); the BIOS-only survey

@@ -12,6 +12,7 @@
 #include <limits.h>
 
 extern void worker_invoke_callback(cd_stream_callback_t, int, uint8_t *);
+void pv2_sdk_deliver(void (*invoke)(void (*)(int, uint8_t *), int, uint8_t *));   /* v2_sdk.c */
 #include "disc_services.h"
 
 /* The state in one block, reached through one register the compiler cannot see
@@ -59,18 +60,23 @@ struct stream {
     unsigned play_seq;
     uint8_t play_track, play_part;
     uint8_t report[8];
+    uint8_t got;           /* vblank_seq when the program last took data of a sector */
+    uint8_t header;        /* a sector was read since the position was set: GetlocL has something to tell */
+    uint8_t left;          /* so many sectors in a row, told to the program in a stream with sound, it did not touch */
 };
 #ifndef RING
 #define RING 38u
 #endif
 #define HOLD_VBLANKS 60u
+#define LEFT_ALONE 6u   /* then the others are not held for it either: data between music that nobody wants (Trick'n Snowboarder: half
+                         * of the time went by, and the music had gaps) */
 enum { MOST = 256 };   /* credit */
 #define FLAGGED 9u      /* four rounds of 0.76 ms, and the tick goes on */
 /* mmce_pipe.c: libetc's count of VBlanks, once seen; does root counter 1 count the lines? */
 extern const volatile int *idle_vcount;
 extern unsigned pv2_line_clock(void);
 static struct stream stream_state = {.sector_bytes = 2048, .cost = 64, .fired_seq = ~0u};
-volatile struct cd_stream_config cd_stream_config = {.magic = 0x5354524d, .ready_slot = (uintptr_t)&stream_state.ready_callback,
+volatile struct cd_stream_config cd_stream_config = {.magic = 0x5354524d, .read_mode = 0x20, .ready_slot = (uintptr_t)&stream_state.ready_callback,
     .sector_lines = {13427, 13334}};
 #define DISC_FD (*(const volatile uint8_t *)&mmce_config.fd)   /* the low byte of the word: no mask */
 #define STREAM struct stream *s = &stream_state; __asm__("" : "+r"(s))
@@ -172,6 +178,7 @@ void cd_stream_stop(void) {
     if (s->active | s->offset) crash_mmce_cancel_read();
     s->active = 0;
     s->offset = s->available = s->consumed = 0; s->ready_event = 0; s->held = 0; s->sound = s->sounds = s->told = s->taken = 0;
+    s->left = 0;
 }
 #ifndef CD_PUT   /* the test has a model of the controller */
 #define CD_PUT(reg, value) (cd[reg] = (uint8_t)(value))
@@ -217,16 +224,22 @@ void cd_stream_reset(void) {
     cd_stream_stop(); s->stream_error = 0;
     s->sector_bytes = 2340;   /* CdlInit sets mode 0x20 (psx-spx): This Is Football 2 sets none after its CdInit. The position stays, as on the drive */
     s->xa_enable = 0;
+    /* A drive takes longer than this 0.24 s from CdInit to its first sector. Until then Novastorm uses what its boot program has in the
+     * buffer that it reads to. */
+    s->credit = -1152;
     if (cd_stream_config.sound) ((int (*)(unsigned))cd_stream_config.sound)(0);
     cd_ready_callback(0);
     s->data_callback = 0; s->data_pending = 0;
 }
 void cd_stream_set_location(int lba) {
     STREAM;
+    const int read = lba >> 31;   /* ~lba: a CdRead or a SeekL has come there, and GetlocL tells it (Star Ixiom asks until it does) */
+    lba ^= read;
     /* A drive that reads goes on when it is told the place that it goes to: Army Men 3D's callback begins to read there, in
      * the end of a read that its Setloc waits for, and the Setloc comes after that. */
     if (!s->active || s->next_lba != lba || s->available) cd_stream_stop();
     s->next_lba = s->delivered_lba = lba;
+    s->header = (uint8_t)-read;
 }
 int cd_stream_location(void) { STREAM; return s->active ? s->delivered_lba : s->next_lba; }
 
@@ -275,6 +288,7 @@ int cd_stream_control(uint8_t command, const uint8_t *p, uint8_t *result) {
     case 8: case 9: {
         /* The controller keeps the sector it has: a program may pause first and then take it (Legend of Mana, a file's last one). */
         const unsigned available = s->available, consumed = s->consumed;
+        s->header |= s->active;   /* and a drive that was sent there has got there before it pauses */
         cd_stream_stop();
         s->available = available; s->consumed = consumed;
         event = COMPLETE; break;
@@ -283,9 +297,10 @@ int cd_stream_control(uint8_t command, const uint8_t *p, uint8_t *result) {
         if (!cd_disc_location(head(), response)) event = ERROR; else goto reply;
         break;
     /* GetlocL: header and subheader of the last sector the drive read, whatever the sector size, and also
-     * for audio: games watch it for the end of a clip (Syphon Filter 3). */
+     * for audio: games watch it for the end of a clip (Syphon Filter 3). It is there after a Pause as well, and after a
+     * SeekL, which reads them to find the place (Math on the Move asks until it gets one). */
     case 0x10:
-        if (!s->available && s->audio_lba != s->delivered_lba) event = ERROR;
+        if (!s->header) event = ERROR;
         else {
             cd_lba_to_pos(s->delivered_lba, response);
             response[3] = 2;   /* mode */
@@ -293,6 +308,9 @@ int cd_stream_control(uint8_t command, const uint8_t *p, uint8_t *result) {
             goto reply;
         }
         break;
+    case 0x15:
+        s->header = 1;
+        return -1;
     case 0x1a:
         if (!cd_disc_id(response)) event = ERROR; else { event = COMPLETE; goto reply; }
         break;
@@ -410,6 +428,23 @@ static struct {
     int apart, gave;         /* transfers in a row that show two buffers; waited in vain */
     int lba;                 /* the sector that went out last: the player may refuse it, then it comes again */
 } mdec_state;
+/* The drive's pace, for a program with a player of its own (PV2_NEED_PACE): 1 if the frame has to wait. That player waits for the
+ * MDEC's output only a short time (2000 looks, Votoms Gaiden), and takes it for done then: the slices of two frames get mixed, and the
+ * output waits for ever. So its ring must not hold a frame that no drive would have brought yet, counted from the first one; and while
+ * the MDEC works, frames that are late come at the drive's rate too, less an eighth. since: sectors from the last frame's end. */
+static struct { unsigned when, due; } pace_state;   /* the time (stream_state.clock) when that went out, and when a drive would have brought it */
+PV2_COLD int cd_stream_pace(unsigned since, uint32_t works, uint32_t frame) {
+    STREAM;
+    __typeof__(pace_state) *m = &pace_state; __asm__("" : "+r"(m));
+    const unsigned time = since * s->cost * 13u >> 2, lines = (uint16_t)(*(volatile uint16_t *)0xbf801110u - s->vblank_line);
+    unsigned now = s->clock;
+    if (lines < s->clocked) { now += lines; KEEP(now); }
+    unsigned due = m->due + time;
+    if (since >= 64u || frame == 1u) due = now;
+    else if ((int)(now - due) < 0 || (works && now - m->when < time - (time >> 3))) return 1;
+    m->when = now; m->due = due;
+    return 0;
+}
 PV2_COLD int cd_stream_mdec(int held) {
     STREAM;
     __typeof__(mdec_state) *m = &mdec_state; __asm__("" : "+r"(m));
@@ -424,7 +459,7 @@ PV2_COLD int cd_stream_mdec(int held) {
         if (from + MDEC_BLOCK < m->to && m->from + MDEC_BLOCK < to) {
             MOVIE_DBG(if (!pv2_dbg_lap[0]) { pv2_dbg_lap[1] = m->to; pv2_dbg_lap[2] = from; pv2_dbg_lap[3] = to; pv2_dbg_lap[0] = m->from; })
             m->apart = 0;
-        } else if (off > m->longest) ++m->apart;
+        } else if (off > m->longest && m->longest) ++m->apart;   /* one never seen at work may have any length (The Hoobs: one buffer) */
         m->from = from; m->to = to;
     } else if (from < m->from) m->from = from;
     if (busy) m->at = 0;
@@ -434,11 +469,16 @@ PV2_COLD int cd_stream_mdec(int held) {
     const uint32_t part = header[1];                             /* of the frame, and how many */
     if (header[0] != 0x80010160u || (part >> 16) - (part & 0xffffu) != 1u || m->lba == s->delivered_lba) return 0;
     if (header[2] == 1u) m->apart = m->gave = 0, m->at = m->longest = 0;   /* the first frame of a film */
-    if (m->apart < 3 && !m->gave && (busy || at == m->at)) {
+    /* A player that begins with a later frame (StSetStream) refuses the ones before it: nothing goes to the MDEC, and while
+     * their last sectors waited for it the sound came late and that frame was left out (Phix) */
+    if (s->ring > 1u && part & 0xffffu && s->film != header[0] + header[2]) return 0;
+    const uint32_t works = busy | (dma[6] & 1u << 24);   /* the output too: it is through a little later */
+    if (m->apart < 3 && !m->gave && (works || at == m->at)) {
         if (s->vblank_seq - s->read_seq < MDEC_WAIT) return 1;
         m->gave = 1;
         MOVIE_DBG(++pv2_dbg_movie[4];)
     }
+    if (cd_stream_config.pace && ((int (*)(unsigned, uint32_t, uint32_t))cd_stream_config.pace)((unsigned)(s->delivered_lba - m->lba), works, header[2])) return 1;
     MOVIE_DBG(++pv2_dbg_movie[0];)
     if (!busy) m->at = dma[0] = at | 1u;
     m->lba = s->delivered_lba;
@@ -597,8 +637,10 @@ again:
             pv2_dbg_sound_log[pv2_dbg_sound_at++] = (uint16_t)(DBG_MS(t - sound_dbg.look, 63u) << 10 | queued << 8 | (busy != 0) << 4 | (p->tries & 15u));
             sound_dbg.last = sound_dbg.room = t;
         })
-        /* 8 ms after the end of the one before, if that has not come yet: then there is room, and it was lost */
+        /* 8 ms after the end of the one before, if that has not come yet: then there is room, and it was lost. A VBlank more if only
+         * those tell the time (Assault Rigs has the counter for itself). */
         unsigned until = p->end + 2000u;
+        if (!s->clocked) { until += length >> 2; KEEP(until); }
         if (queued != 2u) { until -= length; KEEP(until); }
         p->until = until;
         if (CD_GET(3) & READY) {
@@ -683,6 +725,7 @@ PV2_COLD int cd_stream_skip(void) {
     uint32_t *header = (uint32_t *)cd_stream_config.buffer + 3;
     int gap = p->gap, lba = s->next_lba, step = p->step;
     p->step = p->ahead = 0;
+    if (!s->sounds) p->gap = 0;   /* another film: the last sound was somewhere else, and its first frames would all seem late (Beast Wars Transmetals) */
     if (s->ring <= 1u || !s->sounds || (unsigned)(gap - 2) > 62u ||
         (uintptr_t)s->data_callback != cd_stream_config.st_data_ready) return 0;   /* the launcher took the controller from this one */
     KEEP(gap);
@@ -704,7 +747,8 @@ PV2_COLD int cd_stream_skip(void) {
         }
         else {
             if ((unsigned)since < 128u && since % gap == 0) ++lba;
-            if (s->delivered_lba == s->next_lba - 1 && header[0] == 0x80010160u && ((uint16_t *)header)[3] - ((uint16_t *)header)[2] == 1) {
+            if (s->delivered_lba == s->next_lba - 1 && header[0] == 0x80010160u && ((uint16_t *)header)[3] - ((uint16_t *)header)[2] == 1 &&
+                s->film == header[0] + header[2]) {   /* and the program took it: it may wait for its first one */
                 p->over = lba; p->frame = header[2];
             }
             s->next_lba = lba;
@@ -764,7 +808,7 @@ static void fire_held(int from_vblank) {
 #ifdef PV2_NO_PACE   /* diagnostic: announce where completed (old behaviour) */
     (void)s->held_vblanks;
 #else
-    if (!from_vblank && pv2_irq.next && s->held_vblanks < 3u && !s->ring) {
+    if (!from_vblank && pv2_irq.next && s->held_vblanks < 3u && !s->ring && s->left < LEFT_ALONE) {
         /* Maybe the callback only sets a flag, and the program takes the sector itself (Electronic Arts' loader): not before it
          * had the time to clear the flag, else it waits for ever. So 6.4 ms after the last one, as from a drive, or at the next VBlank. */
         s->taken = FLAGGED;
@@ -816,15 +860,15 @@ void cd_stream_tick(unsigned budget) {
     if (!s->active || !budget || read_remaining) goto out;
     /* A sector the foreground takes, told by its callback or by CdReady, stands until it has the data or asks for the
      * next: the card may read several before the program runs again. Not for ever (a stream nobody reads). */
-    if (!s->ring && !s->offset && s->available && s->consumed < 2048u && !s->asked &&
+    if (!s->ring && !s->offset && s->available && s->consumed < 2048u && !s->asked && s->left < LEFT_ALONE &&
         (get_ready() ? (int)(s->fired_seq - s->vblank_seq) >= 0 : s->vblank_seq - s->taken_seq < HOLD_VBLANKS)) goto out;
-    if (paced && pv2_irq.next && !s->offset && s->credit < s->cost) goto out;
+    if (pv2_irq.next && !s->offset && s->credit < (paced ? s->cost : get_ready() ? 0 : -1152)) goto out;
     unsigned bytes = s->sector_bytes, header = 0, at = mmce_config.user_offset;   /* 2048, 2328 (from the subheader on), 2340 */
     KEEP(header);
 #define RAW (bytes & 4u)   /* from the header on: 2340, or 2060, without the last 280 bytes, which only correct errors */
     if (!RAW && s->xa_enable && mmce_config.stride == 2352) { header = 12; KEEP(header); bytes += 12; }   /* XA without the headers: they tell what it is */
     else if (RAW && pv2_burst_base && s->ring > 1u && s->consumed == 2060u) { bytes = 2060; KEEP(bytes); }   /* a movie player that left them of the last sector (libcd's StCdInterrupt always does) */
-    const int again = s->next_lba - s->audio_lba == s->audio_gap;   /* audio again? Every eighth sector of a movie, or all of them (Spyro's scenes) */
+    const int again = RAW && s->next_lba - s->audio_lba == s->audio_gap;   /* audio again? Every eighth sector of a movie, or all of them (Spyro's scenes) */
     if (s->sound || (again && s->sounds)) bytes = 2340;
     KEEP(bytes);
     unsigned rest = bytes - s->offset;
@@ -860,17 +904,20 @@ play:
             if (((int (*)(unsigned, unsigned))cd_stream_config.sound)(s->offset, budget)) goto out;
         }
         if (paced) s->credit -= s->cost;
-        s->offset = 0; s->delivered_lba = s->next_lba++; s->read_seq = s->vblank_seq;
+        s->offset = 0; s->delivered_lba = s->next_lba++; s->read_seq = s->vblank_seq; s->header = 1;
         if (audio) {
-            s->audio_gap = s->delivered_lba - s->audio_lba; s->audio_lba = s->delivered_lba;
+            int gap = s->delivered_lba - s->audio_lba; KEEP(gap);
+            s->audio_lba = s->delivered_lba;
             /* Nothing but sound since the start: music. Our next sector comes when this one has been played, and all up to there
-             * are of other pieces (channels). */
+             * are of other pieces (channels). Two of ours tell: a film may begin with its sound (Casper), in two languages (Invasion). */
             if (s->sounds && !s->available) {
-                s->audio_gap = (int)((sound_state.length + 64u) / 52u / s->cost);   /* rounded: 13303, 13334 or 13427 are eight at double speed */
-                s->next_lba = s->audio_lba + s->audio_gap;
+                const int every = (int)((sound_state.length + 64u) / 52u / s->cost);   /* rounded: 13303, 13334 or 13427 are eight at double speed */
+                if (sound_state.gap == every) { gap = every; s->next_lba = s->audio_lba + every; }
             }
+            s->audio_gap = gap;
             goto out;
         }
+        if (s->available && s->xa_enable && s->consumed <= 12u && s->left < LEFT_ALONE) ++s->left;
         s->consumed = header; s->available = bytes; s->ready_event = 1; s->asked = 0;
     }
     s->pumping = 0;
@@ -901,7 +948,6 @@ int cd_stream_vblank(int may_fire) {
      * else root counter 1, which counts the lines, or something. A movie is held back if its player cannot follow. */
     unsigned line = *(volatile uint16_t *)0xbf801110u; KEEP(line);
     unsigned lines = (uint16_t)(line - s->vblank_line), passed = (lines + 40u) >> 8;   /* right up to three of 314 lines, or seven of 263 */
-    s->vblank_line = (uint16_t)line;
     const unsigned clocked = pv2_line_clock() << 12;   /* more than the controller's three sectors: after that long it is empty, whatever the time is */
     s->clocked = (uint16_t)clocked;
     if (!clocked) { passed = 1; KEEP(passed); }
@@ -909,8 +955,12 @@ int cd_stream_vblank(int may_fire) {
         const int count = *idle_vcount;
         passed = (unsigned)(count - s->vblank_count);
         s->vblank_count = count + !passed;                       /* 0: libetc counts this one later, and the next one before us */
+        /* -1: it has not counted the last one yet. This is the same VBlank again, the program's handlers served another interrupt first
+         * (Dance Dance Revolution: up to six times. The clock ran too fast, and sound was written again and again.) */
+        if (passed == ~0u) { s->vblank_count = count + 1; if (lines < clocked >> 4) goto same; }
     }
     if (passed - 1u > 4u) { passed = 1; KEEP(passed); }          /* or the count was set, or is new */
+    s->vblank_line = (uint16_t)line;
     s->vblank_seq += passed;
     const unsigned credit = passed * (80u + (*(volatile uint32_t *)0xbf801814u >> 16 & 16u));
     s->credit += (int)credit;
@@ -919,6 +969,7 @@ int cd_stream_vblank(int may_fire) {
     line = (line - 1024u) >> 25; KEEP(line);                     /* 127 if it is low, else 0 */
     if (lines - line >= clocked) { unsigned lines_128 = 421; KEEP(lines_128); lines = credit * lines_128 / 128u; }   /* of 263 and 315 */
     s->clock += lines;
+same:
     if (s->credit > most) s->credit = most;
     MOVIE_DBG(if (s->held) ++pv2_dbg_movie[8]; if (s->credit >= most) ++pv2_dbg_movie[9];)
     const int loading = s->active && *(volatile uint32_t *)cd_stream_config.ds_reading == 1u;
@@ -935,6 +986,9 @@ static inline uint32_t status_register(void) { uint32_t sr; __asm__ volatile("mf
 #endif
 int cd_ready(int mode, uint8_t *result) {
     STREAM;
+    /* An interrupt would have told the end of the last command by now (Sword of Camelot, libds: a Pause ended with the next
+     * command, and stopped the read that the program began in answer to it). */
+    if (!IN_INTERRUPT) pv2_sdk_deliver(0);
     if (mdec_look(2)) goto not_yet;      /* StCdInterrupt leaves then; the sector comes again */
     if (s->held) s->held_vblanks = 3u;   /* a blocking/polling reader takes it now */
     if (!s->ready_event) {
@@ -982,6 +1036,7 @@ int cd_get_sector(void *destination, int words) {
     __asm__("" ::: "memory");
     s->pumping = pumping;
     s->ring |= (uint8_t)s->dispatching;
+    s->got = (uint8_t)s->vblank_seq; s->left = 0;
     if (s->data_callback) s->data_pending = one;
     return one;
 }
@@ -989,8 +1044,15 @@ int cd_get_sector2(void *destination, int words) { return cd_get_sector(destinat
 int cd_stream_busy(void) { STREAM; return (int)s->active | s->data_pending | s->sound; }
 void cd_stream_no_movie(void) { stream_state.ring = 0; }
 /* Lines of a busy game's VBlank on top of IRQ_BACKGROUND_LINES. 1: it loads through its ready callback. More: a movie, also
- * one with a player of its own (Final Fantasy VIII), as the end of the MDEC's output interrupts (DICR, channel 1). */
-unsigned cd_stream_extra_lines(void) { return stream_state.ring | (*(volatile uint32_t *)0xbf8010f4u >> 12 & 32u); }
+ * one with a player of its own (Final Fantasy VIII), as the end of the MDEC's output interrupts (DICR, channel 1); or without that,
+ * if sound comes with data that the program takes, and the stream is four sectors behind (Star Gladiator, Power Diggerz: the idle
+ * poll had some steps, and the film only two thirds of its sectors). */
+unsigned cd_stream_extra_lines(void) {
+    STREAM;
+    unsigned lines = s->ring | (*(volatile uint32_t *)0xbf8010f4u >> 12 & 32u);
+    if (s->xa_enable && s->credit > 128 && (uint8_t)(s->vblank_seq - s->got) < 8u) lines |= 32u;
+    return lines;
+}
 /* Rounds of quiet time (irq_quiet) that the program needs now: 1, which irq_quiet makes two, after it was told of a sector, to use it; or four before it is told. */
 unsigned cd_stream_told(void) {
     STREAM;
@@ -998,6 +1060,9 @@ unsigned cd_stream_told(void) {
     s->taken = 0; s->held_vblanks += taken & 8u;
     return taken;
 }
+/* A read that the program only started (CdControlF): the main program sees that it is on its way at its next look, once a picture, and the first sector must come after that. From a drive it takes far longer. Beast Wars Transmetals notes "reading"
+ * then: three sectors were in before, and "done" was overwritten. */
+void cd_stream_late(void) { STREAM; if (!s->active) s->credit = -160; }   /* two VBlanks, or nearly; a drive that reads already goes on */
 unsigned cd_stream_vblanks(void) { return stream_state.vblank_seq; }
 int cd_stream_reading(void) { STREAM; return s->active != 0; }
 /* libcd's internal dma_execute(channel, madr, ., words, chcr, sync, .): the

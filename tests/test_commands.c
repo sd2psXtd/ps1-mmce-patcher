@@ -8,7 +8,10 @@
 #define MMCE_DISC_SERVICES
 #define CD_AUDIO 0x80u
 static void die(const char *why) { fprintf(stderr, "commands: %s\n", why); exit(1); }
-static uint8_t cd_playing, mode = 0xe0;
+static uint8_t cd_playing;
+static struct { uint8_t mode; } sdk = {0xe0};
+#define SDK __typeof__(sdk) *s = &sdk
+#define mode sdk.mode
 static struct { uint8_t command_result[8 + 3]; int command_error, preserve_location, current_lba, completion_pending, pumping; uint32_t remaining; } state;
 #define CD __typeof__(state) *cd = &state
 static int streams, cancelled, played = -1, stops;
@@ -21,7 +24,8 @@ static int cd_stream_control(uint8_t cmd, const uint8_t *p, uint8_t *r) {
     return 1;
 }
 static int cd_disc_control(uint8_t cmd, const uint8_t *p, uint8_t *r) { (void)p; (void)r; return cmd == 0x13 || cmd == 0x14 ? 1 : -1; }
-static int cd_pos_to_lba(const uint8_t *p) { return p[0] > 0x99 ? -1 : p[2]; }
+enum { NO_LBA = -1000 };
+static int cd_pos_to_lba(const uint8_t *p) { return p[0] > 0x99 ? NO_LBA : p[1] ? p[2] : p[2] - 150; }
 static int located;
 static void cd_stream_set_location(int lba) { located = lba; }
 static void cd_stream_play(int track) { played = track; }
@@ -29,11 +33,14 @@ static void cd_stream_stop(void) { cd_playing = 0; ++stops; }
 static void crash_mmce_cancel_read(void) { ++cancelled; }
 static int pv2_cd_mode(void) { return mode; }
 #define cd_state state
+static struct { uint8_t read_mode; } cd_stream_config = {0x20};   /* CdlModeSize1 of a later library's CdRead */
 static int streaming;
 static int cd_stream_reading(void) { return streaming; }
 #define command_status(p) ((p) ? (void)memcpy(p, cd->command_result, 8) : (void)0)
 static int poc_cd_control(uint8_t cmd, const uint8_t *p, uint8_t *r);
+#undef mode
 #include "commands.inc"
+#define mode sdk.mode
 static int modes, set_to;
 static int poc_cd_control(uint8_t cmd, const uint8_t *p, uint8_t *r) {
     if (cmd != 0x0e) die("CdRead: another command than Setmode");
@@ -51,6 +58,8 @@ int main(void) {
     }
     if (control_impl(2, bad, r) || r[0] != 3) die("a position that does not exist");
     if (state.current_lba != 17) die("Setloc");
+    if (!control_impl(2, (uint8_t[3]){0, 0, 0}, r) || r[0] == 3 || state.command_error || state.current_lba) die("a position before the first track");
+    state.current_lba = 17;
     static const uint8_t want[8] = {2, 0xe0, 0, 3, 9, 0, 0, 0};
     if (!control_impl(0x0f, 0, r) || memcmp(r, want, 8)) die("Getparam");
     /* Play: from here, or from a position, as with ReadN (libcd sends Setloc first). A raw drive would take a track. */

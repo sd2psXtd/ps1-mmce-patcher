@@ -47,7 +47,10 @@ second way.
 
 Library versions that Sony never published as a whole were *learned* from games: `tools/learn_libcd.py MAP` takes a list of
 addresses and names, and writes hashes to `families/libcd_learned.json`. The maps stay outside the repository.
-Two callbacks that no signature finds (the data callback of a 1995 `CdRead2`) come from `data_callbacks()`.
+Two callbacks that no signature finds (the data callback of a 1995 `CdRead2`) come from `data_callbacks()`. A part of the boot program with a film
+player calls libetc in that program, where it cannot be looked at; one copy of the player is enough then (2002 FIFA World Cup).
+A placement may name the wrong one of two equal small functions. The two that set a callback are told apart by what `CdInit` calls
+(`callbacks_by_cdinit()`; Test Drive 6).
 
 `libcd_layout.c` then decides what may be replaced. Starting from everything the program can reach, it marks
 library code as *live* (kept code needs it), *hooked* (a call goes to the resident) or *dead* (room for the resident). It
@@ -68,6 +71,7 @@ Four rules keep `CUSTOM_CD` honest:
 - Only a whole-word load from the pointer table is a use of the table. The compiler also computes addresses there
   for neighbours.
 - `$gp` set by the start-up code is not a use of the table, but an access relative to `$gp` can be one.
+- Words around a "call" that are no instructions mean that it is data (`libcd_layout.h`, `data`).
 - A 16-bit access through a sum with an index is a table of numbers (libspu's notes), even if the address before the sum
   lies in the pointer table (`numbers()`; Power Rangers).
 
@@ -92,10 +96,18 @@ does not see it (Men in Black: Crashdown).
 The resident replaces the libcd functions the game calls. It is not one block: the build cuts the payload
 into chunks, and the launcher installs only those the game needs. It uses this room, in this order:
 
-1. the libcd code that is dead once its callers are redirected,
+1. the libcd code that is dead once its callers are redirected, and the data that only such code uses (below),
 2. kernel RAM that the BIOS CD driver no longer needs (`launcher/kernel_ram.c`),
 3. the part of the stack reserve the game cannot reach (`crt0.c`), if its start-up code is recognised. The stack keeps room for the program's two largest frames
    and 4 KiB, 8 KiB at least.
+
+The data is the names of the drive's commands, the texts of errors, the tables of both and those of the parameters of each command: 1 to 2 KB in
+nearly every program. `dead_data` in `libcd_layout.c` starts from the addresses that dead functions make, and takes only what shows its own end: a
+text up to its NUL, a table of pointers to such texts or into dead functions, 32 small numbers. What any other code uses stays, and so does what a
+table in use points at. In all 3177 boot programs that was the library's data and nothing else.
+
+A few files are longer than the program its start-up code knows: behind the start of the heap lies the first of several parts that are loaded there in turn
+(Darkstalkers 3). Dead code there is no room (`leave_exchanged_part` in `image_facts.c`).
 
 The facts say which kernel RAM a program uses itself (`kernel_use` in `image_facts.c`): each address it stores to or reads from
 there is cut out of that room, with some bytes around it. A program that reads the header of its own EXE file at 0x8000f800 (Urban
@@ -106,7 +118,13 @@ There is a hidden use as well: the kernel calls the handlers of events itself (`
 0x8000f440 or 0x8000f450. A handler compiled with small data then reads and writes its variables in the kernel's memory, not
 in the program. Nobody notices on a console; with our code there, it is damaged: the timer of Battle Stations added 1 to an
 instruction sixty times a second. One disc in 17 has such a handler. `kernel_gp_use` finds it from the call of `OpenEvent`, follows the
-functions it calls, and cuts what they reach that way.
+functions it calls, and cuts what they reach that way. The same goes for functions that a program puts into the kernel's chain of interrupts (`kernel_chain_use`; a copy
+of the pad library of 1995 in NBA Shoot Out and X-Men).
+
+The stack reserve is not free either if the program hands a buffer to a function that reaches through it (Metal Gear Solid: 96 KB of speech from
+0x801e7800; `high_buffer` in `crt0.c`).
+A program may call `CdInit` on a small stack, of a task or in the scratchpad (Mortal Kombat Mythologies: 1056 bytes). The idle poll then runs on the stack of the
+VBlank step (`v2_idle.S`).
 
 Which kernel RAM is free was measured on 16 BIOS versions (`tools/kernel_survey.py`). It is the same for all, and retail consoles have only two
 kernels, one up to version 2.0 and one from 2.1 on. The launcher knows them by a hash of these 32 KB of the ROM. With
@@ -119,12 +137,15 @@ When room is short (`resident_place.c`), parts go in this order, and with the fi
 | the acknowledged path under the bursts (`PV2_NEED_BASE`) | 2600 | if bursts stop working at every rate of the ladder, reads fail |
 | the check of overlays for a movie player (below) | 620 | only if the program has a player of its own |
 | leaving out late frames (`cd_stream_skip`) | 860 | the sound of a film the CPU is too slow for has gaps |
-| waiting for the MDEC (`cd_stream_mdec`) | 620 | a player with one buffer may show broken blocks |
+| waiting for the MDEC (`cd_stream_mdec`); with a player of the program's own also its pace (`cd_stream_pace`) | 620 | a player with one buffer may show broken blocks; a player of its own runs too fast |
 | hooks nobody calls | | calls through a pointer that was not found |
 | *the stack reserve is used from here on* | | |
 | the VSync idle poll | 1200 | slower loading |
 | the sound of the disc | 1700 | silent films, no music |
 | the time of audio tracks, the LoadExec hook | 620, 900 | |
+
+Every byte of the resident counts here: 1800 bytes more once took the parts for late frames from half of all programs with films. So after a change
+of the payload, `tests/module_room_tool.c` goes over all boot programs, and the number of programs with each part is compared.
 
 At the stack reserve, the idle poll and the sound everything before is tried again, and at the end the three small stream
 parts once more. The launcher names what is missing (`NO ROOM ...`). Bursts are used if they do not cost the LoadExec hook:
@@ -217,6 +238,32 @@ avoided the fault at a quarter of the speed.)
   the VSync poll, or before the program's next command. `CdSync` reports it as well: after it nothing may be outstanding, for the program may set another
   callback next (Wing Commander IV).
 - **`CdInit` leaves the drive in mode 0x20**, sectors of 2340 bytes. This Is Football 2 reads that way without a Setmode.
+- **`CdRead` of the libraries up to about 1996 sets just the mode it is asked for**, later ones add 0x20, and it stays so. The program may read on with it
+  (Off-World Interceptor Extreme). `plain_read_mode` in `image_facts.c` tells them apart.
+- **`$s7` in a callback is the one of `CdInit`.** Some programs keep one address there for ever (Novastorm: 0x1f800000, and its CD callback stops if it
+  is anything else; Mortal Kombat 4). `cd_init` notes it, `worker_invoke_callback` sets it.
+- **A disc needs time to turn.** The first sector comes 0.24 s after `CdInit`, not at once: Novastorm still uses what its boot program left in the
+  buffer it reads to (`cd_stream_reset`, `first_sector()` in `tests/test_stream.c`).
+- **A read that is only started brings nothing before the program's next look.** Beast Wars: Transmetals starts it with `CdControlF`, and then its main
+  loop writes "reading" into the variable where its ready callback has written "done". From a drive the first sector takes longer than a picture. So after
+  `CdControlF` with a sync callback the first sector waits for the second VBlank (`cd_stream_late`, `begun_only()` in `tests/test_stream.c`).
+- **`CdStatus` is the drive as it is now**, not the reply to the last command: the drive reports with every sector and at the end of a read. Casper waits
+  for a plain 2 after `CdRead`.
+- **`CdSync(1)` right after a command nobody waited for says "busy" once**, and the completion still comes afterwards. Speed Racer starts its music when the drive
+  becomes free, World Cup 98 sets the callback when it hears "busy".
+- **`CD_flush` keeps a completion that waits**, but another command after the flush drops it (Resident Evil 2 and Street Skater, both with libds).
+- **A command before the next one has been reported**: libds sends its next read as the answer to a Pause, so that Pause must be over by then (Sword of Camelot).
+- **`CdlSetloc`** to a time before 00:02:00 is right (it means sector 0), a time that is none is an error. A command of `CdControl` with a position is a Setloc
+  first, and no callback hears of that one.
+- **`CdlGetlocL`** has a header to tell after a Pause and after `SeekL`, which reads sectors to find its place, but not after a Setloc alone (Math on the Move, Star Ixiom).
+- **`CdRead` of 0 sectors** moves the drive there and is over with the first sector, which it does not store (Hello Kitty's Cube Frenzy).
+- **`CdSearchFile` copies its result even to address 0**, and `CdPosToInt` reads from there (The Hive).
+- **The same VBlank can come to our step up to six times**, if the program's handlers serve another interrupt first (Dance Dance Revolution). It counts once:
+  the program's own VBlank count tells.
+- **A program's VBlank count may stand still for ever**: NFL GameDay (Europe) loads its main program over the handler that counted, and each `VSync` ends by its timeout.
+  Then `cd_idle_poll` goes by its own clock.
+- **A thread's block may be written by a callback** (Who Wants to Be a Millionaire puts a function of its own there, to go on in after the interrupt). So
+  `pv2_thread_work` stores the interrupted registers there first and returns to what it holds afterwards.
 
 **Streams** (`payload/v2_stream.c`). About half of all games load through a ready callback that calls `CdGetSector`.
 What it gets depends on the callback:
@@ -307,6 +354,10 @@ measured on a real console; emulators do not have it, the launcher tests for it 
   sectors). That is 2.4 KiB a sector instead of 7, a third of the bus. The place where a program looks for the end of its
   piece, a data sector in the place of our next sound sector, is read as before, and `GetlocL` tells the last sector of ours.
 
+- Data between the music that nobody takes does not hold it up: after six sectors in a row that the program left alone, the others do not wait for it either (Trick'n
+  Snowboarder: half of the time was lost, and the music had gaps).
+- The distance of the sound sectors is measured from two of the same channel. A film may begin with its sound, or have two languages (Casper, Invasion).
+
 **Audio tracks** (`cd_stream_music`). The same controller plays them. The card makes four sectors of a track into one XA
 sector (firmware `doc/ps1-mmce-burst.md`, *Sound of audio tracks*), which the resident reads from sector 0x60000 on: 18.75
 a second, 3.4 ms of the console's time each. Position, reports and the end of the track come from `cd_stream_audio` as
@@ -380,6 +431,13 @@ A callback may take long, or wait for something. Two rules come from that:
   interrupts are masked, so it waits in vain (Soul Reaver again: 0.25 s per sector). `fire_held` keeps a sector while DMA
   channel 4 has an interrupt pending. **Do not allow nested interrupts there instead**: Metal Gear Solid's handlers
   switch threads, and it stays black.
+
+**Films with a player of their own.** Some programs unpack films without Sony's library, and they count on the pace of a drive:
+
+- A player waits for the MDEC's output for a short time only and then takes it for done (Votoms Gaiden). If frames come faster than a drive brings them, slices of
+  two frames get mixed. So the last sector of a frame comes no earlier than a drive would have brought it, counted from the first frame.
+- A player that begins with a later frame (`StSetStream`) refuses the ones before it. Those never go to the MDEC, so nobody waits for that (Phix).
+- `cd_stream_extra_lines` finds such a player by the MDEC's output interrupts or by sound that comes with data the program takes, and gives it the lines of a movie.
 
 If a movie player's ring is full, its callback leaves without a look at the sector. A drive would go on and the picture
 would be lost; here the sector is kept and offered again at the next VBlank (`fire_held`, at most 60 times).
@@ -477,6 +535,9 @@ launcher analyses and starts the program inside.
 
 **Checksums.** Some programs check their own bytes after the load: a CRC-32 in the header, a byte sum in the last word, or a CRC-16 behind `CRCF` at the end of
 the file (Electronic Arts, 1996). `pack.c` writes the sum that fits the patched text (`tests/test_program_crc.c`).
+Others keep the sum somewhere else (`sum_elsewhere`, `tests/test_program_sum.c`): the sum of the bytes in the table of the archive, one sector before the program
+(Ark of Time); its sector is served with the new sum. Or the sum of the words as two instructions in a short start program (Warhammer: Shadow of the Horned Rat,
+Andretti Racing). That program stays as it is, and the last word of the header, which nobody uses, makes up for our changes.
 
 ### With an overlay (SET_DISC_OVERLAY)
 
@@ -513,7 +574,9 @@ independent). It runs on the stack and has three entries:
 | The module returns | See below. |
 
 There is one more way: a module that is read with CdRead while the boot EXE stays in RAM may call the boot
-EXE's resident through trampolines (`launcher/share.c`).
+EXE's resident through trampolines (`launcher/share.c`). A module without a `CdInit` of its own is a *part of the boot program* (`part_of_boot`: a menu with a film player in
+FIFA). It has no RAM of its own and always uses that way. A program that puts its own functions into the library's variables cannot share
+(`SHARED: OWN DRIVER CALLBACKS`).
 
 `mark_readable` (`launcher/patch.c`) decides after the boot EXE is placed which modules can be read: no piece of
 the boot resident outside the boot EXE may lie where the module goes. The others are refused and reported:
@@ -596,7 +659,7 @@ Exec needs, the segments and their bytes). Offsets of sectors are multiples of 2
 |---|---|
 | 0x80010000–0x801bafff | module being patched, later the boot EXE; at the top `PV2PAYLD.BIN`, until a program needs the room |
 | 0x801bb000–0x801bffff | calibration buffers; then the pack table, the index and the sector sums (`PACK_BUFFERS`) |
-| 0x801c0000–0x801f0bff | launcher. The linker script stops the build if it grows beyond this. |
+| 0x801c0000–0x801f0bff | launcher. The linker script stops the build if it grows beyond this. What runs only before the first program is looked at (`EARLY`) lies where the plan is made later (`PLANNED`). |
 | 0x801f0c00–0x801f7fff | layout workspace; the stack window of the game |
 | 0x801f8000–0x801fcfff | launch request at start, then the detection workspace |
 | 0x801fd000–0x801fefff | launcher stack |
@@ -631,5 +694,6 @@ below 0x801fff00, and Cheesy goes through a list there that only ends at such a 
   `keep_boot_image`), and the damage showed only in large programs.
 - Test with whole games, not only with starts: 20 real faults showed only in runs of whole discs. Compare with an unpatched run before looking for a fault here:
   Tekken 2 and Parasite Eve II also stop without the patch in PCSX-Redux.
-- The launcher has about 350 bytes left (`launcher/build.py` prints its end; the limit is 0x801f0c00). Large buffers that are needed only for a
+- A test with random input proves little about one game: before looking for a fault, run it again with other input (`Resident Evil`, `Omega Boost` and six more only looked dark).
+- The launcher has less than 1 KB left (`launcher/build.py` prints its end; the limit is 0x801f0c00). Large buffers that are needed only for a
   moment belong into the ranges above, not into `.bss`.

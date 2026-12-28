@@ -77,7 +77,7 @@ def main():
     run(LLVM / 'llvm-mc', '-triple=mipsel-none-elf', '-mcpu=mips1', '-mattr=+soft-float,+noabicalls', '-filetype=obj',
         out / 'launcher-lto.s', '-o', out / 'launcher-lto.o')
     elf = out / 'PV2-MMCE-LAUNCHER.elf'
-    run(LLD, '-m', 'elf32ltsmip', '-T', HERE / 'loader.ld', '--gc-sections', '-Map=' + str(out / 'loader.map'),
+    run(LLD, '-m', 'elf32ltsmip', '-T', HERE / 'loader.ld', '--gc-sections', '--no-check-sections', '-Map=' + str(out / 'loader.map'),
         asm_objs[0], out / 'launcher-lto.o', *asm_objs[1:], '-o', elf)
     run(sys.executable, PV2 / 'tools/verify_isa.py', elf)
     raw = out / 'loader.bin'

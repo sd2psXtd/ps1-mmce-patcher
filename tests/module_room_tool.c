@@ -64,6 +64,10 @@ int main(int argc, char **argv) {
         static struct pv2_image_facts facts;
         pv2_image_facts(&p, hooked, &dws, &lws, &facts);
         if (facts.status) { printf("%s %s\n", leaf, facts.status == PV2_FACTS_NO_CALLS ? "nocalls" : "refused"); continue; }
+        for (uint32_t i = 0; i < facts.layout.range_count; ++i)   /* the resident writes them */
+            if ((facts.callback_slots - facts.layout.ranges[i].start < facts.layout.ranges[i].end - facts.layout.ranges[i].start) ||
+                (facts.ready_slot - facts.layout.ranges[i].start < facts.layout.ranges[i].end - facts.layout.ranges[i].start) ||
+                (facts.ds_reading - facts.layout.ranges[i].start < facts.layout.ranges[i].end - facts.layout.ranges[i].start)) printf("%s SLOT IN DEAD RANGE %08x\n", leaf, facts.layout.ranges[i].start);
         static struct pv2_resident_hooks hooks;
         const struct pv2_payload *payload = pv2_resident_hooks(pv2_payloads, PV2_PAYLOAD_VARIANTS, &facts.layout, &hooks);
         if (!payload) { printf("%s hooks\n", leaf); continue; }
@@ -83,7 +87,7 @@ int main(int argc, char **argv) {
             .payload = payload, .layout = &facts.layout, .names = hooks.names, .name_count = hooks.name_count,
             .called_count = hooks.called_count, .sure_count = hooks.sure_count, .entries = hooks.entries, .entry_count = hooks.entry_count,
             .kernel = kernel, .kernel_count = n, .window = {facts.window.start, facts.window.end},
-            .mode = stream ? PV2_NEED_STREAM | PV2_NEED_SCAN | PV2_NEED_MDEC | PV2_NEED_SOUND | PV2_NEED_SKIP | (tracks ? PV2_NEED_MUSIC : 0) : 0, .load_exec = tracks ? PV2_NEED_AUDIO : 0, .may_drop_scan = facts.detected.count[PV2_LIBCD_StCdInterrupt] != 0, .use_idle = facts.idle_found == 1, .allow_window = 1,
+            .mode = stream ? PV2_NEED_STREAM | PV2_NEED_SCAN | PV2_NEED_MDEC | PV2_NEED_SOUND | PV2_NEED_SKIP | (facts.detected.count[PV2_LIBCD_StCdInterrupt] ? 0 : PV2_NEED_PACE) | (tracks ? PV2_NEED_MUSIC : 0) : 0, .load_exec = tracks ? PV2_NEED_AUDIO : 0, .may_drop_scan = facts.detected.count[PV2_LIBCD_StCdInterrupt] ? 1 : facts.decodes ? 2 : 0, .use_idle = facts.idle_found == 1, .allow_window = 1,
             .scratch_bytes = stream ? 2352u + 1280u : 0};
         static uint8_t needed[PV2_MAX_CHUNKS];
         static uint32_t at[PV2_MAX_CHUNKS];

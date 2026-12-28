@@ -98,6 +98,7 @@ static int burst_rx(uint32_t *data, uint32_t bytes, uint32_t seed, unsigned spee
     return a != seed;
 }
 #define BURST_STAT(i) ((void)0)
+static int burst_ends(void) { return 0; }    /* no tick here: a load by itself */
 #include "burst_step.inc"
 static struct { uint32_t pack_fd; } pack_session = {7};
 #define wait_us(us) ((void)0)

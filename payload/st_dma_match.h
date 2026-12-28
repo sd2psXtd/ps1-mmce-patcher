@@ -30,7 +30,7 @@ static inline uint32_t pv2_st_dma_of(uint32_t callback) {
             uint32_t w = *p++, seen = 0;
             const uint32_t to = 0x80000000u | w << 6 >> 4;
             if (near) --near;
-            if (w == 0x24040003u) near = 8;                       /* li a0, 3: 4 or 7 words before the call */
+            if ((w | 1u << 28) == 0x34040003u) near = 8;          /* li a0, 3 (addiu or ori): 4 or 7 words before the call */
             if (!near || w >> 26 != 3u) continue;
             const uint32_t *f = PV2_ST_DMA_CODE(to);
             for (unsigned words = 120; words && (w = *f++) != 0x03e00008u; --words) {   /* jr ra; the longest one has 111 */

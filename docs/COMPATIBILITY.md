@@ -10,18 +10,18 @@ looked at here, with the patcher's own analysis:
 
 | Boot program | Discs |
 |---|---|
-| can be patched, with everything | 2838 |
+| can be patched, with everything | 2841 |
 | can be patched, without the parts that keep the sound of films whole when the console is too slow for them | 530 |
 | can be patched, but loads more slowly | 30 |
 | can be patched, but without the sound of the disc (films, music), as there is too little room | 48, list below |
 | packed, or only a loader for the real program | 110; the companion app unpacks most of them, see below |
 | starts on European consoles only | 42, see below |
-| refused | 90, most of them cheat and magazine discs |
+| refused | 87, most of them cheat and magazine discs |
 
 Of the other programs on these discs (levels, films, bonus games) 5974 can be patched, 653 do not use the CD library,
 and 62 are refused.
 
-"Can be patched" is not "played through". Some 800 discs ran for one to two minutes in an emulator, with random input, next to
+"Can be patched" is not "played through". Some 1900 discs ran for one to two minutes in an emulator, with random input, next to
 the unpatched disc. On a real console the following were tried, some for minutes, some for an evening:
 
 > ATV: Quad Power Racing, Ape Escape (demo), Breath of Fire III, Cheesy, Devil Dice, London Racer II, Mega Man Legends, NBA Live 96,
@@ -36,7 +36,7 @@ Please report how others do, see [Reporting a fault](TROUBLESHOOTING.md#reportin
 They stop with `UNSUPPORTED LIBCD USE`, `BOOT EXE LAYOUT UNSUPPORTED` or `NO LIBCD CALLS`, mostly because a part of the game drives the CD
 controller itself.
 
-> Alundra 2, Arc the Lad, Area 51, Baby Universe, Beyond the Beyond, Geom Cube, Hot Shots Golf, The Legend of Dragoon, Marvel vs. Capcom,
+> Alundra 2, Arc the Lad, Area 51, Baby Universe, Beyond the Beyond, Geom Cube, The Legend of Dragoon, Marvel vs. Capcom,
 > The Misadventures of Tron Bonne, Motor Toon Grand Prix (USA) and 2 (Europe), Myst, Power Play: Sports Trivia, Sol Divide,
 > Spyro the Dragon (Japan, first edition)
 
@@ -68,7 +68,7 @@ Revolution (Europe).
 - **Packed boot programs** (Gran Turismo, Lunar, Rollcage, NBA Live 96 and others) work if the image was made, or brought up to date, by
   the current app or `mmce_disc.py`: it unpacks them on the computer.
 - **A program that unpacks and starts the next one by itself** is not supported yet. The game stops at that point, mostly after its
-  logos: Asterix & Obelix Take on Caesar, DD Raw, Disney's Donald Duck, Jonah Lomu Rugby, The Jungle Book Groove Party, Rayman 2, Rayman Rush,
+  logos: DD Raw, Disney's Donald Duck, Jonah Lomu Rugby, The Jungle Book Groove Party, Rayman 2, Rayman Rush,
   Rollcage Stage II, Spider, Sydney 2000, Trash It, V.I.P.
 
 ## Known faults
@@ -76,7 +76,6 @@ Revolution (Europe).
 | Game | |
 |---|---|
 | Car and Driver, Le Mans 24 Hours | no room for the patcher's code in one of the programs |
-| Darkstalkers 3 (USA) | stops after its film |
 | NBA Fastbreak '98 | its films bring a packed CD library of their own, which the patcher does not see: the game stops there |
 | Devil Dice | short gaps in the sound of the film: the game keeps the interrupts off for too long |
 | Raiden Project (Europe) | stops |

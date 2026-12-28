@@ -20,6 +20,7 @@ int share_off = 1;
 #else
 int share_off;
 #endif
+int boot_again;
 const char SHARE_FAILED[] = "SHARED RESIDENT DOES NOT FIT";
 
 /* ---- shared boot resident: module side ----
@@ -78,6 +79,7 @@ const char *share_module(struct pv2_target *t, const struct pv2_image_facts *f, 
     for (uint32_t i = 0; i < layout->call_count; ++i) {
         uint32_t k = share_slot(s, layout->calls[i].name);
         if (k == 0xffffffffu || plan.count >= PATCH_PLAN_MAX_ENTRIES) return "SHARED: HOOK TABLE INCONSISTENT";
+        if (pv2_leave_word(hooks, &layout->calls[i], *(const uint32_t *)(uintptr_t)at_target(t, pv2_call_pc(&layout->calls[i])))) continue;
         patch_entry *e = &plan.entries[plan.count++];
         e->address = pv2_call_pc(&layout->calls[i]); e->expected = *(const uint32_t *)(uintptr_t)at_target(t, e->address);
         e->replacement = block + SHARE_SLOT * k; e->origin = 0; e->dependencies = 1;

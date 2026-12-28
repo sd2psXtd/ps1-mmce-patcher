@@ -132,6 +132,11 @@ void read_starter(uint8_t *to);               /* the module starter (payload/sta
 
 /* ---- one program image ---- */
 #include "payload/starter.h"
+/* A function that nothing needs any more when the first program is looked at: its code is overwritten then (patch.c, plan; loader.ld). */
+#define EARLY __attribute__((noinline, section(".early")))
+extern uint8_t __early_start[], __plan_end[];
+#define ONCE(s) ({ static const char t_[] __attribute__((section(".early_text"))) = s; t_; })   /* a text of theirs, gone with them */
+#define PLANNED __attribute__((section(".bss.plan")))   /* data in its place; zero when the first program is looked at */
 /* module_file_off: offset in the module's record (struct pv2_module_record, then its
  * resident outside its own text, one segment per used free range), else in the file. */
 #define IN_RECORD 0x80000000u
@@ -168,6 +173,7 @@ struct pv2_target {
     uint32_t starter_at;   /* modules: where the module starter goes in its text, over whatever is there (the last segment), 0: nowhere */
     int summed;            /* module: a sum of its text is kept, nothing in it may change after it was packed */
     int apart;             /* module: its text does not replace some other program, it may return to it */
+    int called;            /* module: a function of it is its entry, and the boot program goes on after that */
     uint32_t back, notes;  /* modules: pv2_back and pv2_notes, if it can return */
     int home;              /* 1: the resident's data is inside the text; HOME_AGAIN: it is brought back as it was at the start */
     struct pv2_resident_image *image;   /* where to note what a module that returns to this program must find again (0: no room); its
@@ -347,6 +353,8 @@ extern uint32_t shared_count;
 /* Kernel RAM free for every analysed module (intersection). */
 extern struct pv2_range share_kfree[KERNEL_RANGES];
 extern uint32_t share_kfree_count, share_kfree_known;
+extern int boot_again;                        /* the boot EXE is the last module: 1 again, 2 it starts itself; only parts of it share */
+int part_of_boot(const struct pv2_target *t, const struct pv2_image_facts *f);   /* a module without its own CdInit */
 extern int share_off;                         /* set after a failed shared placement: repack without sharing */
 extern struct pv2_range share_window;         /* the boot's stack window: never shared */
 #define SHARE_SLOT 28u

@@ -95,6 +95,26 @@ int main(void) {
     reset(); function(PV2_LIBCD_CD_cw, SYNC2, 20); img[30] = jal(CW);
     assert(run() == PV2_LAYOUT_LIVE_UNSUPPORTED || r.status == PV2_LAYOUT_AMBIGUOUS_HOOK);
 
+    /* data that dead code alone uses is dead too: a text, a table of texts, a switch's table, 32 small numbers; what follows is not */
+    {
+        enum { TEXT = 2000, NAMES = 2100, SWITCH = 2200, NUMBERS = 2300, CODE = 4u * (FLUSH + 20 - INIT) };
+        reset();
+        memset(img + TEXT, 'a', 71); img[TEXT + 18] = 0x80012345u;                                  /* 72 bytes with the NUL */
+        memset(img + TEXT + 40, 'b', 79); img[TEXT + 60] = 7;
+        for (uint32_t i = 0; i < 20; ++i) { img[NAMES + i] = AT(TEXT + 40); img[SWITCH + i] = AT(CW + 30 + i); }
+        img[NAMES + 20] = AT(TEXT + 60); img[SWITCH + 20] = AT(20);
+        img[NUMBERS + 3] = img[NUMBERS + 9] = img[NUMBERS + 10] = 1; img[NUMBERS + 30] = 3;
+        const uint32_t use[] = {TEXT, NAMES, SWITCH, NUMBERS};
+        for (uint32_t i = 0; i < 4; ++i) { img[CW + 10 + 4 * i] = lui(A0, AT(use[i])); img[CW + 11 + 4 * i] = op(ADDIU, A0, AT(use[i])); }
+        assert(!run() && r.dead_total == CODE + 72 + 80 + 80 + 80 + 128 && r.dead_ranges == 6);
+        img[NUMBERS + 30] = 0; assert(!run() && r.dead_ranges == 5);                                 /* few numbers: variables */
+        img[NUMBERS + 30] = 4; img[NUMBERS + 29] = 1; assert(!run() && r.dead_ranges == 5);          /* not all of them small */
+        /* the program uses the table: its texts stay, too; a table's tail; a text */
+        img[30] = lui(V0, AT(NAMES)); img[31] = op(ADDIU, V0, AT(NAMES)); assert(!run() && r.dead_total == CODE + 72 + 80);
+        img[30] = lui(V0, AT(NAMES + 17)); img[31] = op(LW, V0, AT(NAMES + 17)); assert(!run() && r.dead_total == CODE + 72 + 68 + 80);
+        img[30] = lui(V0, AT(TEXT)); img[31] = op(ADDIU, V0, AT(TEXT)); assert(!run() && r.dead_total == CODE + 80 + 80 + 80);
+    }
+
     /* direct use of the CD controller: refused, but for a program that clears the index and the request register */
     reset(); img[30] = lui(1, 0x1f801800u); img[31] = op(SB, 1, 0x1f801800u); img[32] = lui(1, 0x1f801803u); img[33] = op(SB, 1, 0x1f801803u);
     img[31] &= ~(31u << 16); img[33] &= ~(31u << 16); assert(!run());

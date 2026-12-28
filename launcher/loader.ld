@@ -13,6 +13,14 @@ SECTIONS {
  .rodata : { *(.rodata*) }
  . = ALIGN(4); __code_end = .;
  .data : { *(.data*) *(.sdata*) }
+ /* What runs only before the first program is looked at (EARLY, launcher.h) lies where the plan is made later. */
+ . = ALIGN(4);
+ __early_start = .;
+ .early : { *(.early) *(.early_text) }
+ __early_end = .;
+ .plan ADDR(.early) (NOLOAD) : { *(.bss.plan) }   /* launcher_main clears it */
+ __plan_end = .;
+ . = MAX(., __early_end);
  . = ALIGN(4); __bss_start = .;
  .bss : { *(.bss*) *(.sbss*) *(COMMON) }
  . = ALIGN(4); __bss_end = .;

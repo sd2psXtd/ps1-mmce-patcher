@@ -742,12 +742,21 @@ volatile uint32_t pv2_burst_stats[3];   /* pieces, failures, reads by the base p
  * up to 15 sectors further is READ_NEXT_BURST: one parameter instead of eleven bytes (0.3 ms). */
 enum { FS_READ_NEXT_BURST = 0x1a, BURST_NONE = 1 << 24 };
 static uint32_t burst_asked = BURST_NONE;
+/* A tick's steps are sized from the average; a card that is slower this once (another place on it) would keep the CPU past
+ * the next VBlank. Then the program misses one, and Hello Kitty's Cube Frenzy, whose VBlank handler waits for the other
+ * field, never gets out of it again. So a request ends with the piece after this line (0: no limit). */
+static volatile struct { uint16_t from, lines; } burst_end;
+static __attribute__((noinline)) int burst_ends(void) {
+    const uint32_t lines = burst_end.lines;
+    return lines && (uint16_t)(R16(0xbf801110) - burst_end.from) > lines;
+}
 /* One request from the piece "what": sector, piece << 20, format << 26,
  * disc << 28 (also what the sums start from). Bytes read, 0: pending, MMCE_FS_BUSY,
  * or BURST_REFUSED: the device cannot do it. A request that fails counts as a bad piece:
  * a card that is gone ends in the base path, which reports it. */
 static __attribute__((noinline)) int burst_pieces(unsigned slot, uint32_t what, uint8_t *to, uint32_t length) {
     const volatile struct pv2_session *session = &pv2_session;
+    if (burst_ends()) return CRASH_MMCE_PENDING;
     KEEP(session);
     uint32_t rate = session->burst >> BURST_RATE;
     KEEP(rate);
@@ -778,6 +787,7 @@ static __attribute__((noinline)) int burst_pieces(unsigned slot, uint32_t what, 
         if (!(next & (3u << 26 | 8u << 20))) what = next + 1u;   /* DATA has eight: the next sector */
         to += n;
         if (!(length -= n)) break;
+        if (burst_ends()) break;
         if (receive_byte(&status)) { status = 0xff; break; }
         if (status == STREAM_ZEROS) {   /* the rest of the sector, if raw up to its error correction */
             status = STREAM_BLOCK_READY;
@@ -1090,13 +1100,16 @@ extern int cd_stream_vblank(int may_fire);
 #define STREAM_BUSY() 0
 #endif
 const volatile int *idle_vcount;   /* libetc VSync counter, once seen (v2_stream.c too) */
-/* Read by the hooks of CdRead / CdReadSync and by the idle hook: together, so
+/* What the hooks of CdRead / CdReadSync and the idle hook keep: together, so
  * that one address serves all of them (the resident is tight). */
 static struct {
     int obs, last_step, clock_ok;   /* counter at the last pass, at the last step; T1 counts lines */
     uint32_t ticks, seen;           /* passes seen, and as of the previous CdReadSync(1) */
     int read_end;                   /* a CdRead's end is still to be reported */
-} idle_state;
+    int count, anchor_count;        /* the counter at the last pass, and when T1 stood at `anchor` */
+    uint16_t last, anchor, mode;    /* T1 at the last pass; its mode */
+    uint8_t card_quiet;             /* so many VBlanks more without a transfer from the idle hook */
+} idle_state = {.count = -1, .anchor_count = -1};
 #define IDLE_STATE(i) __typeof__(idle_state) *i = &idle_state; KEEP(i)   /* one base register */
 
 /* VBlank guard: a step may only start if it can end before the next VBlank,
@@ -1181,8 +1194,6 @@ extern unsigned cd_stream_vblanks(void);   /* v2_stream.c: another number after 
 #else
 #define TICKS() 0u
 #endif
-static int idle_count = -1, anchor_count = -1;
-static uint16_t idle_last, idle_anchor, idle_mode;
 typedef void (*pv2_cd_callback)(int, uint8_t *);
 extern void pv2_sdk_deliver(void (*invoke)(pv2_cd_callback, int, uint8_t *));
 void pv2_read_end_check(void);
@@ -1234,13 +1245,13 @@ static __attribute__((noinline)) void step_sample(uint32_t start, uint32_t got) 
 #ifndef CARD_QUIET_FRAMES
 #define CARD_QUIET_FRAMES 8u
 #endif
-static uint8_t idle_card_quiet;
 void cd_idle_poll(int target, const volatile int *counter) {
     READ_END_CHECK();
+    IDLE_STATE(i);
     pv2_sdk_deliver(0);   /* queued CdControlF / CdRead completion (v2_sdk.c) */
     uint16_t now = T1_COUNT;
     int c = *counter;
-    idle_vcount = counter; idle_state.obs = c; ++idle_state.ticks;
+    idle_vcount = counter; i->obs = c; ++i->ticks;
     /* Memory card activity (a pad/card transfer selected, or the SIO
      * interrupt armed by the BIOS card driver), sampled on every call: the
      * idle hook then makes no transfer for CARD_QUIET_FRAMES. Steps in the
@@ -1248,32 +1259,35 @@ void cd_idle_poll(int target, const volatile int *counter) {
      * rewriting the card's write-test frame 63); the VBlank tick, which
      * runs before the BIOS handler, did not. */
 #ifndef PV2_NO_CARD_QUIET   /* diagnostic A/B */
-    if (bus_taken()) idle_card_quiet = CARD_QUIET_FRAMES;
+    if (bus_taken()) i->card_quiet = CARD_QUIET_FRAMES;
 #endif
-    if (c != idle_count) {
-        if (idle_card_quiet) --idle_card_quiet;
-        if (idle_count >= 0) { idle_anchor = idle_last; anchor_count = idle_count + 1; }
-        idle_count = c;
+    if (c != i->count) {
+        if (i->card_quiet) --i->card_quiet;
+        if (i->count >= 0) { i->anchor = i->last; i->anchor_count = i->count + 1; }
+        i->count = c;
         /* once per frame: reading the mode register clears its reached-flags */
-        idle_mode = T1_MODE; PV2_STAT(pv2_idle_stats.mode = idle_mode;)
+        i->mode = T1_MODE; PV2_STAT(pv2_idle_stats.mode = i->mode;)
     }
-    idle_last = now;
+    i->last = now;
 #ifdef PV2_T1_STRICT_IDLE   /* diagnostic A/B: old rule for the idle hook only */
-    idle_state.clock_ok = (idle_mode & 0x100) && !(idle_mode & 0x8) && (!(idle_mode & 1) || (idle_mode & 6) == 6);
+    i->clock_ok = (i->mode & 0x100) && !(i->mode & 0x8) && (!(i->mode & 1) || (i->mode & 6) == 6);
 #else
-    idle_state.clock_ok = t1_hblank_clock(idle_mode);
+    i->clock_ok = t1_hblank_clock(i->mode);
 #endif
     if (c >= target || read_pumping || (!read_remaining && !STREAM_BUSY())) return;
-    if (!idle_state.clock_ok) { PV2_STAT(++pv2_idle_stats.no_clock;) return; }
+    if (!i->clock_ok) { PV2_STAT(++pv2_idle_stats.no_clock;) return; }
 #ifdef MMCE_PACKET_WORKER
     if (pv2_irq_busy) return;   /* the quiet time after a tick (irq_quiet) */
 #endif
-    if (idle_card_quiet) { PV2_STAT(++pv2_idle_stats.skipped;) return; }
-    uint32_t frames = (uint32_t)(c - anchor_count);
-    if (anchor_count < 0 || frames > 100u) { PV2_STAT(++pv2_idle_stats.unanchored;) return; }
+    uint32_t frames = (uint32_t)(c - i->anchor_count);
     uint32_t lines = (GPUSTAT & (1u << 20)) ? 312u : 262u;   /* <= real PAL/NTSC frame */
-    int32_t elapsed = (int32_t)(uint16_t)(now - idle_anchor) - (int32_t)(frames * lines);
+    if (i->anchor_count < 0 || frames > 100u) { PV2_STAT(++pv2_idle_stats.unanchored;) i->anchor = (uint16_t)(now - lines); i->anchor_count = c; return; }
+    int32_t elapsed = (int32_t)(uint16_t)(now - i->anchor) - (int32_t)(frames * lines);
     if (elapsed < 0) elapsed = 0;   /* cannot happen with lines <= real; be safe */
+    /* Nobody counts: this program runs into the timeout of every VSync, because the VBlank handler was that of the program
+     * before, and the read has just gone over it (NFL GameDay, European disc). Then there is no tick either, only this. */
+    if (elapsed > (int32_t)lines + 64) { i->anchor = now; i->anchor_count = c; elapsed = 0; if (i->card_quiet) --i->card_quiet; }
+    if (i->card_quiet) { PV2_STAT(++pv2_idle_stats.skipped;) return; }
     uint32_t used = (uint32_t)elapsed + IDLE_MARGIN_LINES;
     uint32_t bytes = step_bytes(used, lines, 2048u);   /* interrupts wait for the end of the step */
     if (!bytes) { PV2_STAT(++pv2_idle_stats.skipped;) return; }
@@ -1287,11 +1301,11 @@ void cd_idle_poll(int target, const volatile int *counter) {
      * starts inside a pad or card transfer. */
     uint32_t sr = irq_mask();
     if (bus_taken()) { idle_irq_restore(sr); PV2_STAT(++pv2_idle_stats.skipped;) return; }
-    ++pv2_idle_stats.steps; idle_state.last_step = c;
+    ++pv2_idle_stats.steps; i->last_step = c;
     uint32_t ticks_before = TICKS(), got0 = delivered.bytes;
 #ifdef MMCE_PACKET_WORKER
 #ifdef MMCE_STREAM
-    pv2_in_step = sr & 1u;
+    pv2_in_step = 1;
     if (!read_remaining) cd_stream_tick(bytes); else
 #endif
     { if (pv2_read_hooks.pump) pv2_read_hooks.pump(0, bytes); if (pv2_read_hooks.done) pv2_read_hooks.done(); }
@@ -1310,7 +1324,7 @@ void cd_idle_poll(int target, const volatile int *counter) {
     PV2_STAT(if ((uint16_t)(end - now) > pv2_idle_stats.step_max) pv2_idle_stats.step_max = (uint16_t)(end - now);)
     /* a VBlank tick inside the step (its transfers included) is not its cost */
     if (TICKS() == ticks_before) step_sample(now, delivered.bytes - got0);
-    idle_last = end;
+    i->last = end;
     idle_irq_restore(sr);
 }
 /* libcd's CdRead ends with a Pause whose completion reaches the sync
@@ -1725,30 +1739,57 @@ static __attribute__((noinline)) int irq_quiet(uint32_t rounds) {
  * after every callback, and here, at the end of the tick, the interrupted registers go into the old thread's block, as the kernel does
  * it, and the new one's are what the tick returns to; the VBlank, still pending, comes again there.
  * While the new thread runs there is no next sector for the time a drive takes for one: the program would drop it. */
-struct pv2_threads { void (*tick)(uint32_t); uint32_t *next, *runs; uint32_t rounds; } pv2_threads = {.tick = pv2_irq_tick};
-void pv2_thread_work(uint32_t epc, uint32_t *kept) {   /* kept: $s0-$s7, $fp and a word for $k0, which nobody keeps */
-    enum { FIRST = 3, REGISTERS = 35, KEPT = 32, SECTOR_ROUNDS = 4 };   /* a thread's block: state, -, $zero, $at ... $ra, EPC, HI, LO, SR */
+struct pv2_threads { void (*tick)(uint32_t); uint32_t *next, *runs; uint32_t rounds, *kept; } pv2_threads = {.tick = pv2_irq_tick};
+enum { FIRST = 3, REGISTERS = 35, KEPT = 32, SECTOR_ROUNDS = 4, STACK_AT = FIRST + 28, EPC_AT = FIRST + 31 };   /* a thread's block: state, -, $zero, $at ... $ra, EPC, HI, LO, SR */
+#define CURRENT_THREAD (*(uint32_t *volatile *volatile *)(uintptr_t)0x80000108u)
+/* The interrupted registers go into the block `from`, and come from the block `to`. */
+static __attribute__((noinline)) void thread_registers(uint32_t *from, const uint32_t *to) {
     static const uint8_t place[REGISTERS] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, KEPT, KEPT + 1, KEPT + 2, KEPT + 3, KEPT + 4,
         KEPT + 5, KEPT + 6, KEPT + 7, 15, 16, KEPT + 9, 28, 17, 18, KEPT + 8, 19, 22, 20, 21, 23};   /* in pv2_irq_save (v2_irq.S), or kept[] */
+    const uint32_t gte = R32(pv2_irq_save[22]) >> 25 == 0x25u ? 4u : 0;   /* a GTE command: carried out already */
+    for (unsigned i = 0; i < REGISTERS; ++i) {
+        uint32_t *at = place[i] < KEPT ? (uint32_t *)(uintptr_t)pv2_irq_save + place[i] : pv2_threads.kept + (place[i] - KEPT);
+        if (from) from[FIRST + i] = *at;
+        if (to) *at = to[FIRST + i];
+    }
+    if (from) from[EPC_AT] += gte;
+}
+/* Before and after a callback of the program (v2_irq.S). Who Wants to Be a Millionaire has one thread only and writes
+ * a function of its own into its block, to go on in when the interrupt ends, with a copy of what was there: so the block holds the
+ * interrupted registers first, and what it holds afterwards is what the tick returns to. A call of the kernel in the
+ * callback writes the block as well; then its stack is the one we are on. */
+void pv2_thread_before(void) {
+    if (pv2_threads.kept) thread_registers(*CURRENT_THREAD, 0);
+}
+void pv2_thread_after(uint32_t *was) {
+    enum { NEAR = 4096 };
+    struct pv2_threads *t = &pv2_threads;
+    uint32_t *const now = *CURRENT_THREAD;
+    *CURRENT_THREAD = was;
+    if (now != was) { t->next = now; return; }
+    if (!t->kept || was[EPC_AT] - pv2_irq_save[22] <= 4u || was[STACK_AT] - (uint32_t)(uintptr_t)__builtin_frame_address(0) + NEAR < 2u * NEAR) return;
+    thread_registers(0, was);
+    t->runs = was; t->rounds = SECTOR_ROUNDS;
+}
+void pv2_thread_work(uint32_t epc, uint32_t *kept) {   /* kept: $s0-$s7, $fp and a word for $k0, which nobody keeps */
     struct pv2_threads *t = &pv2_threads;
     KEEP(t);
-    uint32_t *volatile *const current = *(uint32_t *volatile *volatile *)(uintptr_t)0x80000108u;
-    uint32_t *const from = *current;
+    uint32_t *const from = *CURRENT_THREAD;
+    idle_state.card_quiet = CARD_QUIET_FRAMES;            /* callbacks from the interrupt only: the idle hook has them off, and nothing returns then */
     if (!t->next) {
         if (from == t->runs && t->rounds) { --t->rounds; (void)irq_quiet(1); return; }
         t->runs = 0;
+        t->kept = kept;
         t->tick(epc);
+        t->kept = 0;
     }
     uint32_t *const to = t->next;
     if (!to) return;
     t->next = 0; t->runs = to; t->rounds = SECTOR_ROUNDS;
-    idle_card_quiet = CARD_QUIET_FRAMES;            /* callbacks from the interrupt only */
-    for (unsigned i = 0; i < REGISTERS; ++i) {
-        uint32_t *at = place[i] < KEPT ? (uint32_t *)(uintptr_t)pv2_irq_save + place[i] : kept + (place[i] - KEPT);
-        from[FIRST + i] = *at; *at = to[FIRST + i];
-    }
-    if (R32(epc) >> 25 == 0x25u) from[FIRST + 31] += 4u;   /* a GTE command: carried out already */
-    *current = to;
+    t->kept = kept;
+    thread_registers(from, to);
+    t->kept = 0;
+    *CURRENT_THREAD = to;
 }
 #ifdef PV2_STATS
 static volatile uint32_t irq_dbg_last, irq_dbg_est;
@@ -1994,7 +2035,7 @@ static unsigned irq_work(uint32_t epc, struct irq_state *s, unsigned worked) {
 #endif
     PV2_STAT(if (spin && game_pc) ++pv2_idle_stats.irq_spin;)
     if (!game_pc || !max_steps || read_pumping || (!read_remaining && !cd_stream_busy()) || bus_taken()) return 0;
-    uint16_t mode = idle_mode;
+    uint16_t mode = idle_state.mode;
     if (!mode) mode = T1_MODE;
     /* Within a tick it may also begin again at a target of the program's (RayStorm): too much time seems to have passed then. */
     int clock = mode & 0x100u && !((mode + 1u) & 6u), always = clock;
@@ -2021,12 +2062,14 @@ static unsigned irq_work(uint32_t epc, struct irq_state *s, unsigned worked) {
     if (fill && pv2_burst_base) {
         most = 6u * 2048u; limit -= IRQ_BURST_SPARE;
         if (background && stream == 1u) { limit -= 26u; KEEP(limit); }
+        burst_end.from = start;
     }
     unsigned later = (unsigned)background | worked;   /* not the first step of a tick any more */
     const unsigned enough = LONG & ~worked;        /* rounds after the last transfer: 8, or none */
     if (!enough) later = worked = 0;   /* the sector is told now, and the bus was quiet long enough: as much again after that, and the next VBlank is lost (NBA Live 96) */
 go_on:
     pv2_in_step = 1;
+    if (fill) burst_end.lines = (uint16_t)limit;
     for (; max_steps; --max_steps) {
         rounds = cd_stream_told() & ~(unsigned)file;   /* libds (1) takes a file's sectors itself */
         uint16_t now = T1_COUNT;
@@ -2066,6 +2109,7 @@ go_on:
         }
         later = 1; KEEP(later);
     }
+    burst_end.lines = 0;
     pv2_in_step = 0;
     /* pad quiet time (above), only after this tick selected the card: a step
      * that only delivered a held callback or found nothing to do leaves the

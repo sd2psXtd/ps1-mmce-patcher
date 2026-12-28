@@ -76,10 +76,11 @@ void cd_bcd_time(unsigned frames, uint8_t *p) {
         p[i / 2] = (uint8_t)(p[i / 2] << 4 | digit);
     }
 }
-PV2_STUB(CdPosToInt, cd_pos_to_lba)
+enum { NO_LBA = -1000 };   /* no time at all; -150 to -1 are before the first track */
+PV2_STUB(CdPosToInt, cd_pos_to_lba)   /* address 0 is one like others (v2_disc.c cd_search_file) */
 int cd_pos_to_lba(const uint8_t *p) {
-    if (!p || (p[0]&15)>9 || (p[0]>>4)>9 || (p[1]&15)>9 ||
-        (p[2]&15)>9 || bcd(p[1])>=60 || bcd(p[2])>=75) return -1;
+    if ((p[0]&15)>9 || (p[0]>>4)>9 || (p[1]&15)>9 ||
+        (p[2]&15)>9 || bcd(p[1])>=60 || bcd(p[2])>=75) return NO_LBA;
     return (bcd(p[0])*60+bcd(p[1]))*75+bcd(p[2])-150;
 }
 PV2_STUB(CdIntToPos, cd_lba_to_pos)
@@ -171,9 +172,10 @@ int cd_control(uint8_t cmd, const uint8_t *p, uint8_t *result) {
         /* SeekL/SeekP without parameters seek to the last Setloc target
          * (Silent Hill: Setloc, then CdControl(CdlSeekL, 0)). */
         if(!p&&cmd!=2){cd->preserve_location=1;break;}
-        { int lba=cd_pos_to_lba(p); if(lba<0) cd->command_error=1; else {cd->preserve_location=1;cd->current_lba=lba;
+        { int lba=p?cd_pos_to_lba(p):NO_LBA; if(lba<-150) cd->command_error=1; else {if(lba<0)lba=0;   /* before the first track: the drive takes it (Speed Racer: 00:00:00) */
+            cd->preserve_location=1;cd->current_lba=lba;
 #ifdef MMCE_STREAM
-            cd_stream_set_location(lba);
+            cd_stream_set_location(cmd==0x15?~lba:lba);
 #endif
         } }
         break;
@@ -235,11 +237,13 @@ int cd_control_f(uint8_t cmd, const uint8_t *p) { return cd_control(cmd,p,0); }
 PV2_STUB(CdSync, cd_sync)
 #ifdef MMCE_PACKET_WORKER
 void pv2_sdk_deliver(void (*invoke)(void (*)(int, uint8_t *), int, uint8_t *));
+int pv2_sdk_busy(void);
 #endif
 int cd_sync(int mode,uint8_t *p) {
     CD;
     (void)mode;
 #ifdef MMCE_PACKET_WORKER
+    if (mode==1&&pv2_sdk_busy()) return 0;   /* The Hive waits until its seek is not complete yet */
     pv2_sdk_deliver(0);         /* what is complete has been reported (Wing Commander IV sets its own callback after that) */
 #endif
     int state=cd->command_error?5:2;
@@ -311,7 +315,7 @@ int cd_read_sync(int mode,uint8_t *p) {
 #ifdef MMCE_PACKET_WORKER
         if(before&&!cd->remaining){cd->completion_error=cd->read_error;cd->completion_pending=1;
 #ifdef MMCE_STREAM
-            cd_stream_set_location(cd->current_lba);
+            cd_stream_set_location(~cd->current_lba);
 #endif
         }
 #endif
@@ -344,6 +348,11 @@ int cd_read(int count,void *destination,int mode) {
     /* The launcher has checked the image's layout. Fewer than 2^19 sectors from
      * a position below 2^19: no address and no offset (2352 bytes each) overflows. */
     const uint32_t n=(uint32_t)count, lba=(uint32_t)cd->current_lba;
+#ifdef MMCE_PACKET_WORKER
+    /* No sectors: libcd starts the drive and is done with the first sector, which it leaves alone (Hello Kitty's
+     * Cube Frenzy moves the drive to its film that way, with no destination). */
+    if (!n) {invalidate_completion();cd->read_error=0;cd->completion_error=0;cd->completion_pending=1;return 1;}
+#endif
     if (((n-1u)|lba)>>19 || !destination || (mode&0x30)) {cd->read_error=1;return 0;}
     #ifdef MMCE_PACKET_WORKER
     invalidate_completion();

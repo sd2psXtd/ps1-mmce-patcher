@@ -52,7 +52,7 @@ CONFIG = ['mmce_config', 'pv2_session', 'mmce_read_impl', 'pv2_base_impl', 'pv2_
           'pv2_burst_base', 'pv2_burst_step', 'pv2_burst_last', 'pv2_redirect_step', 'pv2_redirect', 'pv2_load_exec', 'pv2_load', 'pv2_exec',
           'cd_idle_poll_thunk', 'pv2_reset_callback', 'pv2_back', 'pv2_notes', 'pv2_sync_callback', 'pv2_card_state']
 DISC_CONFIG = ['cd_disc_config', 'pv2_subq_find']
-STREAM_CONFIG = ['cd_stream_config', 'pv2_irq', 'mmce_game_gp', 'cd_overlay_check', 'cd_stream_audio', 'cd_stream_mdec',
+STREAM_CONFIG = ['cd_stream_config', 'pv2_irq', 'mmce_game_gp', 'cd_overlay_check', 'cd_stream_audio', 'cd_stream_mdec', 'cd_stream_pace',
                  'cd_stream_sound', 'cd_stream_music', 'cd_stream_skip', 'pv2_tick_call', 'pv2_change_tick', 'cd_read_whole'] + (
                  THREADS := ['pv2_thread_tick', 'pv2_invoke_call', 'pv2_threads'])
 DEFINES = os.environ.get('PV2_PAYLOAD_DEFINES', '').split()
@@ -154,7 +154,7 @@ def compile_lto(out, poll_bytes, state, disc, stream=False):
         ([('worker', LIBCD / 'packet_worker.S'), ('irq', pathlib.Path(__file__).parent / 'v2_irq.S')] if stream else [])
     # asm (not LTO) references: idle thunk -> cd_idle_poll; worker stubs -> mmce_game_gp
     public = sorted((set(hooks.values()) | set(config) | {'cd_state', 'cd_idle_poll', 'pv2_back_load', 'pv2_load_program', 'pv2_notes'} |
-                     ({'mmce_game_gp', 'pv2_irq_tick', 'pv2_irq', 'pv2_thread_work'} | set(READ_HOOKS) if stream else set())) -
+                     ({'mmce_game_gp', 'pv2_irq_tick', 'pv2_irq', 'pv2_thread_work', 'pv2_thread_before', 'pv2_thread_after', 'pv2_main_stack', 'pv2_main_s7'} | set(READ_HOOKS) if stream else set())) -
                     {'cd_idle_poll_thunk', 'pv2_back', 'pv2_load_exec', 'pv2_card_state', 'pv2_tick_call', *THREADS[:2]})
     run(LLVM / 'llvm-link', *objs, '-o', out / 'payload-linked.bc')
     run(LLVM / 'opt', '-passes=internalize,globaldce,default<O2>',
@@ -387,7 +387,7 @@ def build_variant(out, poll_bytes, name, state, disc, stream):
                                    'pv2_redirect', 'pv2_load_exec', 'pv2_load', 'pv2_exec', 'cd_idle_poll_thunk',
                                    'cd_stream_config', 'pv2_irq', 'pv2_reset_callback', 'mmce_game_gp', 'pv2_subq_find',
                                    'pv2_burst_base', 'pv2_burst_step', 'pv2_burst_last', 'pv2_back', 'pv2_notes', 'cd_overlay_check',
-                                   'cd_stream_audio', 'cd_stream_mdec', 'cd_stream_sound', 'cd_stream_music', 'cd_stream_skip',
+                                   'cd_stream_audio', 'cd_stream_mdec', 'cd_stream_pace', 'cd_stream_sound', 'cd_stream_music', 'cd_stream_skip',
                                    'pv2_tick_call', 'pv2_change_tick', 'cd_read_whole', 'pv2_sync_callback', *THREADS, 'pv2_card_state']
     desc = '    {"%s", PV2_BYTES(%s_bytes), @FILE_OFFSET@u, %s_chunks, %d, PV2_BYTES(%s_relocs), @RELOC_OFFSET@u, %d, %s_needs, %d, %s_hooks, %d, %s},' % (
         name, p, p, len(table), p, len(entries), p, len(needs), p, len(hooks),

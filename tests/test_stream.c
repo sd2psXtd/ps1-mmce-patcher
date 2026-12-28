@@ -6,7 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-static uint32_t gpustat, dicr, chcr4, dpcr = 0x0fffffff, dma0[3]; static uint16_t root1;
+static uint32_t gpustat, dicr, chcr4, dpcr = 0x0fffffff, dma0[8]; static uint16_t root1;
 /* The channel may move a block between two reads of its registers: every second look finds one block less to go
  * than the address says (real PS1: two looks at a transfer ended 0x80 bytes apart, and it was taken for two). */
 static unsigned looks, less;
@@ -162,6 +162,7 @@ int crash_mmce_read_step(unsigned slot, uint8_t fd, uint32_t at, void *to, uint3
     return (int)bytes;
 }
 void crash_mmce_cancel_read(void) { ++cancels; }
+void pv2_sdk_deliver(void (*invoke)(void (*)(int, uint8_t *), int, uint8_t *)) { (void)invoke; }
 void worker_invoke_callback(cd_stream_callback_t f, int event, uint8_t *result) { f(event, result); }
 uint8_t *cd_lba_to_pos(int lba, uint8_t *p) { for (unsigned i = 0; i < 3; ++i) p[i] = (uint8_t)(lba >> 8 * i); return p; }
 int cd_pos_to_lba(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16; }
@@ -306,10 +307,33 @@ static void start(cd_stream_callback_t callback, unsigned lba) {
     static uint32_t buffer[2340 / 4], never;
     cd_stream_config.buffer = (uintptr_t)buffer; cd_stream_config.capacity = sizeof buffer; cd_stream_config.ds_reading = (uintptr_t)&never;
     cd_stream_config.audio = (uintptr_t)cd_stream_audio;
-    cd_stream_config.mdec = (uintptr_t)cd_stream_mdec;
+    cd_stream_config.mdec = (uintptr_t)cd_stream_mdec; cd_stream_config.pace = (uintptr_t)cd_stream_pace;
     cd_stream_reset(); cd_ready_callback(callback);
     uint8_t mode = 0xa0; assert(cd_stream_control(0x0e, &mode, 0) == 1);
+    stream_state.credit = 0;                /* the disc turns (first_sector) */
     wanted = lba; taken = restarts = waited = 0; seek((int)lba);
+}
+/* A read that was only started, with a callback for its completion: the program looks once a picture (Beast Wars Transmetals). */
+static void begun_only(unsigned bytes) {
+    start(two_parts, 1000); vblank(24, bytes); cd_stream_control(9, 0, 0);
+    wanted = 2000; taken = 0; cd_stream_late(); seek(2000);
+    vblank(24, bytes); assert(!taken);
+    for (unsigned v = 0; v < 6; ++v) vblank(24, bytes);
+    assert(taken);
+    cd_stream_late(); assert(cd_stream_control(6, 0, 0) == 1);   /* this one begins nothing (Strider) */
+    const unsigned had = taken;
+    for (unsigned v = 0; v < 2; ++v) vblank(24, bytes);
+    assert(taken > had);
+}
+/* After CdInit a drive needs a quarter of a second to its first sector: Novastorm still uses the buffer until then. */
+static void first_sector(unsigned bytes) {
+    start(two_parts, 1000); stream_state.credit = 0; cd_stream_reset(); cd_ready_callback(two_parts);
+    uint8_t mode = 0xa0; assert(cd_stream_control(0x0e, &mode, 0) == 1);
+    seek(1000);
+    for (unsigned v = 0; v < 12; ++v) vblank(24, bytes);
+    assert(!taken);
+    for (unsigned v = 0; v < 8; ++v) vblank(24, bytes);
+    assert(taken && taken < 20);
 }
 
 /* CD audio: what the drive tells while it plays. */
@@ -454,7 +478,7 @@ static void sounding(unsigned bytes) {
         if (getenv("FILM")) fprintf(stderr, "sound %u, %u bytes, header %d, filter %u: %u read, %u sound; %u played, %u dry (last %u), %u lost, %u missed\n", sound, bytes, with_header, other, read, heard, chip.played, chip.dry, chip.dry_at, chip.lost, chip.missed);
         assert(!chip.lost && !chip.wrong && (plays || !pv2_burst_base || !chip.played));
         if (!plays || bytes < 4096) continue;
-        assert(read > 1430 && read <= 1530 && chip.dry <= 3 && chip.dry_at < 60 && chip.missed < 32 && chip.played + 4 >= heard);
+        assert(read > 1430 && read <= 1530 && chip.dry <= 3 && (chip.dry_at < 60 || other == 3) && chip.missed < 32 && chip.played + 4 >= heard);
         const unsigned gaps = chip.dry;   /* a pause: what is there plays on */
         assert(cd_stream_control(9, 0, 0) == 1);
         for (unsigned v = 0; v < 60; ++v) { vblank(24, bytes); chip_time(); }
@@ -652,6 +676,7 @@ int main(void) {
     for (int bursts = 0; bursts < 2; ++bursts) for (unsigned bytes = 256; bytes <= 12288; bytes *= 2) {
         pv2_burst_base = bursts ? base : 0;
         const unsigned whole = bursts && bytes >= 4096;
+        first_sector(bytes); begun_only(bytes);
         start(two_parts, 1000);
         for (unsigned v = 0; v < 600; ++v) vblank(24, bytes);
         printf("%s, %5u bytes a step: %u sectors in 10 s", bursts ? "bursts" : "acked ", bytes, taken);

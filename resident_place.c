@@ -12,12 +12,12 @@ struct room {
     uint32_t n, base_n;
 };
 /* 0 if all of it finds a place: the parts, idle poll and hooks of *result. */
-static int place(const struct pv2_resident_request *r, const struct room *room, uint32_t name_count, int allow_window,
+static int place(const struct pv2_resident_request *r, const struct room *room, const uint16_t *names, uint32_t name_count, int allow_window,
                  uint8_t needed[PV2_MAX_CHUNKS], uint32_t addr[PV2_MAX_CHUNKS], struct pv2_resident_result *result) {
     enum { CAP = PV2_RESIDENT_RANGE_CAP };
     struct pv2_range all[CAP];
     const int mode = (r->mode & ~PV2_OPTIONAL) | result->parts | result->load_exec | (result->use_idle ? PV2_NEED_IDLE : 0);
-    result->need_bytes = pv2_payload_needed(r->payload, r->names, name_count, mode, needed);
+    result->need_bytes = pv2_payload_needed(r->payload, names, name_count, mode, needed);
     if (!result->need_bytes) return -1;
     for (uint32_t pass = 0; pass <= (uint32_t)allow_window; ++pass) {
         uint32_t na = pass ? room->n : room->base_n, bytes = 0;
@@ -56,17 +56,20 @@ int pv2_resident_place(const struct pv2_resident_request *r, uint8_t needed[PV2_
     if (window_available) ranges[n++] = r->window;
     room.n = n;
 
+    uint16_t names[PV2_RESIDENT_NAME_MAX];
     uint32_t name_count = r->name_count;
+    if (name_count > PV2_RESIDENT_NAME_MAX) return -1;
+    for (uint32_t i = 0; i < name_count; ++i) names[i] = r->names[i];
     int allow_window = 0, idle_dropped = 0, parts = r->mode & PV2_OPTIONAL;   /* parts: tried again at each step below */
     *result = (struct pv2_resident_result){.use_idle = r->use_idle, .load_exec = r->load_exec, .parts = parts};
 
-    for (int failed; (failed = place(r, &room, name_count, allow_window, needed, addr, result)) != 0;) {
+    for (int failed; (failed = place(r, &room, names, name_count, allow_window, needed, addr, result)) != 0;) {
         if (failed == -1) return -1;
         if (r->sure_count && name_count > r->sure_count) {
             name_count = r->sure_count;
         } else if (result->parts & PV2_NEED_BASE) {
             result->parts &= ~PV2_NEED_BASE;       /* only in case that bursts do not work at any rate */
-        } else if (result->parts & PV2_NEED_SCAN && r->may_drop_scan) {
+        } else if (result->parts & PV2_NEED_SCAN && r->may_drop_scan == 1) {
             result->parts &= ~PV2_NEED_SCAN;
         } else if (result->parts & PV2_NEED_SKIP) {
             result->parts &= ~PV2_NEED_SKIP;
@@ -81,8 +84,12 @@ int pv2_resident_place(const struct pv2_resident_request *r, uint8_t needed[PV2_
                 allow_window = 1;
             } else if (result->use_idle) {
                 result->use_idle = 0; allow_window = 0;
+            } else if (r->may_drop_scan && parts & PV2_NEED_SCAN) {
+                parts &= ~PV2_NEED_SCAN;
+                allow_window = 0; result->use_idle = r->use_idle;
             } else {
                 parts &= ~(PV2_NEED_SOUND | PV2_NEED_SKIP);
+                parts |= r->mode & PV2_NEED_SCAN;
                 allow_window = 0; result->use_idle = r->use_idle;
             }
             result->parts = parts; name_count = r->sure_count ? r->sure_count : r->name_count;
@@ -102,22 +109,32 @@ int pv2_resident_place(const struct pv2_resident_request *r, uint8_t needed[PV2_
             result->load_exec = 0;
         } else return -2;
     }
+    int moved = 0;
+    /* Functions the program does not call itself went all at once. A part of it that is loaded later may call one
+     * (Iron & Blood: CdSyncCallback, or it waits for ever), and most are small: each that fits comes back. */
+    const uint32_t all_names = r->sure_count ? r->sure_count : r->name_count;
+    for (uint32_t i = name_count; i < all_names; ++i) {
+        const uint16_t name = names[i];
+        names[i] = names[name_count]; names[name_count] = name;
+        moved = place(r, &room, names, name_count + 1u, allow_window, needed, addr, result);
+        if (moved) { names[name_count] = names[i]; names[i] = name; }
+        else ++name_count;
+    }
     /* A smaller part may fit where a larger one that went after it was. */
     static const int again[] = {PV2_NEED_SKIP, PV2_NEED_MDEC, PV2_NEED_SCAN};
-    int moved = 0;
     for (uint32_t i = 0; i < 3; ++i) {
         const int part = again[i] & parts & ~result->parts;
         if (!part) continue;
         result->parts |= part;
-        moved = place(r, &room, name_count, allow_window, needed, addr, result);
+        moved = place(r, &room, names, name_count, allow_window, needed, addr, result);
         if (moved) result->parts &= ~part;
     }
-    if (moved && place(r, &room, name_count, allow_window, needed, addr, result)) return -2;   /* it did before */
-    const int gone = r->mode & PV2_OPTIONAL & ~result->parts, names = r->load_exec & ~result->load_exec;
+    if (moved && place(r, &room, names, name_count, allow_window, needed, addr, result)) return -2;   /* it did before */
+    const int gone = r->mode & PV2_OPTIONAL & ~result->parts, starts = r->load_exec & ~result->load_exec;
     result->lost = LOST(gone & PV2_NEED_BASE, BASE) | LOST(gone & PV2_NEED_SCAN, SCAN) | LOST(gone & PV2_NEED_SOUND, SOUND) |
-                   LOST(gone & PV2_NEED_MDEC, MDEC) | LOST(gone & PV2_NEED_SKIP, SKIP) | LOST(gone & PV2_NEED_WHOLE, WHOLE) | LOST(gone & PV2_NEED_THREADS, THREADS) | LOST(name_count < (r->sure_count ? r->sure_count : r->name_count), UNCALLED) |
-                   LOST(r->use_idle && !result->use_idle, IDLE) | LOST(names & PV2_NEED_AUDIO, AUDIO) |
-                   LOST(names & ~PV2_NEED_AUDIO, LOAD_EXEC) | (result->in_libcd ? 0u : 1u << PV2_RESIDENT_TRY_WINDOW);
+                   LOST(gone & PV2_NEED_MDEC, MDEC) | LOST(gone & PV2_NEED_SKIP, SKIP) | LOST(gone & PV2_NEED_WHOLE, WHOLE) | LOST(gone & PV2_NEED_THREADS, THREADS) | LOST(name_count < all_names, UNCALLED) |
+                   LOST(r->use_idle && !result->use_idle, IDLE) | LOST(starts & PV2_NEED_AUDIO, AUDIO) |
+                   LOST(starts & ~PV2_NEED_AUDIO, LOAD_EXEC) | (result->in_libcd ? 0u : 1u << PV2_RESIDENT_TRY_WINDOW);
     return 0;
 }
 

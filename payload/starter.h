@@ -3,7 +3,7 @@
  * and the starter's parameters) and the payload (LoadExec replacement, return). */
 #ifndef PV2_STARTER_H
 #define PV2_STARTER_H
-#define PV2_STARTER_MAX 3096       /* the blob's room, in a module's text and on a stack */
+#define PV2_STARTER_MAX 3168       /* the blob's room, in a module's text and on a stack */
 #define PV2_STARTER_BY_NAME 8      /* second entry, from the LoadExec replacement; t8: the record, a0: file
                                     * offset of what is left of the text, a1: stack pointer (0: the header's),
                                     * a2: where the rest goes, a3: its bytes */
@@ -32,8 +32,8 @@ struct pv2_module_record {
     uint32_t back, notes;          /* pv2_back, pv2_notes of its resident: it can return; 0: not */
 };
 /* What a start leaves for the return, in the module's resident: the caller, pc0, the words
- * there that lead to the starter, the caller's exception vector, the residents to bring again (bits). */
-struct pv2_starter_notes { uint32_t ra, entry, jump[2], vector[4], images; };
+ * there that lead to the starter, the caller's exception vector, the residents to bring again (bits), the module's record. */
+struct pv2_starter_notes { uint32_t ra, entry, jump[2], vector[4], images, record; };
 /* In the pack, for each program that a module may return to: what its resident has outside
  * its text. Nothing of it changes while the game runs. */
 struct pv2_resident_image {

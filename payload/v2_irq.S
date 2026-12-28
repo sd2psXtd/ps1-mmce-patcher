@@ -238,20 +238,24 @@ pv2_thread_tick:
 .error "PV2_THREAD_CALL"
 .endif
     lw $t0, 0x108($zero)
-    addiu $sp, $sp, -24
+    addiu $sp, $sp, -40
     lw $s1, 0($t0)
-    sw $ra, 16($sp)
+    sw $ra, 32($sp)
+    sw $t9, 28($sp)
+    sw $a0, 24($sp)
+    jal pv2_thread_before
+    sw $a1, 20($sp)
+    lw $t9, 28($sp)
+    lw $a0, 24($sp)
+    lw $a1, 20($sp)
     jalr $t9
     nop
-    lw $t0, 0x108($zero)
-    lw $ra, 16($sp)
-    lw $t1, 0($t0)
-    addiu $sp, $sp, 24
-    beq $t1, $s1, 1f
-    lui $t2, %hi(pv2_threads + 4)
-    sw $t1, %lo(pv2_threads + 4)($t2)   /* .next */
-1:  jr $ra
-    sw $s1, 0($t0)
+    jal pv2_thread_after
+    move $a0, $s1
+    lw $ra, 32($sp)
+    nop
+    jr $ra
+    addiu $sp, $sp, 40
 .end pv2_thread_tick
 
 .section .bss.pv2_irq_save,"aw",@nobits

@@ -8,7 +8,7 @@ struct cd_stream_config {
     uint32_t magic;
     uintptr_t buffer;
     uint32_t capacity;
-    uint32_t unused;
+    uint32_t read_mode;    /* what CdRead adds to the mode it is asked for: CdlModeSize1, or nothing (launcher) */
     uintptr_t ready_slot;   /* the ready callback: ours, or the program's CD_cbready if it sets that itself (launcher: image_facts.h) */
     /* the game's kept stream library (launcher, from detection): installed
      * as data / ready callbacks by CdRead2_95 (v2_stream.c) */
@@ -21,10 +21,13 @@ struct cd_stream_config {
     uint32_t music;    /* 2: sound is cd_stream_music (own chunk), 0: it is not, so audio tracks are silent */
     uintptr_t skip;    /* cd_stream_skip (own chunk), 0: no room */
     uint16_t sector_lines[2];   /* lines in 53.3 ms, in 1/16, with 60 and with 50 pictures a second: the console's video clock (launcher) */
+    uintptr_t pace;    /* cd_stream_pace (own chunk, with mdec), 0: the program has Sony's movie player */
 };
 extern volatile struct cd_stream_config cd_stream_config;
 void cd_overlay_check(uint32_t callback);
+void cd_stream_late(void);   /* a command that nobody waits for: a read after it begins later */
 int cd_stream_mdec(int held);
+int cd_stream_pace(unsigned since, uint32_t works, uint32_t frame);
 int cd_stream_skip(void);
 int cd_stream_sound(unsigned have);
 int cd_stream_music(unsigned have, unsigned budget);   /* the same, and audio tracks */

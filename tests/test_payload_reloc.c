@@ -28,15 +28,19 @@ static void test_resident_retry(void) {
     uint32_t addr[PV2_MAX_CHUNKS];
     uint8_t needed[PV2_MAX_CHUNKS];
     struct pv2_resident_result result;
-    const struct pv2_resident_request request = {
+    struct pv2_resident_request request = {
         .payload = &payload, .layout = &layout, .names = names, .name_count = 2, .called_count = 1,
-        .entries = &entry, .entry_count = 1, .window = {0x801f0000u, 0x801f0080u},
+        .entries = &entry, .entry_count = 1, .window = {0x801f0000u, 0x801f0040u},
         .use_idle = 1, .allow_window = 1
     };
     assert(pv2_resident_place(&request, needed, addr, &result) == 0);
     assert(result.lost == (1u << PV2_RESIDENT_DROP_UNCALLED | 1u << PV2_RESIDENT_TRY_WINDOW) && result.use_idle && !result.in_libcd);
     assert(result.need_bytes == 72 && needed[0] && needed[1] && !needed[2] && needed[3]);
     assert(addr[0] == 0x80040000u && addr[1] == 0x801f0000u && addr[3] == 0x801f0020u);
+    /* a larger window has room for the uncalled function too: it comes back */
+    request.window.end = 0x801f0080u;
+    assert(pv2_resident_place(&request, needed, addr, &result) == 0);
+    assert(result.lost == 1u << PV2_RESIDENT_TRY_WINDOW && result.use_idle && result.need_bytes == 112 && needed[2] && names[1] == 2);
 }
 
 struct live_test { uint32_t calls; int block_all; };

@@ -26,8 +26,8 @@ int pv2_crt0_analyse(const pv2_image *im, uint32_t entry, struct pv2_crt0 *out);
  * 0x7800)) or accesses (lui + load/store); 0 if none. A game with its own memory map (Tony Hawk's
  * Pro Skater 2: its allocator's heap ends at 0x801fe000, past InitHeap's end)
  * uses its "stack reserve" itself. Constants in the top few KiB below $sp are
- * stack-top bookkeeping (Metal Gear Solid 0x801fff00), so callers pass
- * hi_end = $sp - 4 KiB. */
+ * stack-top bookkeeping (Metal Gear Solid 0x801fff00), so the caller passes
+ * hi_end = $sp - 0x180. */
 uint32_t pv2_high_refs(const uint8_t *text, uint32_t size, uint32_t lo, uint32_t hi_end);
 
 #define PV2_STACK_WINDOW_BASE 0x801f0c00u   /* behind the launcher (launcher/pv2_request.h) */

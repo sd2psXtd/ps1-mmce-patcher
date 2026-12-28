@@ -171,6 +171,11 @@ uint32_t pv2_return(const volatile struct pv2_starter_notes *notes, const volati
     images(&link, (int32_t)n.images);
     for (uint32_t i = 0; i < 4; ++i) OPAQUE(uint32_t, 0x80000080u)[i] = n.vector[i];
     R32(n.entry) = n.jump[0]; R32(n.entry + 4u) = n.jump[1];
+    /* This starter where that jump goes, over what was brought there: the module may be called again as it is. */
+    uint32_t *to = (uint32_t *)(uintptr_t)(0x80000000u | (n.jump[0] << 6) >> 4);
+    const volatile uint32_t *from = (const volatile uint32_t *)((uintptr_t)p - PV2_STARTER_PARAMS), *const end = from + PV2_STARTER_MAX / 4u;
+    ((volatile struct pv2_starter_params *)p)->record = n.record;
+    do *to++ = *from++; while (from != end);
     flush_cache();
     __asm__ volatile("mtc0 %0,$12\n\tnop\n\tnop" :: "r"(sr) : "memory");
     return n.ra;
@@ -189,7 +194,7 @@ uint32_t pv2_start(uint32_t named, struct frame *f, const volatile struct pv2_st
     for (uint32_t i = 0; i < 2; ++i) n.jump[i] = OPAQUE(uint32_t, r.entry)[i];
     for (uint32_t i = 0; i < 4; ++i) { uint32_t *now = OPAQUE(uint32_t, 0x80000080u); n.vector[i] = now[i]; now[i] = p->vector[i]; }
     if (r.halt) f->ra = r.halt;
-    n.images = 0;
+    n.images = 0; n.record = record;
     if (r.back && !named && (n.images = images(&link, -1)) != 0) f->ra = r.back;
     if (named) {
         read_all(&link, 1, f->a[0], (uint8_t *)(uintptr_t)f->a[2], f->a[3]);
@@ -215,21 +220,23 @@ __asm__(".section .text.start,\"ax\",@progbits\n"
         ".globl pv2_starter\n"
         ".set push\n.set noreorder\n.set noat\n"
         "pv2_starter:\n"
-        "  b 5f\n  nop\n"
+        "  b 5f\n  sll $t1,$sp,3\n"
         "  b 2f\n  move $t9,$sp\n"
-        "  b 8f\n  nop\n"
+        "  bal 9f\n  nop\n"
         "1: .space 44\n"
         /* first entry: the copy, sp at its start; above it the arguments */
         /* no stack for the entry, which sets its own: past the end of the RAM (Andretti Racing: 0x801fff00 and 0x5000 more)
          * or a number that is no address (Cheesy: rubbish in the header). Then there is one here,
          * for the entry too: a program that returns comes back with it (v2_back.S). */
-        "5: sll $t1,$sp,3\n"
-        "  srl $t1,$t1,24\n"
+        "5: srl $t1,$t1,24\n"
         "  beqz $t1,5f\n"
         "  lui $t1,0x801f\n"
         "  ori $sp,$t1,0x4f00\n"
-        "5: move $t0,$sp\n"
-        "  addiu $sp,$sp,-32\n"
+        /* nor one that is no multiple of 4: 0x801fffff (Tennis Arena) */
+        "5: srl $t1,$sp,2\n"
+        "  sll $t1,$t1,2\n"
+        "  move $t0,$sp\n"
+        "  addiu $sp,$t1,-32\n"
         "  sw $t0,20($sp)\n"
         "  sw $a0,0($sp)\n  sw $a1,4($sp)\n  sw $a2,8($sp)\n  sw $a3,12($sp)\n  sw $ra,16($sp)\n"
         "  bal 6f\n"
@@ -270,9 +277,7 @@ __asm__(".section .text.start,\"ax\",@progbits\n"
         "  jr $t9\n"
         "  nop\n"
         /* return: sp as v2_back.S left it */
-        "8: bal 9f\n"
-        "  nop\n"
-        "9: addiu $a1,$ra,1b-9b\n"
+        "9: move $a1,$ra\n"          /* 1: follows the entry's bal */
         "  jal pv2_return\n"
         "  nop\n"
         "  move $ra,$v0\n"

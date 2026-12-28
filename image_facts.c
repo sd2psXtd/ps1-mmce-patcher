@@ -110,7 +110,7 @@ static uint32_t find_stubs(const uint32_t *w, uint32_t words, struct stub *out) 
             first = k;
         }
         if (table == 0xa0u ? fn - 0x41u > 2u && fn != 0x51u && fn != 0x71u && fn != 0x72u && fn != 0x9cu
-                           : (table != 0xb0u || (fn && fn != 8u)) && (table != 0xc0u || fn != 8u)) continue;
+                           : (table != 0xb0u || (fn && fn != 8u)) && (table != 0xc0u || (fn != 2u && fn != 8u))) continue;
         if (n == STUBS) return STUBS + 1u;
         out[n++] = (struct stub){first, (uint8_t)table, (uint8_t)fn};
     }
@@ -132,7 +132,7 @@ static void kernel_cut(struct pv2_image_facts *f, uint32_t start, uint32_t end, 
 /* What a call passes in register *reg: the constant made for it in front of the call or in its delay slot, *reg is 0 then.
  * Else *at is where the search ended: at something else that sets or loses *reg, or at the first instruction of the function. */
 static uint32_t argument(const uint32_t *w, uint32_t words, uint32_t call, uint32_t *reg, uint32_t *at) {
-    uint32_t value = 0, r = *reg, k = call + 1u;
+    uint32_t value = 0, r = *reg, k = w[call] >> 26 == 0x2bu ? call - 1u : call + 1u;   /* or what a store stores */
     for (; r && k < words; k = k > call ? call - 1u : k - 1u) {
         const uint32_t x = w[k], op = x >> 26;
         if (k < call && (x >> 15 == 0x4f7bu || (r < 16u && k && w[k - 1u] >> 26 == 3u))) break;   /* addiu sp,sp,-n; a call: it keeps s0 to s7 */
@@ -149,7 +149,7 @@ static uint32_t argument(const uint32_t *w, uint32_t words, uint32_t call, uint3
  * 0x8000f440 in the first BIOS versions and 0x8000f450 in all others. A handler compiled with small data reads and writes there
  * then instead of in the program's own data: the timer of Battle Stations counts at 0x8000f7ec. 1 disc in 17 has such a one. */
 #define KERNEL_GP 0x8000f440u
-struct reach { uint32_t low, high; };   /* one for each KB of 0x8000f000-0x8000ffff */
+struct reach { uint32_t low, high; };   /* one for each KB of 0x80008000-0x8000ffff */
 static void kernel_gp_use(const pv2_image *im, struct reach *r, uint32_t function, uint32_t deeper) {
     enum { LONGEST = 4096 };
     if (function & 3u || function - im->base >= im->size) return;
@@ -162,23 +162,64 @@ static void kernel_gp_use(const pv2_image *im, struct reach *r, uint32_t functio
         if (w >> 26 == 3u && deeper) kernel_gp_use(im, r, jump_target(0x80000000u, w), deeper - 1u);
         if ((w >> 21 & 31u) != 28u || (w >> 26 != 9u && w >> 29 != 4u && w >> 29 != 5u)) continue;   /* addiu, load or store */
         const uint32_t a = KERNEL_GP + (uint32_t)(int32_t)(int16_t)w;
-        if (a >= 0x80010000u) continue;
-        struct reach *part = r + (a >> 10 & 3u);
+        if (a - 0x80008000u >= 0x8000u) continue;
+        struct reach *part = r + (a >> 10 & 31u);
         if (!part->high || a < part->low) part->low = a;
         if (a > part->high) part->high = a;
+    }
+}
+/* The same for a program that puts itself into the kernel's chain of interrupts (SysEnqIntRP; some have a copy of the pad library of 1995
+ * that is built with small data: NBA Shoot Out, X-Men, Poy Poy, Rally Cross). The second and the third word of the element at `chain`
+ * are its functions, there from the start or stored by the program. */
+static void kernel_chain_use(const pv2_image *im, struct reach *r, const uint32_t *w, uint32_t words, uint32_t chain) {
+    for (uint32_t a = chain + 4u; a <= chain + 8u; a += 4u) {
+        if (!(a & 3u) && a - im->base < im->size) kernel_gp_use(im, r, pv2_kuseg_fold(word_at(im, a)), 4);
+        for (uint32_t i = 0; (i = next_word((const uint8_t *)w, i, words, 0xfc00ffffu, 0xac000000u | (a & 0xffffu))) < words; ++i) {
+            uint32_t k = i, reg = w[i] >> 16 & 31u, at;
+            while (k && i - k < 8u && w[--k] >> 16 != (0x3c00u | (w[i] >> 21 & 31u))) { }
+            if ((w[k] ^ (0x3c000000u | (w[i] >> 21 & 31u) << 16)) != (a + 0x8000u) >> 16) continue;
+            const uint32_t handler = argument(w, words, i, &reg, &at);
+            if (!reg) kernel_gp_use(im, r, pv2_kuseg_fold(handler), 4);
+        }
+    }
+}
+/* w[i] is lui r,0x8000 or 0xa000: an ori to it that makes an address there, and the access through that, also by way of a variable on
+ * the stack (a menu compiled without optimisation keeps the address there and adds an index to it). */
+static void kernel_register_use(const uint32_t *w, uint32_t words, uint32_t i, uint32_t base, struct pv2_image_facts *f) {
+    uint32_t held = 0, address = 0, slot = 0;   /* held: the registers with the address; slot: the store that saved it */
+    for (uint32_t j = i + 1u; j < words && j <= i + 72u; ++j) {
+        const uint32_t x = w[j], op = x >> 26, rs = (x >> 21) & 31u, rt = (x >> 16) & 31u;
+        if (!address) {
+            if (op == 0x0du && rs == ((w[i] >> 16) & 31u)) {
+                address = 0x80000000u | (x & 0xffffu); held = 1u << rt;
+                if (address < 0x80008000u || address >= base) return;
+            } else if (j == i + 5u) return;
+            continue;
+        }
+        if (op >= 0x20u && op <= 0x2eu && (held >> rs & 1u)) {
+            const uint32_t a = (address + (uint32_t)(int32_t)(int16_t)x) & ~3u;
+            if (a >= 0x80008000u && a < 0x80010000u) kernel_cut(f, a & ~127u, (a & ~127u) + 128u, 1);
+            if (op >= 0x28u || !slot) return;   /* saved, it may yet be written to */
+        }
+        if (op == 0x2bu && (held >> rt & 1u) && (rs == 29u || rs == 30u) && !slot) slot = x;
+        const uint32_t to = !op ? (x >> 11) & 31u : op == 3u || (op >= 0x28u && op <= 0x2eu) ? 0u : rt;   /* the register it changes */
+        const int copy = (!op && (x & 0x3fu) == 0x21u && ((held >> rs | held >> rt) & 1u)) ||
+                         (slot && op == 0x23u && !((x ^ slot) & 0x03e0ffffu));
+        held = copy ? held | 1u << to : held & ~(1u << to);
+        held &= ~1u;
+        if (!slot && (!held || j > i + 14u)) return;
     }
 }
 static void kernel_use(const pv2_image *im, const uint32_t *w, uint32_t words, const struct stub *stubs, uint32_t stub_count,
                        struct pv2_image_facts *f) {
     for (uint32_t s = 0; s < stub_count && !f->removes_cd_driver; ++s)
-        if (stubs[s].fn == 0x72u && next_call(w, 0, words, image_pc(im, 4u * stubs[s].at)) < words) f->removes_cd_driver = 1;
+        /* or it only starts the next program, and with the BIOS's LoadExec, which is replaced (Rise 2) */
+        if ((stubs[s].fn == 0x72u || (stubs[s].fn == 0x51u && f->status == PV2_FACTS_NO_CALLS)) && next_call(w, 0, words, image_pc(im, 4u * stubs[s].at)) < words) f->removes_cd_driver = 1;
     if (!f->removes_cd_driver) return;   /* no kernel RAM is ever used then */
     /* The program's own accesses to 0x80008000-0x8000ffff: lui 0x8001/0xa001
      * with a negative offset (Wing Commander IV writes 0xa000f700). A range it
      * writes is not free at all; one it only reads (some demo discs) cannot
-     * hurt a resident, only the bytes read are left alone. Addresses built
-     * with ori/addiu are not taken: 0x8000ff00 and the like are colour masks
-     * (Syphon Filter); the known use, SysInitMemory, follows below. */
+     * hurt a resident, only the bytes read are left alone. */
     for (uint32_t i = 0; (i = next_word((const uint8_t *)w, i, words, 0xfc00dfffu, 0x3c008001u)) < words; ++i) {
         uint32_t rt = (w[i] >> 16) & 31u;
         if (!rt) continue;
@@ -194,6 +235,10 @@ static void kernel_use(const pv2_image *im, const uint32_t *w, uint32_t words, c
             if (((w[j] >> 16) & 31u) == rt && op != 0 && !(op >= 0x28 && op <= 0x2e)) break;
         }
     }
+    /* The same with the address in a register (lui 0x8000; ori): 0x8000df00 is where the menu of Sony's demo discs leaves word for the
+     * programs it starts. Only if it is the base of an access, 0x8000ff00 and the like are colour masks (Syphon Filter). */
+    for (uint32_t i = 0; (i = next_word((const uint8_t *)w, i, words, 0xffe0dfffu, 0x3c008000u)) < words; ++i)
+        kernel_register_use(w, words, i, im->base, f);
     /* C(08h) SysInitMemory(addr, size): the game (re)creates the kernel heap
      * there and the BIOS allocates from it at run time (B(00h)
      * alloc_kernel_memory: Metal Gear Solid, 0xA000E800 + 0x1000). The
@@ -204,12 +249,16 @@ static void kernel_use(const pv2_image *im, const uint32_t *w, uint32_t words, c
      * allocates from the heap that is there: it goes on behind the BIOS's tables
      * (Monster Rancher makes a new thread table). */
     uint32_t heap = 0, allocates = 0, at;
-    struct reach reach[4] = {{0, 0}, {0, 0}, {0, 0}, {0, 0}};
+    struct reach reach[32];
+    __builtin_memset(reach, 0, sizeof reach);
     for (uint32_t i = 0; i < stub_count; ++i) {
         const uint32_t stub = image_pc(im, 4u * stubs[i].at);
         if (stubs[i].table == 0xa0u) continue;
         for (uint32_t j = 0; (j = next_call(w, j, words, stub)) < words; ++j) {
-            if (stubs[i].table == 0xc0u) {
+            if (stubs[i].table == 0xc0u && stubs[i].fn == 2u) {
+                uint32_t r = 5, chain = argument(w, words, j, &r, &at);
+                if (!r) kernel_chain_use(im, reach, w, words, pv2_kuseg_fold(chain));
+            } else if (stubs[i].table == 0xc0u) {
                 uint32_t r = 4, start = argument(w, words, j, &r, &at), n = 5, size = argument(w, words, j, &n, &at);
                 heap = 1;
                 if (!r && !n && size && (start >> 16 == 0x8000u || start >> 16 == 0xa000u)) kernel_cut(f, start & 0x9fffffffu, (start & 0x9fffffffu) + size, 1);
@@ -225,7 +274,7 @@ static void kernel_use(const pv2_image *im, const uint32_t *w, uint32_t words, c
         }
     }
     if (allocates && !heap) kernel_cut(f, 0x8000e000u, 0x80010000u, 0);
-    for (uint32_t i = 0; i < 4u; ++i) if (reach[i].high) kernel_cut(f, reach[i].low & ~15u, (reach[i].high & ~15u) + 64u, 1);
+    for (uint32_t i = 0; i < 32u; ++i) if (reach[i].high) kernel_cut(f, reach[i].low & ~15u, (reach[i].high & ~15u) + 64u, 1);
 }
 
 int pv2_overlay_entry(const struct pv2_program *p) {
@@ -388,6 +437,24 @@ static uint32_t whole_reads(const pv2_image *im, const struct pv2_layout_result 
     }
     return 0;
 }
+/* CdRead of the libraries up to about 1996 sets the mode it is asked for; later ones add CdlModeSize1 to it, and it stays
+ * so. Who reads sectors itself after a CdSearchFile, without a mode of its own, depends on that (Off-World Interceptor
+ * Extreme). CdRead has the words of a sector in its three sizes, 0x200, 0x246, 0x249, and the "or" a little behind them. */
+static uint32_t plain_read_mode(const uint32_t *w, uint32_t words) {
+    enum { NEAR = 20u, FAR = 60u };
+    uint32_t found = 0;
+    for (uint32_t i = 0; (i = next_word((const uint8_t *)w, i, words, 0xefe0ffffu, 0x24000249u)) < words; ++i) {   /* li, addiu or ori */
+        uint32_t other = 0, adds = 0;
+        for (uint32_t k = i > FAR ? i - FAR : 0; k < i + FAR && k < words; ++k) {
+            const uint32_t x = w[k];
+            if (k + NEAR >= i && k <= i + NEAR && (x & 0xefe0ffffu) == 0x24000246u) other = 1;
+            if ((x & 0xfc00ffffu) == 0x34000020u && (x >> 21 & 31u) == (x >> 16 & 31u)) adds = 1;
+        }
+        if (other && adds) return 0;
+        found |= other;
+    }
+    return found;
+}
 /* The caller of a function may not rely on $t3-$t9, and compiled code does not. The compiler of Sony's libraries did
  * not use them in libcd, though, and programs in assembler that keep something there over every call ran with it
  * (Mortal Kombat Trilogy: the current process). Compiled programs have none of these calls, or a few: in assembler parts. */
@@ -411,6 +478,18 @@ static uint32_t kept_temps(const pv2_image *im, const uint32_t *w, uint32_t word
     }
     return count;
 }
+/* A program may go on in its file behind the end that its start code knows, where the heap begins: the first of several parts that
+ * are loaded there in turn (Darkstalkers 3). Dead code in it is no place for ours. If the library's driver lies there too, it stays. */
+static void leave_exchanged_part(const pv2_image *im, uint32_t entry, uint32_t driver, struct pv2_layout_result *layout) {
+    struct pv2_crt0 c;
+    if (pv2_crt0_analyse(im, entry, &c)) return;
+    const uint32_t heap = pv2_kuseg_fold(c.heap_base);
+    if (heap <= entry || heap <= driver || !driver) return;
+    for (uint32_t i = 0; i < layout->range_count; ++i) {
+        if (layout->ranges[i].end > heap) layout->ranges[i].end = heap;
+        if (layout->ranges[i].start > heap) layout->ranges[i].start = heap;
+    }
+}
 /* This takes seconds on the console, whose screen may want to show that it goes on. */
 #ifdef PV2_FACTS_STEP
 void PV2_FACTS_STEP(void);
@@ -430,6 +509,7 @@ void pv2_image_facts(const struct pv2_program *p, const uint8_t hooked[PV2_LIBCD
     pv2_libcd_layout(&text, detect_ws, &f->detected, hooked, layout_ws, &f->layout);
     f->status = f->layout.status != PV2_LAYOUT_OK ? PV2_FACTS_LAYOUT : f->layout.call_count ? PV2_FACTS_OK : PV2_FACTS_NO_CALLS;
     if (f->status && f->status != PV2_FACTS_NO_CALLS) return;
+    leave_exchanged_part(&text, p->entry, f->detected.address[PV2_LIBCD_CD_cw], &f->layout);
     PV2_FACTS_STEP();
     for (uint32_t i = 0; i < f->layout.hooked_count; ++i)
         if (f->layout.hooked[i].name == PV2_LIBCD_CD_cw && !(f->callback_slots = callback_slots(&text, pv2_call_pc(&f->layout.hooked[i])))) {
@@ -455,6 +535,10 @@ void pv2_image_facts(const struct pv2_program *p, const uint8_t hooked[PV2_LIBCD
         if (sync && ready) f->own_callbacks = named(&text, w, words, &f->layout, sync) || named(&text, w, words, &f->layout, ready);
         if (f->own_callbacks || (sync && ready == sync + 4u)) { f->callback_slots = pv2_kuseg_fold(sync); f->ready_slot = pv2_kuseg_fold(ready); }
     }
+    for (uint32_t i = 0; i < f->layout.range_count; ++i) {   /* the resident writes them: no room for it there */
+        const uint32_t start = f->layout.ranges[i].start, size = f->layout.ranges[i].end - start;
+        if (f->callback_slots - start < size || f->ready_slot - start < size) f->layout.ranges[i].end = start;
+    }
     PV2_FACTS_STEP();
     f->window_status = pv2_stack_window(&text, p->entry, p->module, &f->window);
     f->idle_found = pv2_find_vsync_idle(&text, &f->idle);
@@ -463,5 +547,7 @@ void pv2_image_facts(const struct pv2_program *p, const uint8_t hooked[PV2_LIBCD
     PV2_FACTS_STEP();
     f->sector_frame = sector_frame(&text, w, words, &f->layout);
     f->whole_reads = whole_reads(&text, &f->layout);
+    f->plain_read_mode = plain_read_mode(w, words);
+    f->decodes = next_word((const uint8_t *)w, 0, words, 0x5fffffffu, 0x1f801080u) < words;
     f->kept_temps = kept_temps(&text, w, words);
 }
