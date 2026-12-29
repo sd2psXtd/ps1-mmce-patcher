@@ -1,6 +1,22 @@
 #include "libcd_layout.h"
 #include "load_word.h"
 
+/* One analysis: what every step of it needs. A step returns 1 if the program is refused (then `out` says why). */
+struct analysis {
+    const pv2_image *image; uint32_t words;       /* words in memory */
+    const struct pv2_libcd_result *detected; const uint8_t *hooked_names;
+    int unnamed;                                  /* the second pass, see layout() */
+    struct pv2_layout_workspace *ws; uint32_t n;  /* n: functions, sorted by address */
+    struct pv2_layout_result *out;
+};
+static int fail(struct pv2_layout_result *out, enum pv2_layout_status s, uint32_t name, uint32_t pc) {
+    out->status = s; out->detail_name = name; out->detail_pc = pc;
+    return 1;
+}
+static int overflow(const struct analysis *an) { return fail(an->out, PV2_LAYOUT_OVERFLOW, 0, 0); }
+static int custom_cd(struct pv2_layout_result *out, uint32_t pc) { return fail(out, PV2_LAYOUT_CUSTOM_CD, 0xffffffffu, pc); }
+/* The word in memory at a guest address. */
+static uint32_t word_index(const pv2_image *image, uint32_t a) { return (uint32_t)(image_at(image, a) - image->bytes) / 4u; }
 
 /* KSEG0/KSEG1 RAM alias -> KSEG0 address, else 0. */
 static int kuseg_image;
@@ -15,7 +31,9 @@ static uint32_t kseg0(uint32_t a) {
 }
 
 /* Function index containing address a (KSEG0), or -1. funcs sorted. */
-static int find_func(const struct pv2_layout_workspace *ws, uint32_t n, uint32_t a) {
+static int find_func(const struct analysis *an, uint32_t a) {
+    const struct pv2_layout_workspace *const ws = an->ws;
+    const uint32_t n = an->n;
     uint32_t lo = 0, hi = n;
     if (!a || !n || a < ws->funcs[0].start || a >= ws->funcs[n - 1u].end) return -1;
     while (lo < hi) {
@@ -59,12 +77,30 @@ static uint32_t follow(const pv2_image *image, uint32_t words, uint32_t i, uint3
     if (w >> 26 == 2u) to = (pc & 0xf0000000u) | ((w & 0x03ffffffu) << 2);
     else if (w >> 16 == 0x1000u) to = pc + ((uint32_t)(int32_t)(int16_t)(w & 0xffffu) << 2);
     if (to) {
-        if (to >= image->base && to - image->base < image->size) return (uint32_t)(image_at(image, to) - image->bytes) / 4u;
+        if (to >= image->base && to - image->base < image->size) return word_index(image, to);
         return k == i ? k + 1u : words;   /* data that decodes as a jump */
     }
     if ((w >> 26 == 3u || (w & 0xfc00003fu) == 9u || (w & 0xfc1e0000u) == 0x04100000u) && !(0x7cff0000u >> r & 1u)) return words;
     if ((w & 0xfc00003fu) == 8u && k != i) return words;
     return k + 1u;
+}
+
+/* The addresses that code builds from a LUI: every use of its register until something else is written to it, 32
+ * instructions at most. op: addi, addiu, ori, or a load, store or coprocessor access (32 and up). */
+struct built { uint32_t lui, at, left; uint32_t reg, word, op, address; };   /* at: the word with that use */
+static struct built built_from(uint32_t lui) { return (struct built){.lui = lui, .at = lui, .left = 32u}; }
+static int next_built(const struct analysis *an, struct built *b) {
+    const pv2_image *const image = an->image;
+    const uint32_t words = an->words, lui = b->lui, w = load(image->bytes + 4u * lui), reg = (w >> 16) & 31u;
+    uint32_t at = b->at, left = b->left;
+    while (left-- && (at = follow(image, words, lui, at, reg)) < words) {
+        const uint32_t v = load(image->bytes + 4u * at), op = v >> 26;
+        if (writes_reg(v, reg)) left = 0;   /* the last use */
+        if (((v >> 21) & 31u) != reg || !(op == 8u || op == 9u || op == 13u || op >= 32u)) continue;
+        *b = (struct built){lui, at, left, reg, v, op, (w << 16) + (op == 13u ? v & 0xffffu : (uint32_t)(int32_t)(int16_t)(v & 0xffffu))};
+        return 1;
+    }
+    return 0;
 }
 
 /* The next word from p on that can matter to the reference scan outside libcd
@@ -81,26 +117,22 @@ static const uint8_t *__attribute__((noinline)) next_reference(const uint8_t *p,
     return p;
 }
 
-static int add_ref(struct pv2_layout_workspace *ws, struct pv2_layout_result *out,
-                   uint32_t pc, uint32_t to, int src, int dst, unsigned kind) {
-    struct pv2_layout_ref *r;
-    if (src == dst && src >= 0) return 1;   /* internal to one function */
-    if (out->ref_count >= PV2_LAYOUT_MAX_REFS) return 0;
-    r = &ws->refs[out->ref_count++];
-    r->pc = pc; r->to = to; r->src = (int16_t)src; r->dst = (int16_t)dst;
-    r->kind = (uint8_t)kind; r->deferred = 0;
-    return 1;
+static int add_ref(const struct analysis *an, uint32_t pc, uint32_t to, int src, int dst, unsigned kind) {
+    if (src == dst && src >= 0) return 0;   /* internal to one function */
+    if (an->out->ref_count >= PV2_LAYOUT_MAX_REFS) return overflow(an);
+    an->ws->refs[an->out->ref_count++] = (struct pv2_layout_ref){pc, to, (int16_t)src, (int16_t)dst, (uint8_t)kind, 0};
+    return 0;
 }
 
 /* A live libcd function may remain if it is a transparent wrapper: no
  * address construction, only sp-relative memory access, no indirect jumps,
  * syscalls or coprocessor access, internal branches only, and every call
  * targets a hooked entry or another live libcd function (checked itself). */
-static int transparent(const pv2_image *image, const struct pv2_layout_workspace *ws,
-                       uint32_t n, const struct pv2_layout_func *f) {
+static int transparent(const struct analysis *an, const struct pv2_layout_func *f) {
+    const struct pv2_layout_func *const funcs = an->ws->funcs;
     uint32_t pc;
     for (pc = f->start; pc < f->end; pc += 4u) {
-        uint32_t w = load(image_at(image, pc)), op = w >> 26;
+        uint32_t w = load(image_at(an->image, pc)), op = w >> 26;
         unsigned rs = (w >> 21) & 31u, rt = (w >> 16) & 31u;
         if (op == 15u || (op >= 16u && op <= 19u) || op >= 48u) return 0;
         if (op >= 32u && op <= 46u && rs != 29u) return 0;
@@ -111,8 +143,8 @@ static int transparent(const pv2_image *image, const struct pv2_layout_workspace
         }
         if (op == 2u || op == 3u) {
             uint32_t t = kseg0(((pc + 4u) & 0xf0000000u) | ((w & 0x03ffffffu) << 2));
-            int d = find_func(ws, n, t);
-            if (d < 0 || ws->funcs[d].start != t || !(ws->funcs[d].hooked || ws->funcs[d].live))
+            int d = find_func(an, t);
+            if (d < 0 || funcs[d].start != t || !(funcs[d].hooked || funcs[d].live))
                 return 0;
         } else if (op == 4u || op == 5u || op == 6u || op == 7u ||
                    (op == 1u && (rt == 0 || rt == 1 || rt == 16 || rt == 17))) {
@@ -236,10 +268,6 @@ static void find_check(const pv2_image *image, uint32_t words) {
     }
 }
 
-static void fail(struct pv2_layout_result *out, enum pv2_layout_status s, uint32_t name, uint32_t pc) {
-    out->status = s; out->detail_name = name; out->detail_pc = pc;
-}
-
 /* The code between the known functions, cut behind every return: functions of the same library that no
  * signature covers. Whatever the game does not reach there does not count either (Resident Evil, Crash
  * Bandicoot in Europe: CdRead's own interrupt callback is unknown, the retry it calls is known). */
@@ -303,8 +331,8 @@ static void add_range(struct pv2_layout_result *out, uint32_t start, uint32_t en
  * shows its own end counts: a text (to its NUL), a table of pointers to such texts or into dead functions (switch), at
  * most 32 numbers below 4 (one for each command). Whatever anything else points at, or behind it, stays. */
 struct spots {
-    const pv2_image *image; const struct pv2_layout_workspace *ws;
-    uint32_t funcs, count, near;   /* near: bit n for the LUIs that reach a spot with n in their low bits */
+    const struct analysis *an;
+    uint32_t count, near;   /* near: bit n for the LUIs that reach a spot with n in their low bits */
     struct { uint32_t start, end; } at[256];
 };
 static uint32_t text_end(const pv2_image *image, uint32_t a) {
@@ -315,16 +343,16 @@ static uint32_t text_end(const pv2_image *image, uint32_t a) {
 }
 /* a: an address that dead code makes. */
 static void add_spot(struct spots *s, uint32_t a) {
-    const pv2_image *image = s->image;
+    const pv2_image *image = s->an->image;
     uint32_t end = text_end(image, a), k, numbers_in = 0;
     const int table = !end;
     for (k = 0; k < s->count; ++k) if (s->at[k].start == a) return;
-    if (k >= sizeof s->at / sizeof s->at[0] || a & 3u || a - image->base >= image->size - 256u || find_func(s->ws, s->funcs, a) >= 0) return;
+    if (k >= sizeof s->at / sizeof s->at[0] || a & 3u || a - image->base >= image->size - 256u || find_func(s->an, a) >= 0) return;
     const int small = load(image_at(image, a)) < 4u;
     if (table) for (end = a; end - a < 128u; end += 4u) {
         const uint32_t w = load(image_at(image, end)), to = kseg0(w);
-        const int f = find_func(s->ws, s->funcs, to);
-        if (small ? w >= 4u : !text_end(image, to) && !(f >= 0 && is_dead(&s->ws->funcs[f]))) break;
+        const int f = find_func(s->an, to);
+        if (small ? w >= 4u : !text_end(image, to) && !(f >= 0 && is_dead(&s->an->ws->funcs[f]))) break;
         numbers_in += w != 0;
     }
     if (end == a || (table && small && (end - a < 128u || numbers_in < 4u))) return;   /* variables */
@@ -339,32 +367,24 @@ static void used(struct spots *s, uint32_t a) {
         if (a < s->at[k].start || a >= s->at[k].end) continue;
         uint32_t end = s->at[k].end;
         s->at[k].end = a & ~3u;
-        while (end > s->at[k].end) used(s, kseg0(load(image_at(s->image, end -= 4u))));
+        while (end > s->at[k].end) used(s, kseg0(load(image_at(s->an->image, end -= 4u))));
     }
 }
-static void dead_data(const pv2_image *image, uint32_t words, struct pv2_layout_workspace *ws, uint32_t n, struct pv2_layout_result *out) {
-    _Static_assert(sizeof(struct spots) <= sizeof ws->refs, "room");
-    struct spots *const s = (struct spots *)(void *)ws->refs;   /* the references are judged */
+static void dead_data(const struct analysis *an) {
+    const pv2_image *const image = an->image;
+    const struct pv2_layout_func *const funcs = an->ws->funcs;
+    _Static_assert(sizeof(struct spots) <= sizeof an->ws->refs, "room");
+    struct spots *const s = (struct spots *)(void *)an->ws->refs;   /* the references are judged */
     uint32_t i, k;
-    if (image->size < 1024u || !n) return;
-    s->image = image; s->ws = ws; s->funcs = n; s->count = 0; s->near = 0;
+    if (image->size < 1024u || !an->n) return;
+    s->an = an; s->count = 0; s->near = 0;
     for (int dead = 1; dead >= 0; --dead) {   /* what the dead code uses; then the same without what anything else does */
-        const uint32_t stop = dead ? (uint32_t)(image_at(image, ws->funcs[n - 1u].end) - image->bytes) / 4u : words;
-        for (i = dead ? (uint32_t)(image_at(image, ws->funcs[0].start) - image->bytes) / 4u : 0;
-             (i = next_word(image->bytes, i, stop, 0xfc000000u, 0x3c000000u)) < stop; ++i) {
-            const uint32_t hi = load(image->bytes + 4u * i), reg = (hi >> 16) & 31u;
-            if (!dead && !(s->near >> (hi & 31u) & 1u)) continue;
-            const int f = find_func(ws, n, image_pc(image, 4u * i));
-            if ((f >= 0 && is_dead(&ws->funcs[f])) != dead) continue;
-            uint32_t left = 32u;
-            for (uint32_t m = i; left-- && (m = follow(image, words, i, m, reg)) < words;) {
-                const uint32_t v = load(image->bytes + 4u * m), op = v >> 26;
-                if (((v >> 21) & 31u) == reg && (op == 8u || op == 9u || op == 13u || op >= 32u)) {
-                    const uint32_t a = kseg0((hi << 16) + (op == 13u ? v & 0xffffu : (uint32_t)(int32_t)(int16_t)(v & 0xffffu)));
-                    if (dead) add_spot(s, a); else used(s, a);
-                }
-                if (writes_reg(v, reg)) break;
-            }
+        const uint32_t stop = dead ? word_index(image, funcs[an->n - 1u].end) : an->words;
+        for (i = dead ? word_index(image, funcs[0].start) : 0; (i = next_word(image->bytes, i, stop, 0xfc000000u, 0x3c000000u)) < stop; ++i) {
+            if (!dead && !(s->near >> (load(image->bytes + 4u * i) & 31u) & 1u)) continue;
+            const int f = find_func(an, image_pc(image, 4u * i));
+            if ((f >= 0 && is_dead(&funcs[f])) != dead) continue;
+            for (struct built b = built_from(i); next_built(an, &b); ) if (dead) add_spot(s, kseg0(b.address)); else used(s, kseg0(b.address));
         }
     }
     for (i = 0; i < s->count; i = k) {
@@ -374,16 +394,394 @@ static void dead_data(const pv2_image *image, uint32_t words, struct pv2_layout_
          * those: Skullmonkeys writes that far over the end of its own. */
         const uint8_t *const p = image_at(image, s->at[i].start);
         const int behind = p - image->bytes >= 128 && load(p - 4) == 0x1f801803u && !(load(p - 20) | load(p - 40) | load(p - 72) | load(p - 128));
-        if (end - s->at[i].start >= (behind ? 132u : 64u)) add_range(out, s->at[i].start, end);
+        if (end - s->at[i].start >= (behind ? 132u : 64u)) add_range(an->out, s->at[i].start, end);
     }
 }
 
+/* Step 1: the functions, from the accepted bodies. A name in conflict is still a known libcd body: never hooked, but it
+ * may be dead. Several copies of a function (libcd linked twice; libds has some of them) are all hooked, but the driver
+ * has one state: it must be there once. The same range under several names becomes one body that is not hooked. */
+static int insert_function(struct analysis *an, struct pv2_layout_func f) {
+    struct pv2_layout_func *const funcs = an->ws->funcs;
+    uint32_t i, merged = 0;
+    for (i = 0; i < an->n; ++i)
+        if (funcs[i].start == f.start && funcs[i].end == f.end) {
+            if (funcs[i].name != f.name) funcs[i].hooked = 0;
+            merged = 1;
+        }
+    if (merged) return 0;
+    if (an->n >= PV2_LAYOUT_MAX_FUNCS) return overflow(an);
+    for (i = an->n++; i && funcs[i - 1u].start > f.start; --i) funcs[i] = funcs[i - 1u];
+    funcs[i] = f;
+    return 0;
+}
+/* A body inside another (SDK versions label statics differently: StCdInterrupt2 inside CdRead2 since 4.1) becomes part
+ * of it; a reference to its entry is then one into the middle. Bodies that overlap in part are refused. */
+static int merge_nested(struct analysis *an) {
+    struct pv2_layout_func *const funcs = an->ws->funcs;
+    for (uint32_t i = 1; i < an->n; ) {
+        struct pv2_layout_func *prev = &funcs[i - 1u], *cur = &funcs[i];
+        if (cur->start >= prev->end) { ++i; continue; }
+        if (cur->end > prev->end && cur->start != prev->start) return fail(an->out, PV2_LAYOUT_OVERLAP, cur->name, cur->start);
+        if (cur->end > prev->end) { prev->end = cur->end; prev->hooked = 0; }
+        if (cur->start == prev->start && cur->name != prev->name) prev->hooked = 0;
+        --an->n;
+        for (uint32_t j = i; j < an->n; ++j) funcs[j] = funcs[j + 1u];
+    }
+    return 0;
+}
+static int collect_functions(struct analysis *an, const struct pv2_libcd_accept *accepted) {
+    for (uint32_t i = 0; i < an->detected->accepted_count; ++i) {
+        const struct pv2_libcd_accept *a = &accepted[i];
+        const uint32_t copies = an->detected->count[a->name];
+        struct pv2_layout_func f = {.start = a->address, .end = a->address + 4u * a->words, .name = a->name};
+        f.hooked = !an->hooked_names[a->name] || !copies || copies == UINT32_MAX ? 0 :
+                   driver_name(a->name) ? (copies == 1u ? DRIVER : 0) : copies == 1u || !plain_name(a->name) ? HOOKED : 0;
+        f.keep = !f.hooked && keep_name(a->name);
+        if (insert_function(an, f)) return 1;
+    }
+    if (merge_nested(an)) return 1;
+    if (an->unnamed) an->n = add_unnamed(an->image, an->ws, an->n);
+    an->out->func_count = an->n;
+    return 0;
+}
+
+/* Step 2: what refers to these functions. Each of the next three looks at word i, which lies in function `src` (-1: none). */
+
+/* The word as an address: a pointer. In a program for KSEG0 exact addresses only: words 0xa0... and 0x802... to 0x807... are
+ * often sb/lb instructions, and count only where code builds them. Aligned ones only: libcd's bodies are instructions, not
+ * bytes, and no function begins elsewhere (a number 0x8005405d kept CD_cw alive in 20 programs). */
+static int pointer_reference(struct analysis *an, uint32_t i, int src) {
+    const uint8_t *const p = an->image->bytes + 4u * i;
+    const uint32_t w = load(p);
+    uint32_t to = w >= 0x80000000u && w < 0x80200000u && !(w & 3u) ? w : 0;
+    unsigned kind = PV2_REF_LITERAL;
+    int dst;
+    if (kuseg_image && w >= 0x00010000u && w < 0x00200000u && !(w & 3u)) {
+        /* In a KUSEG image such a word is also a common instruction (sll rd,rt,sa). Inside a libcd body it is one: Psy-Q code has
+         * no literals in it. Elsewhere it is judged like one in a table (step 3), even if it points at a hooked function. */
+        to = src < 0 ? 0x80000000u | w : 0;
+        kind = PV2_REF_KUSEG_LITERAL;
+        if (to && (dst = find_func(an, to)) >= 0) {
+            const struct pv2_layout_func *d = &an->ws->funcs[dst];
+            /* a pointer only if it can have a symbol there: nobody but libcd knows its inner functions */
+            if (an->unnamed && d->name != UNNAMED && inner_name(d->name)) to = 0;
+            /* ... and one further in is part of a jump table: beside another one (sll v0,v0,2 is 0x21080, hundreds of times: Sol Divide) */
+            if (to != d->start && (!i || i + 1u == an->words || (load(p - 4) - w + 4096u > 8192u && load(p + 4) - w + 4096u > 8192u))) to = 0;
+        }
+    }
+    if (!to || (dst = find_func(an, to)) < 0 || dst == src) return 0;
+    /* Actua Pool looks for its files at the start and then puts a table there: a pointer to it alone, not one of
+     * a list of functions (Castlevania) */
+    if (i && an->ws->funcs[dst].name == PV2_LIBCD_CdSearchFile && load(p - 4) >> 24 != 0x80u) an->ws->funcs[dst].taken = 1;
+    return add_ref(an, image_pc(an->image, 4u * i), to, src, dst, kind);
+}
+/* The word as a jump, call or branch. */
+static int jump_reference(struct analysis *an, uint32_t i, int src) {
+    const uint32_t w = load(an->image->bytes + 4u * i), op = w >> 26, rt = (w >> 16) & 31u, pc = image_pc(an->image, 4u * i);
+    if (op == 2u || op == 3u) {
+        /* Linked code jumps to exact KSEG0 addresses, and from outside libcd to a function's entry: nothing else has a
+         * symbol there. Any other target is data that looks like a jump. */
+        const uint32_t t = ((pc + 4u) & 0xf0000000u) | ((w & 0x03ffffffu) << 2);
+        const int dst = t < 0x80200000u ? find_func(an, kseg0(t)) : -1;
+        if (dst < 0 || (src < 0 && (kseg0(t) != an->ws->funcs[dst].start || (an->unnamed && among_data(an->image, an->words, i))))) return 0;
+        return add_ref(an, pc, kseg0(t), src, dst, op);
+    }
+    if (op == 4u || op == 5u || ((op == 6u || op == 7u) && rt == 0) || (op == 1u && (rt == 0 || rt == 1 || rt == 16 || rt == 17))) {
+        /* A branch never crosses object files (Psy-Q has no relocation for it): one from outside is data. */
+        const uint32_t t = kseg0(pc + 4u + ((uint32_t)(int32_t)(int16_t)(w & 0xffffu) << 2));
+        const int dst = src >= 0 ? find_func(an, t) : -1;
+        if (dst >= 0) return add_ref(an, pc, t, src, dst, PV2_REF_BRANCH);
+    }
+    return 0;
+}
+/* The word as a LUI: the addresses that code builds from it. */
+static int built_references(struct analysis *an, uint32_t i) {
+    for (struct built b = built_from(i); next_built(an, &b); ) {
+        if (b.op > 46u && b.op != 50u && b.op != 58u) continue;
+        const uint32_t to = kseg0(b.address), phys = b.address & 0x1fffffffu, pc = image_pc(an->image, 4u * b.at);
+        const int src = find_func(an, pc), dst = to & 3u ? -1 : find_func(an, to);   /* an odd address is a number: 0x20943, what the movie
+                                                                                       * library writes to the bus controller (Sol Divide) */
+        if (cd_register(phys) && !in_check(pc) && !(b.op == 40u && !((b.word >> 16) & 31u) && request_register(phys))) {
+            if (src < 0) return custom_cd(an->out, pc);
+            if (an->ws->funcs[src].name == UNNAMED) an->ws->funcs[src].taken = CUSTOM;   /* step 5 */
+        }
+        if (dst < 0) continue;
+        /* From outside libcd only an entry has a symbol, as for a jump. An address further in is a number (a factor such as
+         * 0x80020009; 0x7efe8 in a KUSEG image) or a table's address less the smallest index; or the game changes the function
+         * there: it may stay replaced or dead, but its place is not free. The same with the start of one that only its own file
+         * can name: the end of the code before it (a loop copies a BIOS patch up to there: Ninja), and with a store: no call
+         * (Rescue Shot clears 0x1910c). */
+        struct pv2_layout_func *const d = &an->ws->funcs[dst];
+        const int store = b.op >= 40u && b.op <= 46u, reads = b.op >= 32u && b.op <= 38u;
+        if (src < 0 && (to != d->start || (an->unnamed && (static_name(d->name) || store)))) {
+            if (!reads && !(kuseg_image && b.address < 0x00200000u)) d->taken = 1;
+        } else if (add_ref(an, pc, to, src, dst, PV2_REF_ADDR)) return 1;
+    }
+    return 0;
+}
+static int scan_references(struct analysis *an) {
+    const pv2_image *const image = an->image;
+    const struct pv2_layout_func *const funcs = an->ws->funcs;
+    const uint32_t n = an->n, lo = n ? funcs[0].start : 0, end = n ? funcs[n - 1u].end : 0;
+    for (uint32_t i = 0, at = 0; i < an->words; ++i) {   /* at: the first function that ends after pc */
+        uint32_t pc = image_pc(image, 4u * i);
+        while (at < n && funcs[at].end <= pc) ++at;
+        if (at == n || pc < funcs[at].start) {   /* up to the next function, or word that matters */
+            const uint32_t to = at == n ? an->words : word_index(image, funcs[at].start);
+            i = (uint32_t)(next_reference(image->bytes + 4u * i, image->bytes + 4u * to, lo, end) - image->bytes) / 4u;
+            if (i == an->words) break;
+            pc = image_pc(image, 4u * i);
+        }
+        const uint32_t w = load(image->bytes + 4u * i);
+        const int src = at < n && funcs[at].start <= pc ? (int)at : -1;
+        if (pointer_reference(an, i, src) || jump_reference(an, i, src)) return 1;
+        if (w >> 26 == 15u && (w >> 16) & 31u && (lui_reaches(w, 0x1f8010b0u, 0x1f801804u) || (n && lui_reaches(w, lo, end))) &&
+            built_references(an, i)) return 1;
+    }
+    return 0;
+}
+
+/* Step 3: what is alive, until nothing changes any more. */
+
+/* A table: neighbouring words outside libcd that point into it. If code builds its address, and only code of dead libcd functions
+ * does, it is as dead as they are. deferred: 1: in a table to be judged; 2: judged this round; 0: a reference like any other. */
+struct table { uint32_t lo, hi, dead, live; };   /* dead, live: such places in dead code, elsewhere */
+static int in_table(const struct pv2_layout_ref *r, const struct table *t) { return r->deferred && r->pc >= t->lo && r->pc < t->hi; }
+static struct table table_around(const struct analysis *an, uint32_t pc) {
+    struct table t = {pc, pc + 4u, 0, 0};
+    for (uint32_t k = 0; k < an->out->ref_count; ++k) {
+        const struct pv2_layout_ref *r = &an->ws->refs[k];
+        if (!r->deferred) continue;
+        if (r->pc == t.lo - 4u) t.lo -= 4u;
+        else if (r->pc == t.hi) t.hi += 4u;
+        else continue;
+        k = UINT32_MAX;   /* from the start again */
+    }
+    return t;
+}
+static void count_table_users(const struct analysis *an, struct table *t, uint32_t count) {
+    uint32_t lo = t[0].lo, hi = t[0].hi, j;
+    for (j = 1; j < count; ++j) { if (t[j].lo < lo) lo = t[j].lo; if (t[j].hi > hi) hi = t[j].hi; }
+    for (uint32_t i = 0; (i = next_lui(an->image->bytes, i, an->words - 1u, lo, hi)) < an->words - 1u; ++i)
+        for (struct built b = built_from(i); next_built(an, &b); ) {
+            const uint32_t a = kseg0(b.address);
+            if (b.op > 46u) continue;
+            for (j = 0; j < count; ++j) {
+                if (a < t[j].lo || a >= t[j].hi) continue;
+                const int s = find_func(an, image_pc(an->image, 4u * b.at));
+                if (s >= 0 && !an->ws->funcs[s].live) ++t[j].dead; else ++t[j].live;
+                break;
+            }
+        }
+}
+/* May something alive use the table? */
+static int table_alive(const struct analysis *an, const struct table *t) {
+    if (!t->live && t->dead) return 0;
+    if ((t->live || t->dead) && !(an->unnamed && t->hi - t->lo < 12u)) return 1;
+    /* No user to be seen: only the entry of a function can be used so. A pointer further in belongs to a jump table, and code
+     * builds the address of that. Second pass: nor do the entries of functions count that a program has no name for (one word in
+     * 1 MB of pictures is enough), and one or two pointers further in are numbers even where code reads them: no jump table
+     * is so short. */
+    for (uint32_t k = 0; k < an->out->ref_count; ++k) {
+        const struct pv2_layout_ref *r = &an->ws->refs[k];
+        const struct pv2_layout_func *d = &an->ws->funcs[r->dst];
+        if (in_table(r, t) && r->to == d->start && (!an->unnamed || t->live || d->name == UNNAMED || !inner_name(d->name))) return 1;
+    }
+    return 0;
+}
+/* Judge every table with what is alive now. Up to TABLES of them share a scan of the program: that is what takes time (about 1 s
+ * for 1 MB on the PS1). Returns 1 if one is alive: its pointers count from now on. */
+static int judge_tables(struct analysis *an) {
+    enum { TABLES = 16 };
+    struct table t[TABLES];
+    struct pv2_layout_ref *const refs = an->ws->refs;
+    const uint32_t count = an->out->ref_count;
+    int changed = 0;
+    for (uint32_t found = TABLES; found == TABLES; ) {
+        uint32_t i, k;
+        for (i = found = 0; i < count && found < TABLES; ++i) {
+            if (refs[i].deferred != 1u) continue;
+            t[found] = table_around(an, refs[i].pc);
+            for (k = 0; k < count; ++k) if (in_table(&refs[k], &t[found])) refs[k].deferred = 2u;
+            ++found;
+        }
+        if (!found) break;
+        count_table_users(an, t, found);
+        for (i = 0; i < found; ++i) {
+            if (!table_alive(an, &t[i])) continue;
+            for (k = 0; k < count; ++k) if (in_table(&refs[k], &t[i])) refs[k].deferred = 0;
+            changed = 1;
+        }
+    }
+    for (uint32_t i = 0; i < count; ++i) if (refs[i].deferred) refs[i].deferred = 1u;
+    return changed;
+}
+static int is_call(const struct pv2_layout_ref *r, const struct pv2_layout_func *to) {
+    return (r->kind == PV2_REF_J || r->kind == PV2_REF_JAL) && r->to == to->start;
+}
+static int from_dead(const struct analysis *an, const struct pv2_layout_ref *r) { return r->src >= 0 && !an->ws->funcs[r->src].live; }
+static void find_live(struct analysis *an) {
+    struct pv2_layout_func *const funcs = an->ws->funcs;
+    struct pv2_layout_ref *const refs = an->ws->refs, *const end = refs + an->out->ref_count, *r;
+    int changed;
+    for (uint32_t i = 0; i < an->n; ++i) if (funcs[i].keep) funcs[i].live = 1;   /* the stream library */
+    for (r = refs; r < end; ++r)
+        if ((r->kind == PV2_REF_LITERAL && r->src < 0 && funcs[r->dst].hooked != HOOKED) || r->kind == PV2_REF_KUSEG_LITERAL) r->deferred = 1;
+    do {
+        changed = 0;
+        for (r = refs; r < end; ++r) {
+            struct pv2_layout_func *const d = &funcs[r->dst];
+            if (r->deferred || from_dead(an, r)) continue;
+            if (d->hooked == DRIVER) { d->hooked = is_call(r, d) ? HOOKED : 0; changed = 1; }   /* 0: used in another way: must stay, step 5 judges */
+            if (!d->hooked && !d->live) d->live = changed = 1;
+        }
+    } while (changed || judge_tables(an));
+}
+
+/* Step 4: the calls of hooked functions. Any other use of one must be harmless. */
+static int collect_calls(struct analysis *an) {
+    struct pv2_layout_result *const out = an->out;
+    for (uint32_t i = 0; i < out->ref_count; ++i) {
+        const struct pv2_layout_ref *r = &an->ws->refs[i];
+        const struct pv2_layout_func *d = &an->ws->funcs[r->dst];
+        if (r->deferred || from_dead(an, r) || d->hooked != HOOKED) continue;
+        if (is_call(r, d)) {
+            if (out->call_count >= PV2_LAYOUT_MAX_CALLS) return overflow(an);
+            out->calls[out->call_count++] = (struct pv2_layout_call){(r->pc & 0x1fffffu) >> 2,
+                r->src < 0 && among_data(an->image, an->words, word_index(an->image, r->pc)), d->name & 0xfffu};
+            continue;
+        }
+        /* A pointer to the entry reaches the replacement: the launcher puts "j <hook>" there. A word outside libcd that points
+         * further in is a number, or the function's own jump table (step 2). */
+        if (r->kind != PV2_REF_J && r->kind != PV2_REF_JAL && r->to == d->start) continue;
+        if (r->kind == PV2_REF_LITERAL && r->src < 0) continue;
+        return fail(out, PV2_LAYOUT_HOOKED_REFERENCE, d->name, r->pc);
+    }
+    for (uint32_t i = 0; i < out->ref_count; ++i) out->ignored_tables += an->ws->refs[i].deferred;
+    return 0;
+}
+
+/* Step 5: the hooked functions, and whether every other live one can stay as it is. */
+static void add_hooked(struct pv2_layout_result *out, const struct pv2_layout_func *f) {
+    out->hooked[out->hooked_count++] = (struct pv2_layout_call){(f->start & 0x1fffffu) >> 2, 0, f->name & 0xfffu};
+}
+static int judge_live(struct analysis *an) {
+    struct pv2_layout_result *const out = an->out;
+    const struct pv2_layout_func *f, *const end = an->ws->funcs + an->n;
+    for (f = an->ws->funcs; f < end; ++f) {
+        if (f->hooked == HOOKED) {
+            if (out->hooked_count >= PV2_LAYOUT_MAX_HOOKED) return overflow(an);
+            add_hooked(out, f);
+        }
+        if (!f->live) continue;
+        ++out->live_count;
+        if (f->name == UNNAMED) {   /* like the game's own code */
+            if (f->taken == CUSTOM) return custom_cd(out, f->start);
+            continue;
+        }
+        const uint32_t copies = an->detected->count[f->name];
+        if (!f->hooked && copies > 1u && plain_name(f->name)) continue;
+        if (file_name(f->name) && !touches_io(an->image, f)) continue;
+        if (an->hooked_names[f->name] && copies != 1u) return fail(out, PV2_LAYOUT_AMBIGUOUS_HOOK, f->name, f->start);
+        if (f->keep ? touches_io(an->image, f) : !transparent(an, f)) return fail(out, PV2_LAYOUT_LIVE_UNSUPPORTED, f->name, f->start);
+    }
+    out->sure_hooked = out->hooked_count;
+    for (f = an->ws->funcs; f < end; ++f)
+        if (f->hooked == DRIVER && outside_name(f->name) && out->hooked_count < PV2_LAYOUT_MAX_HOOKED) add_hooked(out, f);
+    return 0;
+}
+
+/* Step 5b: tables of the drive's registers (words 1F801800-3 or 1F8010B0-BF, in any segment). Only libcd code that is replaced
+ * may use one; anything else is a CD driver that the hooks do not serve, such as a libcd we do not know.
+ * Up to HW_TABLES of them share a scan of the program (there are some 50 such words in a game: 45 s for 1 MB on the PS1 with a scan
+ * for each). The first one with a bad user is reported, with the first of those. */
+enum { HW_TABLES = 64 };
+struct hw_tables { uint32_t count, lo, hi; struct { uint32_t lo, hi, user; } at[HW_TABLES]; };
+static uint32_t register_at(const pv2_image *image, uint32_t a) { return load(image_at(image, a)) & 0x1fffffffu; }
+/* The tables from word i on; returns the word to go on with. */
+static uint32_t find_hw_tables(const struct analysis *an, uint32_t i, struct hw_tables *t) {
+    const pv2_image *const image = an->image;
+    t->count = 0; t->lo = UINT32_MAX; t->hi = 0;
+    for (; t->count < HW_TABLES && (i = next_word(image->bytes, i, an->words, 0x1ffff000u, 0x1f801000u)) < an->words; ++i) {
+        const uint32_t w = load(image->bytes + 4u * i), segment = w >> 29, pc = image_pc(image, 4u * i);
+        if ((segment != 4u && segment != 5u && segment) || !cd_register(w & 0x1fffffffu) || find_func(an, pc) >= 0) continue;
+        uint32_t lo = pc;
+        while (lo - image->base >= 4u && register_at(image, lo - 4u) - 0x1f801000u < 0x1000u) lo -= 4u;   /* the words before it, too */
+        t->at[t->count].lo = lo; t->at[t->count].hi = pc + 4u; t->at[t->count++].user = 0;
+        if (lo < t->lo) t->lo = lo;
+        if (pc + 4u > t->hi) t->hi = pc + 4u;
+    }
+    return i;
+}
+/* The code at pc uses the entry at a. The stream library that stays may: it selects the data before each dma_execute, which is
+ * hooked; with no transfer from the drive these writes do nothing. */
+static void hw_table_user(const struct analysis *an, struct hw_tables *t, uint32_t a, uint32_t pc) {
+    const int src = find_func(an, pc);
+    if (src >= 0 && (!an->ws->funcs[src].live || an->ws->funcs[src].keep)) return;
+    for (uint32_t j = 0; j < t->count; ++j) if (a >= t->at[j].lo && a < t->at[j].hi && !t->at[j].user) t->at[j].user = pc;
+}
+static void hw_users_by_lui(const struct analysis *an, struct hw_tables *t) {
+    for (uint32_t i = 0; (i = next_lui(an->image->bytes, i, an->words - 1u, t->lo, t->hi)) < an->words - 1u; ++i)
+        for (struct built b = built_from(i); next_built(an, &b); ) {
+            const uint32_t a = kseg0(b.address), rt = (b.word >> 16) & 31u, pc = image_pc(an->image, 4u * b.at);
+            if (b.op > 46u || a < t->lo || a >= t->hi || (b.reg == 28u && b.op < 10u)) continue;   /* the start-up code sets $gp */
+            /* What counts is an address into the table, which may be indexed, and a load or store of an entry for the drive. Tables
+             * with the registers of others, too (libpress: DMA, MDEC), are read directly for those. */
+            const uint32_t entry = a & 3u ? 0 : register_at(an->image, a);
+            if (b.op >= 32u && !((b.op == 35u || b.op == 43u) && cd_register(entry))) continue;
+            if (b.op == 9u && numbers(an->image, an->words, b.at, rt)) continue;
+            if (b.op == 35u && request_register(entry) && only_clears(an->image, an->words, b.at, rt)) continue;
+            if (!in_check(pc)) hw_table_user(an, t, a, pc);
+        }
+}
+/* The same through $gp, where a library built for small data has its tables: it loads an entry (lw rt,offset(gp)) and soon
+ * accesses 0(rt). Other code may use $gp for its own ends. */
+static void hw_users_by_gp(const struct analysis *an, struct hw_tables *t, uint32_t gp) {
+    const pv2_image *const image = an->image;
+    if (!gp || gp - 0x8000u >= t->hi || gp + 0x8000u <= t->lo) return;
+    for (uint32_t i = 0; (i = next_word(image->bytes, i, an->words, 0xffe00003u, 0x8f800000u)) < an->words; ++i) {
+        const uint32_t v = load(image->bytes + 4u * i), rt = (v >> 16) & 31u, a = gp + (uint32_t)(int32_t)(int16_t)(v & 0xffffu);
+        if (a < t->lo || a >= t->hi || a & 3u || !cd_register(register_at(image, a))) continue;
+        if (request_register(register_at(image, a)) && only_clears(image, an->words, i, rt)) continue;
+        for (uint32_t m = i + 1u; m < an->words && m <= i + 8u; ++m) {
+            const uint32_t x = load(image->bytes + 4u * m);
+            if (x >> 31 && ((x >> 21) & 31u) == rt && !(x & 0xffffu)) { hw_table_user(an, t, a, image_pc(image, 4u * i)); break; }
+            if (writes_reg(x, rt)) break;
+        }
+    }
+}
+static int judge_hw_tables(const struct analysis *an) {
+    struct hw_tables t;
+    uint32_t gp = NO_GP;
+    for (uint32_t next = 0; next < an->words; ) {
+        next = find_hw_tables(an, next, &t);
+        if (!t.count) break;
+        if (gp == NO_GP) gp = gp_value(an->image, an->words);
+        hw_users_by_lui(an, &t);
+        hw_users_by_gp(an, &t, gp);
+        for (uint32_t j = 0; j < t.count; ++j) if (t.at[j].user) return custom_cd(an->out, t.at[j].user);
+    }
+    return 0;
+}
+
+/* Step 6: what is dead: the code, then the data that only such code uses. */
+static void dead_code(const struct analysis *an) {
+    const struct pv2_layout_func *f = an->ws->funcs, *const end = f + an->n;
+    while (f < end) {
+        if (!is_dead(f)) { ++f; continue; }
+        const uint32_t start = f->start;
+        uint32_t stop;
+        do stop = f++->end; while (f < end && is_dead(f) && f->start == stop);
+        add_range(an->out, start, stop);
+    }
+}
+
+/* unnamed: also with the functions between the known ones that have no name (add_unnamed). */
 static void layout(const pv2_image *image, const struct pv2_libcd_workspace *dws,
                    const struct pv2_libcd_result *detected,
                    const uint8_t hooked_names[PV2_LIBCD_NAMES], const int unnamed,
                    struct pv2_layout_workspace *ws, struct pv2_layout_result *out) {
-    uint32_t i, j, n = 0, words, at;
-    int changed;
     out->status = PV2_LAYOUT_BAD_ARGUMENT;
     out->detail_name = out->detail_pc = 0;
     out->func_count = out->ref_count = out->call_count = out->live_count = 0;
@@ -394,443 +792,15 @@ static void layout(const pv2_image *image, const struct pv2_libcd_workspace *dws
         (image->base & 3u) || (image->size & 3u) || image->size > UINT32_MAX - image->base)
         return;
     if (detected->status != PV2_LIBCD_OK) { out->status = PV2_LAYOUT_DETECT_FAILED; return; }
-    words = image_stored(image) / 4u;
-    find_check(image, words);
-
-    /* 1. Function list from accepted bodies. A conflicted name is still a
-     * known libcd body; it can never be hooked but may be dead. Several copies
-     * of a function (libcd linked twice; libds has some of them) are all hooked,
-     * but the driver has one state: it must be there once. Identical
-     * ranges accepted under several names merge into one unhookable body. */
-    for (i = 0; i < detected->accepted_count; ++i) {
-        const struct pv2_libcd_accept *a = &dws->accepted[i];
-        struct pv2_layout_func f;
-        uint32_t k, merged = 0;
-        f.start = a->address; f.end = a->address + 4u * a->words; f.name = a->name;
-        const uint32_t copies = detected->count[a->name];
-        f.hooked = !hooked_names[a->name] || !copies || copies == UINT32_MAX ? 0 :
-                   driver_name(a->name) ? (copies == 1u ? DRIVER : 0) : copies == 1u || !plain_name(a->name) ? HOOKED : 0;
-        f.live = 0; f.taken = 0;
-        f.keep = !f.hooked && keep_name(a->name);
-        for (k = 0; k < n; ++k)
-            if (ws->funcs[k].start == f.start && ws->funcs[k].end == f.end) {
-                if (ws->funcs[k].name != f.name) ws->funcs[k].hooked = 0;
-                merged = 1;
-            }
-        if (merged) continue;
-        if (n >= PV2_LAYOUT_MAX_FUNCS) { fail(out, PV2_LAYOUT_OVERFLOW, 0, 0); return; }
-        /* insertion sort by start */
-        j = n;
-        while (j > 0 && ws->funcs[j - 1].start > f.start) { ws->funcs[j] = ws->funcs[j - 1]; --j; }
-        ws->funcs[j] = f;
-        ++n;
-    }
-    /* A body nested inside another (SDK versions label statics differently,
-     * e.g. StCdInterrupt2 inside 4.1+ CdRead2) merges into the outer body;
-     * references to the inner entry then count as interior references.
-     * Partial overlap is refused. */
-    for (i = 1; i < n; ) {
-        struct pv2_layout_func *prev = &ws->funcs[i - 1], *cur = &ws->funcs[i];
-        if (cur->start >= prev->end) { ++i; continue; }
-        if (cur->end <= prev->end || cur->start == prev->start) {
-            if (cur->end > prev->end) { prev->end = cur->end; prev->hooked = 0; }
-            if (cur->start == prev->start && cur->name != prev->name) prev->hooked = 0;
-            for (j = i; j + 1u < n; ++j) ws->funcs[j] = ws->funcs[j + 1u];
-            --n;
-            continue;
-        }
-        fail(out, PV2_LAYOUT_OVERLAP, cur->name, cur->start); return;
-    }
-    if (unnamed) n = add_unnamed(image, ws, n);
-    out->func_count = n;
-
-    /* 2. Reference scan. at: the first function that ends after pc. */
-    const uint32_t libcd_lo = n ? ws->funcs[0].start : 0, libcd_end = n ? ws->funcs[n - 1u].end : 0;
-    for (i = 0, at = 0; i < words; ++i) {
-        uint32_t pc = image_pc(image, 4u * i);
-        while (at < n && ws->funcs[at].end <= pc) ++at;
-        if (at == n || pc < ws->funcs[at].start) {   /* up to the next function, or word that matters */
-            uint32_t to = at == n ? words : (uint32_t)(image_at(image, ws->funcs[at].start) - image->bytes) / 4u;
-            i = (uint32_t)(next_reference(image->bytes + 4u * i, image->bytes + 4u * to, libcd_lo, libcd_end) - image->bytes) / 4u;
-            if (i == words) break;
-            pc = image_pc(image, 4u * i);
-        }
-        uint32_t w = load(image->bytes + 4u * i), op = w >> 26;
-        int src = at < n && ws->funcs[at].start <= pc ? (int)at : -1, dst;
-        unsigned rt = (w >> 16) & 31u;
-        /* Raw literal words: exact KSEG0 RAM only. KSEG1 (0xa0...) and
-         * mirror (0x802...-0x807...) words collide with common sb/lb
-         * encodings and are only meaningful as code-built addresses.
-         * Word-aligned only: libcd bodies hold instructions, not byte
-         * data, and an unaligned word cannot be a code pointer (an odd
-         * data constant such as 0x8005405d made CD_cw live in 20 EXEs). */
-        uint32_t lit = (w >= 0x80000000u && w < 0x80200000u && !(w & 3u)) ? w : 0;
-        unsigned lkind = PV2_REF_LITERAL;
-        /* KUSEG image: a word 0x00010000-0x001fffff is also a common
-         * instruction (SPECIAL with rs = 0: sll rd,rt,sa ...). Inside a libcd
-         * body it is one (no literal pools in Psy-Q code); elsewhere it is a
-         * KUSEG literal, judged like a deferred table literal even when it
-         * points at a hooked function (see step 3). */
-        if (kuseg_image && w >= 0x00010000u && w < 0x00200000u && !(w & 3u)) {
-            lit = src < 0 ? 0x80000000u | w : 0;
-            /* a pointer only if it can have a symbol there: nobody but libcd knows its inner functions */
-            if (unnamed && lit && (dst = find_func(ws, n, lit)) >= 0 && ws->funcs[dst].name != UNNAMED && inner_name(ws->funcs[dst].name)) lit = 0;
-            /* ... and one further in is part of a jump table: beside another one (sll v0,v0,2 is 0x21080, hundreds of times: Sol Divide) */
-            if (lit && (dst = find_func(ws, n, lit)) >= 0 && lit != ws->funcs[dst].start &&
-                (!i || i + 1u == words || (load(image->bytes + 4u * i - 4u) - w + 4096u > 8192u && load(image->bytes + 4u * i + 4u) - w + 4096u > 8192u))) lit = 0;
-            lkind = PV2_REF_KUSEG_LITERAL;
-        }
-        if (lit && (dst = find_func(ws, n, lit)) >= 0 && dst != src) {
-            if (!add_ref(ws, out, pc, lit, src, dst, lkind)) goto overflow;
-            /* Actua Pool looks for its files at the start and then puts a table there: a pointer to it alone, not one of
-             * a list of functions (Castlevania) */
-            if (i && ws->funcs[dst].name == PV2_LIBCD_CdSearchFile && load(image->bytes + 4u * (i - 1u)) >> 24 != 0x80u) ws->funcs[dst].taken = 1;
-        }
-        if (op == 2u || op == 3u) {
-            uint32_t t = ((pc + 4u) & 0xf0000000u) | ((w & 0x03ffffffu) << 2);
-            /* Linked code jumps to exact KSEG0 RAM; a target in a mirror
-             * (0x802...-0x807...) is data that decodes as J/JAL. */
-            if (t < 0x80200000u && (dst = find_func(ws, n, kseg0(t))) >= 0 && !(unnamed && src < 0 && among_data(image, words, i)) &&
-                /* outside libcd, only a function's entry has a symbol: a
-                 * J/JAL to an interior address there is data, too */
-                (src >= 0 || kseg0(t) == ws->funcs[dst].start))
-                if (!add_ref(ws, out, pc, kseg0(t), src, dst, op)) goto overflow;
-        } else if (op == 4u || op == 5u || ((op == 6u || op == 7u) && rt == 0) ||
-                   (op == 1u && (rt == 0 || rt == 1 || rt == 16 || rt == 17))) {
-            uint32_t t = pc + 4u + ((uint32_t)(int32_t)(int16_t)(w & 0xffffu) << 2);
-            /* A PC-relative branch never crosses object files (Psy-Q has no
-             * external PC16 relocation): one from outside libcd into a libcd
-             * function is data that decodes as a branch (graphics, tables). */
-            if (src >= 0 && (dst = find_func(ws, n, kseg0(t))) >= 0)
-                if (!add_ref(ws, out, pc, kseg0(t), src, dst, PV2_REF_BRANCH)) goto overflow;
-        } else if (op == 15u && rt &&
-                   (lui_reaches(w, 0x1f8010b0u, 0x1f801804u) || (n && lui_reaches(w, ws->funcs[0].start, ws->funcs[n - 1u].end)))) {
-            /* LUI rt, hi: follow consumers of rt until it is overwritten or
-             * the window closes. */
-            uint32_t hi = (w & 0xffffu) << 16, left = 32u;
-            for (uint32_t k = i; left-- && (k = follow(image, words, i, k, rt)) < words;) {
-                uint32_t v = load(image->bytes + 4u * k), vop = v >> 26;
-                if (((v >> 21) & 31u) == rt &&
-                    (vop == 8u || vop == 9u || vop == 13u || (vop >= 32u && vop <= 46u) ||
-                     vop == 50u || vop == 58u)) {
-                    uint32_t a = vop == 13u ? (hi | (v & 0xffffu))
-                                            : hi + (uint32_t)(int32_t)(int16_t)(v & 0xffffu);
-                    uint32_t ka = kseg0(a), phys = a & 0x1fffffffu;
-                    /* Custom CD driver: CD controller (1F801800-3) or DMA3
-                     * (1F8010B0-BF) addressed from code outside libcd. */
-                    if (cd_register(phys) && !in_check(image_pc(image, 4u * k)) && !(v >> 26 == 40u && !((v >> 16) & 31u) && request_register(phys))) {
-                        const int in = find_func(ws, n, image_pc(image, 4u * k));
-                        if (in < 0) {
-                            fail(out, PV2_LAYOUT_CUSTOM_CD, 0xffffffffu, image_pc(image, 4u * k));
-                            return;
-                        }
-                        if (ws->funcs[in].name == UNNAMED) ws->funcs[in].taken = CUSTOM;   /* step 5 */
-                    }
-                    /* (An odd address is a number: 0x20943, what the movie library writes to the bus controller. Sol Divide lies there.) */
-                    if (!(ka & 3u) && (dst = find_func(ws, n, ka)) >= 0) {
-                        int csrc = find_func(ws, n, image_pc(image, 4u * k));
-                        /* Outside libcd only an entry has a symbol, as for
-                         * J/JAL above. An address further in is a number (a
-                         * factor such as 0x80020009; 0x7efe8 in a KUSEG image)
-                         * or a table's address less the smallest index; or the
-                         * game changes the function there: it may stay
-                         * replaced or dead, but its place is not free. The
-                         * same with the start of one that only its own file
-                         * can name: the end of the code before it (a loop
-                         * copies a BIOS patch up to there: Ninja), and with
-                         * a store: no call (Rescue Shot clears 0x1910c). */
-                        if (csrc < 0 && (ka != ws->funcs[dst].start ||
-                                         (unnamed && (static_name(ws->funcs[dst].name) || (vop >= 40u && vop <= 46u))))) {
-                            if (!(vop >= 32u && vop <= 38u) && !(kuseg_image && a < 0x00200000u))
-                                ws->funcs[dst].taken = 1;
-                        } else if (!add_ref(ws, out, image_pc(image, 4u * k), ka, csrc, dst, PV2_REF_ADDR))
-                            goto overflow;
-                    }
-                }
-                if (writes_reg(v, rt)) break;
-            }
-        }
-    }
-
-    for (i = 0; i < n; ++i) if (ws->funcs[i].keep) ws->funcs[i].live = 1;   /* stream library roots */
-    /* 3. Liveness to a fixpoint. A literal pointer located outside libcd code
-     * is deferred: it is ignored only if it belongs to a run of such
-     * pointers ("table") whose every code-built reference comes from dead
-     * libcd functions, and at least one such reference exists. */
-    for (i = 0; i < out->ref_count; ++i) {
-        struct pv2_layout_ref *r = &ws->refs[i];
-        if ((r->kind == PV2_REF_LITERAL && r->src < 0 && ws->funcs[r->dst].hooked != HOOKED) || r->kind == PV2_REF_KUSEG_LITERAL)
-            r->deferred = 1;
-    }
-    do {
-        changed = 0;
-        for (i = 0; i < out->ref_count; ++i) {
-            struct pv2_layout_ref *r = &ws->refs[i];
-            struct pv2_layout_func *d = &ws->funcs[r->dst];
-            if (r->src >= 0 && !ws->funcs[r->src].live) continue;
-            if (d->hooked == DRIVER && !r->deferred) {
-                if ((r->kind == PV2_REF_J || r->kind == PV2_REF_JAL) && r->to == d->start) d->hooked = HOOKED;
-                else d->hooked = 0;   /* used in another way: must stay, step 5 judges */
-                changed = 1;
-            }
-            if (d->hooked) continue;               /* judged after the fixpoint */
-            if (r->deferred) continue;
-            if (!d->live) { d->live = 1; changed = 1; }
-        }
-        if (!changed) {
-            /* Re-examine deferred table literals against current liveness.
-             * A table is a maximal run of adjacent deferred literal words;
-             * tables are disjoint, and clearing one never changes another's
-             * extent, so each is judged once per round. Up to TABLES tables
-             * share one scan of the image for code-built references (the
-             * scan is the cost: ~1 s per scan for a 1 MB EXE on the PS1). */
-            enum { TABLES = 16 };
-            uint32_t t_lo[TABLES], t_hi[TABLES], t_dead[TABLES], t_live[TABLES], nt, k, m;
-            for (;;) {
-                nt = 0;
-                for (i = 0; i < out->ref_count && nt < TABLES; ++i) {
-                    struct pv2_layout_ref *r = &ws->refs[i];
-                    uint32_t lo, hi;
-                    if (r->deferred != 1u) continue;   /* 2: judged this round */
-                    lo = hi = r->pc;
-                    for (k = 0; k < out->ref_count; ++k) {
-                        if (!ws->refs[k].deferred) continue;
-                        if (ws->refs[k].pc == lo - 4u) { lo -= 4u; k = (uint32_t)-1; }
-                    }
-                    for (k = 0; k < out->ref_count; ++k) {
-                        if (!ws->refs[k].deferred) continue;
-                        if (ws->refs[k].pc == hi + 4u) { hi += 4u; k = (uint32_t)-1; }
-                    }
-                    hi += 4u;
-                    for (k = 0; k < out->ref_count; ++k)
-                        if (ws->refs[k].deferred && ws->refs[k].pc >= lo && ws->refs[k].pc < hi) ws->refs[k].deferred = 2u;
-                    t_lo[nt] = lo; t_hi[nt] = hi; t_dead[nt] = t_live[nt] = 0; ++nt;
-                }
-                if (!nt) break;
-                /* code-built references to the tables from anywhere */
-                uint32_t all_lo = t_lo[0], all_hi = t_hi[0];
-                for (j = 1; j < nt; ++j) {
-                    if (t_lo[j] < all_lo) all_lo = t_lo[j];
-                    if (t_hi[j] > all_hi) all_hi = t_hi[j];
-                }
-                for (k = 0; (k = next_lui(image->bytes, k, words - 1u, all_lo, all_hi)) < words - 1u; ++k) {
-                    uint32_t w = load(image->bytes + 4u * k);
-                    unsigned reg = (w >> 16) & 31u;
-                    uint32_t left = 32u;
-                    for (m = k; left-- && (m = follow(image, words, k, m, reg)) < words;) {
-                        uint32_t v = load(image->bytes + 4u * m), vop = v >> 26;
-                        if (((v >> 21) & 31u) == reg &&
-                            (vop == 8u || vop == 9u || vop == 13u || (vop >= 32u && vop <= 46u))) {
-                            uint32_t a = kseg0(vop == 13u ? (((w & 0xffffu) << 16) | (v & 0xffffu))
-                                                         : ((w & 0xffffu) << 16) +
-                                                           (uint32_t)(int32_t)(int16_t)(v & 0xffffu));
-                            for (j = 0; j < nt; ++j) {
-                                if (a < t_lo[j] || a >= t_hi[j]) continue;
-                                int s = find_func(ws, n, image_pc(image, 4u * m));
-                                if (s >= 0 && !ws->funcs[s].live) ++t_dead[j]; else ++t_live[j];
-                                break;
-                            }
-                        }
-                        if (writes_reg(v, reg)) break;
-                    }
-                }
-                for (j = 0; j < nt; ++j) {
-                    if (!(t_live[j] || !t_dead[j])) continue;
-                    /* No visible user and only interior targets: data that
-                     * happens to hold code addresses. An interior address is
-                     * only a jump-table entry, and a jump table's owner
-                     * builds the table address in code (seen above); only
-                     * entries (function pointers) can be used invisibly.
-                     * Second pass: the entries of functions a program has no
-                     * name for do not count (one word in 1 MB of pictures is
-                     * enough), and one or two interior addresses are numbers
-                     * even where code reads them: no jump table is so short. */
-                    if ((!t_live[j] && !t_dead[j]) || (unnamed && t_hi[j] - t_lo[j] < 12u)) {
-                        int entry = 0;
-                        for (k = 0; k < out->ref_count && !entry; ++k)
-                            if (ws->refs[k].deferred && ws->refs[k].pc >= t_lo[j] && ws->refs[k].pc < t_hi[j] &&
-                                ws->refs[k].to == ws->funcs[ws->refs[k].dst].start &&
-                                (!unnamed || t_live[j] || ws->funcs[ws->refs[k].dst].name == UNNAMED || !inner_name(ws->funcs[ws->refs[k].dst].name)))
-                                entry = 1;
-                        if (!entry) continue;
-                    }
-                    /* Table may be used by live code (or its users are not
-                     * visible): its targets stay reachable. */
-                    for (k = 0; k < out->ref_count; ++k)
-                        if (ws->refs[k].deferred && ws->refs[k].pc >= t_lo[j] && ws->refs[k].pc < t_hi[j])
-                            ws->refs[k].deferred = 0;
-                    changed = 1;
-                }
-            }
-            for (i = 0; i < out->ref_count; ++i) if (ws->refs[i].deferred) ws->refs[i].deferred = 1u;
-        }
-    } while (changed);
-
-    /* 4. Judge references to hooked functions and collect call sites. */
-    for (i = 0; i < out->ref_count; ++i) {
-        const struct pv2_layout_ref *r = &ws->refs[i];
-        const struct pv2_layout_func *d = &ws->funcs[r->dst];
-        if (r->src >= 0 && !ws->funcs[r->src].live) continue;
-        if (d->hooked != HOOKED) continue;
-        if (r->deferred) continue;   /* KUSEG literal in a table proven dead / unused */
-        if ((r->kind == PV2_REF_J || r->kind == PV2_REF_JAL) && r->to == d->start) {
-            if (out->call_count >= PV2_LAYOUT_MAX_CALLS) goto overflow;
-            out->calls[out->call_count++] = (struct pv2_layout_call){(r->pc & 0x1fffffu) >> 2,
-                r->src < 0 && among_data(image, words, (uint32_t)(image_at(image, r->pc) - image->bytes) / 4u), d->name & 0xfffu};
-            continue;
-        }
-        /* An address of a hooked function's entry (function pointer, e.g. a
-         * callback table): the launcher keeps every replaced function's
-         * first 8 bytes as "j <hook>" (entry jumps), so such a pointer
-         * reaches the replacement. Interior references still refuse. */
-        if (r->to == d->start && r->kind != PV2_REF_J && r->kind != PV2_REF_JAL) continue;
-        /* A word outside libcd with an address further in: a number, or the
-         * function's own jump table, as in step 2. */
-        if (r->kind == PV2_REF_LITERAL && r->src < 0) continue;
-        fail(out, PV2_LAYOUT_HOOKED_REFERENCE, d->name, r->pc);
-        return;
-    }
-    /* Ignored deferred literals that still point at a table proven dead. */
-    for (i = 0; i < out->ref_count; ++i)
-        if (ws->refs[i].deferred) ++out->ignored_tables;
-
-    /* 5. Live functions must be supported; a referenced hooked name that is
-     * not unique cannot be hooked. */
-    for (i = 0; i < n; ++i) {
-        const struct pv2_layout_func *f = &ws->funcs[i];
-        if (f->hooked == HOOKED) {
-            if (out->hooked_count >= PV2_LAYOUT_MAX_HOOKED) goto overflow;
-            out->hooked[out->hooked_count++] = (struct pv2_layout_call){(f->start & 0x1fffffu) >> 2, 0, f->name & 0xfffu};
-        }
-        if (!f->live) continue;
-        ++out->live_count;
-        if (f->name == UNNAMED) {   /* like the game's own code */
-            if (f->taken != CUSTOM) continue;
-            fail(out, PV2_LAYOUT_CUSTOM_CD, 0xffffffffu, f->start); return;
-        }
-        if (!f->hooked && detected->count[f->name] > 1 && plain_name(f->name)) continue;
-        if (file_name(f->name) && !touches_io(image, f)) continue;
-        if (hooked_names[f->name] && detected->count[f->name] != 1) {
-            fail(out, PV2_LAYOUT_AMBIGUOUS_HOOK, f->name, f->start); return;
-        }
-        if (f->keep ? touches_io(image, f) : !transparent(image, ws, n, f)) {
-            fail(out, PV2_LAYOUT_LIVE_UNSUPPORTED, f->name, f->start);
-            return;
-        }
-    }
-
-    out->sure_hooked = out->hooked_count;
-    for (i = 0; i < n; ++i)
-        if (ws->funcs[i].hooked == DRIVER && outside_name(ws->funcs[i].name) && out->hooked_count < PV2_LAYOUT_MAX_HOOKED)
-            out->hooked[out->hooked_count++] = (struct pv2_layout_call){(ws->funcs[i].start & 0x1fffffu) >> 2, 0, ws->funcs[i].name & 0xfffu};
-
-    /* 5b. CD hardware pointer tables (literal 1F801800-3 / DMA3 1F8010B0-BF
-     * words, any KSEG alias) may only be addressed by replaced libcd code.
-     * A table addressed from anywhere else means an unrecognised CD driver
-     * (e.g. an undetected libcd variant) that our hooks cannot serve. */
-    /* Up to HW_TABLES ranges (in image order) share one scan of the image;
-     * the first range with a bad reference reports its first one, as if each
-     * range had its own scan (~50 such words per game: one scan each made
-     * this step ~45 s of a 1 MB EXE's layout on the PS1). */
-    {
-        enum { HW_TABLES = 64 };
-        uint32_t h_lo[HW_TABLES], h_hi[HW_TABLES], h_fail[HW_TABLES], nh, k, m, next = 0, gp = NO_GP;
-        while (next < words) {
-            uint32_t span_lo = 0xffffffffu, span_hi = 0;
-            nh = 0;
-            for (i = next; nh < HW_TABLES && (i = next_word(image->bytes, i, words, 0x1ffff000u, 0x1f801000u)) < words; ++i) {
-                uint32_t w = load(image->bytes + 4u * i), phys = w & 0x1fffffffu, lo, hi;
-                if (!((w >> 29) == 4u || (w >> 29) == 5u || (w >> 29) == 0u)) continue;
-                if (!cd_register(phys)) continue;
-                if (find_func(ws, n, image_pc(image, 4u * i)) >= 0) continue;   /* inside code we replace */
-                lo = image_pc(image, 4u * i);
-                hi = lo + 4u;
-                while (lo - image->base >= 4u) {   /* extend over neighbouring words: the table */
-                    uint32_t v = load(image_at(image, lo - 4u)) & 0x1fffffffu;
-                    if (v < 0x1f801000u || v >= 0x1f802000u) break;
-                    lo -= 4u;
-                }
-                h_lo[nh] = lo; h_hi[nh] = hi; h_fail[nh] = 0; ++nh;
-                if (lo < span_lo) span_lo = lo;
-                if (hi > span_hi) span_hi = hi;
-            }
-            next = i;
-            if (!nh) break;
-            for (k = 0; (k = next_lui(image->bytes, k, words - 1u, span_lo, span_hi)) < words - 1u; ++k) {
-                uint32_t lw = load(image->bytes + 4u * k);
-                unsigned reg = (lw >> 16) & 31u;
-                uint32_t left = 32u;
-                for (m = k; left-- && (m = follow(image, words, k, m, reg)) < words;) {
-                    uint32_t v = load(image->bytes + 4u * m), vop = v >> 26;
-                    if (((v >> 21) & 31u) == reg && !(reg == 28u && (vop == 8u || vop == 9u)) &&   /* the start-up code sets $gp */
-                        (vop == 8u || vop == 9u || vop == 13u || (vop >= 32u && vop <= 46u))) {
-                        uint32_t a = vop == 13u ? (((lw & 0xffffu) << 16) | (v & 0xffffu))
-                                                : ((lw & 0xffffu) << 16) + (uint32_t)(int32_t)(int16_t)(v & 0xffffu);
-                        /* Counts: forming an address into the table (it may be
-                         * indexed), or a direct load/store of a CD / DMA3 entry.
-                         * Shared register tables (libpress: DMA0-3, MDEC, DPCR)
-                         * are read directly for their other entries. */
-                        uint32_t ka = kseg0(a);
-                        if (ka >= span_lo && ka < span_hi) {
-                            uint32_t entry = ka & 3u ? 0 : load(image_at(image, ka)) & 0x1fffffffu;
-                            int src = -2;
-                            if (!(vop == 8u || vop == 9u || vop == 13u ||
-                                  ((vop == 35u || vop == 43u) && cd_register(entry))))   /* a pointer is a word */
-                                goto next_m;
-                            if (vop == 9u && numbers(image, words, m, (v >> 16) & 31u)) goto next_m;
-                            if (vop == 35u && request_register(entry) && only_clears(image, words, m, (v >> 16) & 31u)) goto next_m;
-                            for (j = 0; j < nh; ++j) {
-                                if (ka < h_lo[j] || ka >= h_hi[j] || h_fail[j]) continue;
-                                if (src == -2) src = find_func(ws, n, image_pc(image, 4u * m));
-                                /* the kept stream library selects / requests data on
-                                 * the CD controller before each (hooked) dma_execute;
-                                 * with no CD transfer those writes do nothing */
-                                if ((src < 0 && !in_check(image_pc(image, 4u * m))) || (src >= 0 && ws->funcs[src].live && !ws->funcs[src].keep))
-                                    h_fail[j] = image_pc(image, 4u * m);
-                            }
-                        }
-                    }
-                next_m:
-                    if (writes_reg(v, reg)) break;
-                }
-            }
-            /* The same through $gp, where a library built for small data has its tables: it loads an
-             * entry (lw rt,offset(gp)) and soon accesses 0(rt). Other code may use $gp for its own ends. */
-            if (gp == NO_GP) gp = gp_value(image, words);
-            if (gp && gp - 0x8000u < span_hi && gp + 0x8000u > span_lo)
-                for (k = 0; (k = next_word(image->bytes, k, words, 0xffe00003u, 0x8f800000u)) < words; ++k) {
-                    uint32_t v = load(image->bytes + 4u * k), ka = gp + (uint32_t)(int32_t)(int16_t)(v & 0xffffu), used = 0;
-                    if (ka < span_lo || ka >= span_hi || ka & 3u || !cd_register(load(image_at(image, ka)) & 0x1fffffffu)) continue;
-                    int src = find_func(ws, n, image_pc(image, 4u * k));
-                    if (src >= 0 && (!ws->funcs[src].live || ws->funcs[src].keep)) continue;
-                    if (request_register(load(image_at(image, ka)) & 0x1fffffffu) && only_clears(image, words, k, (v >> 16) & 31u)) continue;
-                    for (m = k + 1u; m < words && m <= k + 8u && !used; ++m) {
-                        uint32_t x = load(image->bytes + 4u * m);
-                        used = x >> 31 && ((x >> 21) & 31u) == ((v >> 16) & 31u) && !(x & 0xffffu);
-                        if (writes_reg(x, (v >> 16) & 31u)) break;
-                    }
-                    for (j = 0; j < nh && used; ++j)
-                        if (ka >= h_lo[j] && ka < h_hi[j] && !h_fail[j]) h_fail[j] = image_pc(image, 4u * k);
-                }
-            for (j = 0; j < nh; ++j)
-                if (h_fail[j]) { fail(out, PV2_LAYOUT_CUSTOM_CD, 0xffffffffu, h_fail[j]); return; }
-        }
-    }
-
-    /* 6. What is dead: the ranges of code, then the data that only such code uses. */
-    for (i = 0; i < n; ) {
-        uint32_t start = ws->funcs[i].start, end = ws->funcs[i].end;
-        if (!is_dead(&ws->funcs[i])) { ++i; continue; }
-        j = i + 1u;
-        while (j < n && is_dead(&ws->funcs[j]) && ws->funcs[j].start == end) { end = ws->funcs[j].end; ++j; }
-        add_range(out, start, end);
-        i = j;
-    }
-    dead_data(image, words, ws, n, out);
+    struct analysis an = {.image = image, .words = image_stored(image) / 4u, .detected = detected, .hooked_names = hooked_names,
+                          .unnamed = unnamed, .ws = ws, .out = out};
+    find_check(image, an.words);
+    if (collect_functions(&an, dws->accepted) || scan_references(&an)) return;
+    find_live(&an);
+    if (collect_calls(&an) || judge_live(&an) || judge_hw_tables(&an)) return;
+    dead_code(&an);
+    dead_data(&an);
     out->status = PV2_LAYOUT_OK;
-    return;
-overflow:
-    fail(out, PV2_LAYOUT_OVERFLOW, 0, 0);
 }
 
 void pv2_libcd_layout(const pv2_image *image, const struct pv2_libcd_workspace *dws,

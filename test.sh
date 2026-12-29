@@ -95,7 +95,7 @@ cc -std=c11 -Wall -Wextra -Werror -Wno-parentheses -fsanitize=address,undefined 
 "$work/test_program_crc"
 # Sums of a program that are kept outside it.
 sed -n -e '/^#define WORD_SUM/,/^enum { SPARE_WORD/p' -e '/^static struct extent boot_file/p' -e '/^static uint8_t \*program_sector/,/^}/p' -e '/^static .*uint32_t byte_sum/,/^}/p' $P/launcher/pack.c > "$work/program_sum.inc"
-sed -n -e '/^static .*uint32_t file_sum/,/^}/p' -e '/^static .*uint32_t sum_elsewhere/,/^}/p' -e '/^static .*void renew/,/^}/p' $P/launcher/pack.c >> "$work/program_sum.inc"
+sed -n -e '/^static .*uint32_t file_sum/,/^}/p' -e '/^static .*uint32_t sum_elsewhere/,/^}/p' -e '/^static .*void renew(/,/^}/p' $P/launcher/pack.c >> "$work/program_sum.inc"
 cc -std=c11 -Wall -Wextra -Werror -Wno-parentheses -fsanitize=address,undefined -g -I"$work" $P/tests/test_program_sum.c -o "$work/test_program_sum"
 "$work/test_program_sum"
 # File read path and the ABORT it may owe, against a model of the card.

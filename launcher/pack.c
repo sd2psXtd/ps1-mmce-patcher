@@ -695,201 +695,250 @@ static uint32_t pack_wrapper(uint8_t fd, uint32_t m, struct pv2_redirect_entry *
     if (write_all(fd, buf, 3u * 2048u)) die("PACK WRITE FAILED");
     return pack_off + 3u * 2048u;
 }
+/* The program that is being packed: the file in memory from its header on, and where the pack has got to. */
+struct packing {
+    uint8_t fd; uint32_t m, index, end;   /* its number, its redirect entry, the end of the pack */
+    struct pv2_redirect_entry *e;
+    uint8_t *buf; uint32_t sectors, of_file; struct pv2_range hole;   /* of what is analysed, of the file; load_program */
+    uint32_t base, bytes;                 /* its text. KUSEG programs are analysed at their KSEG0 alias, the pack keeps the header */
+    int kuseg, truncated, boot, first, packed;   /* packed: unpacks itself, this is what was inside */
+    uint8_t *record;                      /* behind the text: what goes into the pack after its sectors */
+    /* Sums: elsewhere: sum_elsewhere, which was `was`; summed: text_sum in the last word of the text; crc: in its header, or (crc16) at its end */
+    uint32_t elsewhere, was; int summed, crc; uint32_t crc16;
+};
+/* The word so many bytes before the end of the text. */
+static uint8_t *text_word(const struct packing *k, uint32_t before_end) {
+    const uint32_t at = 2048u + k->bytes - before_end;
+    return program_sector(k->buf, &k->hole, at / 2048u) + at % 2048u;
+}
+/* From its header, which is in buf. A file shorter than its header says (Jumping Flash! stages: the game reads the file, not t_size)
+ * is analysed as far as it goes; it may only be served unchanged (no libcd calls), never patched. The BIOS loads the boot EXE by its
+ * header, though, also past the end of the file (All Star Tennis '99): what follows is another file, which the game reads
+ * (Sitting Ducks), so it stays as it is. */
+static void measure(struct packing *k) {
+    const struct module *file = &modules[k->m];
+    const uint32_t to = le32(k->buf + 0x18);
+    uint32_t size = program_size((struct extent){file->lba, file->size});
+    k->base = pv2_kuseg_fold(to); k->kuseg = k->base != to;
+    k->bytes = le32(k->buf + 0x1c);
+    k->packed = size != file->size; k->boot = file->boot != 0; k->first = file->boot == BOOT_PACKED;
+    if (k->boot) size = 2048u + k->bytes;
+    k->truncated = k->bytes < 0x80200000u && 2048u + k->bytes > size + 2047u && size > 2048u;
+    if (k->truncated) k->bytes = (size - 2048u) & ~3u;
+    k->sectors = (2048u + k->bytes + 2047u) / 2048u; k->of_file = (file->size + 2047u) / 2048u;
+    if (2048u + k->bytes > size + 2047u) k->sectors = 0;   /* a header that is wrong */
+}
+/* The same file under another name. */
+static int packed_before(const struct packing *k) {
+    for (uint32_t i = 0; i < k->index; ++i) {
+        const uint32_t other = entry_module[i];
+        if (redirect.e[i].lba != modules[k->m].lba) continue;
+        *k->e = redirect.e[i]; k->e->name_hash = modules[k->m].hash;
+        for (uint32_t s = 0; s < PV2_SEGMENTS; ++s) module_seg[k->m][s] = module_seg[other][s];
+        module_forbid[k->m] = module_forbid[other];
+        return 1;
+    }
+    return 0;
+}
+/* The rest of the file. 0: it cannot be patched, and has no data in the pack. */
+static int load_module(struct packing *k) {
+    if (k->sectors && k->base >= PV2_PROGRAM_LOW && k->base < 0x80200000u && k->bytes <= 0x80200000u - k->base && !(k->bytes & 3u) && !(k->base & 3u) &&
+        !(k->packed && (!g.overlay || (k->bytes & 2047u))) && !load_program(k->e->lba, k->sectors, k->buf, &k->hole)) return 1;
+    if (k->first) die("BOOT EXE LAYOUT UNSUPPORTED");
+    k->e->count = k->of_file;
+    refuse_sectors(k->e);
+    message("MODULE HEADER"); warn(WARN_REFUSED);
+    return 0;
+}
+/* Which sums there are; `room` for sum_elsewhere, 0: none. */
+static void find_sums(struct packing *k, uint32_t *room) {
+    const uint32_t *header = (const uint32_t *)(const void *)k->buf;
+    const int whole = !k->packed && !(k->bytes & 2047u);   /* the text ends with the file */
+    if (g.overlay && whole && !k->boot && room) k->elsewhere = sum_elsewhere(k->e->lba, k->buf, &k->hole, k->sectors, room, &k->was);
+    if (k->elsewhere) message("PROGRAM WITH A SUM KEPT ELSEWHERE");
+    k->summed = raw_count && k->bytes > 4u && le32(text_word(k, 4)) == text_sum(k->buf, &k->hole, k->bytes);
+    if (whole && header[HEADER_CRC / 4u]) {
+        crc_begin(0);
+        k->crc = header[HEADER_CRC / 4u] == crc_words(~0u, header, HEADER_CRC) && header[TEXT_CRC / 4u] == text_crc(k->buf, &k->hole, k->bytes, 0);
+    }
+    if (raw_count && k->bytes > CRC16_TRAILER && le32(text_word(k, 12)) == 0x46435243u && le32(text_word(k, 4)) == text_crc(k->buf, &k->hole, k->bytes, 1)) {
+        k->crc16 = CRC16; k->crc = 1;
+    }
+    if (k->crc) message("PROGRAM WITH A CRC");
+}
+/* The sums again, now that the program is patched. */
+static void renew_sums(struct packing *k) {
+    const uint32_t words = k->elsewhere & WORD_SUM;
+    if (k->summed) wput32(text_word(k, 4), text_sum(k->buf, &k->hole, k->bytes));
+    if (k->elsewhere) k->was -= file_sum(k->buf, &k->hole, k->sectors, words);
+    if (words) wput32(k->buf + SPARE_WORD, k->was);
+    if (k->crc) wput32(k->crc16 ? text_word(k, 4) : k->buf + TEXT_CRC, text_crc(k->buf, &k->hole, k->bytes, k->crc16));
+}
+/* A module resident that does not fit its libcd area may use reclaimed kernel RAM and the high window, which the module starter fills.
+ * Staging (window, then kernel RAM) sits above the room the module's record needs after the text. */
+static struct pv2_target stage_module(struct packing *k) {
+    k->record = program_sector(k->buf, &k->hole, k->sectors);
+    const uint32_t room = STAGE_LIMIT - (uint32_t)(uintptr_t)k->record, all = HI_STAGE + K_STAGE;
+    const uint32_t record_room = room >= 2u * all + 2048u ? all + 2048u : RECORD_LEAST;
+    const uint32_t hi_bytes = room - record_room - K_STAGE < HI_STAGE ? room - record_room - K_STAGE : HI_STAGE;
+    uint8_t *const hi = k->record + record_room;
+    take_payload_room((struct pv2_range){(uint32_t)(uintptr_t)k->record, (uint32_t)(uintptr_t)hi + K_STAGE + hi_bytes});
+    find_sums(k, room >= START_PROGRAM ? (uint32_t *)(void *)k->record : 0);
+    for (uint32_t b = 0; b < K_STAGE + hi_bytes; ++b) hi[b] = 0;
+    return (struct pv2_target){
+        .base = k->base, .size = k->bytes, .hole_at = k->hole.end > k->hole.start ? (k->hole.start - 1u) * 2048u : 0, .hole = (k->hole.end - k->hole.start) * 2048u,
+        .data = k->buf + 2048, .module = 1, .first = k->first, .kuseg = k->kuseg, .index = (int)k->m, .boot = k->boot,
+        .entry = k->kuseg ? pv2_kuseg_fold(le32(k->buf + 0x10)) : le32(k->buf + 0x10), .hi_data = hi, .hi_bytes = hi_bytes, .record_room = record_room,
+        .inside = k->packed, .apart = !k->boot && !k->packed && apart_from_any(k->m), .image = k->index < PV2_IMAGES - 1u ? &head_buffer.image[k->index] : 0,
+        .summed = k->summed || k->crc || k->elsewhere};
+}
+/* A program without a header whose entry is a function (addiu sp,sp,-n): the boot program calls it, over a part of itself that has done
+ * its work, and goes on after it (Agent Armstrong's film player). */
+static int is_called(const struct packing *k, struct pv2_target *t) {
+    struct raw_program raw;
+    return !k->boot && !k->packed && t->entry - k->base < k->bytes && *(const uint32_t *)(const void *)at_target(t, t->entry) >> 15 == 0x4f7bu &&
+           find_raw(k->e->lba, &raw);
+}
+/* What patching the module has come to. 0: nobody reads it. */
+static int judge_module(struct packing *k, struct pv2_target *t, const char *why) {
+    if (why == NO_LIBCD_CALLS) {
+        message("MODULE UNCHANGED: NO LIBCD CALLS"); why = 0;
+        beside_count += !k->boot && !k->packed && (k->base >= boot_text.end || k->base + k->bytes <= boot_text.start);
+    } else if (k->truncated && !why) why = "MODULE SHORTER THAN ITS HEADER";
+    k->e->flags = 0;
+    if (!why) return 1;
+    message(why);
+    const struct pv2_program program = {t->data, t->base, t->size, t->entry, 1, t->kuseg, t->hole_at, t->hole};
+    if (k->packed || !pv2_overlay_entry(&program)) { warn(WARN_REFUSED); refuse_sectors(k->e); return 0; }
+    /* A module without start-up code (lui gp; addiu gp; j main) runs as a subroutine of the program that loaded it (BIOS Exec
+     * returns when main does). Unpatched it would drive the CD hardware; with its entry returning at once nothing of it runs
+     * and the caller just continues (typically: a video is skipped). */
+    warn(WARN_SKIPPED);
+    uint8_t *entry = at_target(t, t->entry);
+    wput32(entry, 0x03e00008u); wput32(entry + 4u, 0x00001021u);   /* jr ra; move v0,zero */
+    *t = (struct pv2_target){.index = t->index};   /* no resident */
+    return 1;
+}
+static void put(struct packing *k, const void *data, uint32_t bytes) {
+    if (write_all(k->fd, data, bytes)) die("PACK WRITE FAILED");
+    k->end += bytes;
+}
+/* The data of the runs from number `run` on. */
+static void put_runs(struct packing *k, uint32_t run) {
+    for (; run < run_count; ++run) {
+        const struct pack_run *r = &head_buffer.run[run];
+        if (r->data == NO_DATA) continue;
+        for (uint32_t s = (r->first & 0xffffffu) - k->e->lba, end = s + r->count, n; s < end; s += n) {
+            n = s >= k->hole.start && s < k->hole.end ? 1u : (s < k->hole.start && end > k->hole.start ? k->hole.start : end) - s;
+            put(k, program_sector(k->buf, &k->hole, s), n * 2048u);
+        }
+    }
+}
+/* The sector with the sum of this program in an archive's table; returns where in the pack the sum is. */
+static uint32_t put_table(struct packing *k, uint32_t table) {
+    const uint32_t at = k->end;
+    if (read_sectors(k->e->lba - 1u, 2048u, dir_buffer)) die("MODULE READ FAILED");
+    wput32(dir_buffer + table, le32(dir_buffer + table) - k->was);
+    add_run(k->e->lba - 1u, 1, HEAD_GROUP, at / 2048u);
+    put(k, dir_buffer, 2048u);
+    return at + table;
+}
+/* The record, `bytes` of it; then what a program that returns to this one brings back. The text of a packed program is part of it. */
+static void put_record(struct packing *k, struct pv2_target *t, uint32_t bytes) {
+    const uint32_t head = k->packed ? sizeof(struct pv2_module_record) : 0;
+    if (k->packed) {
+        put(k, k->record, head);
+        for (uint32_t s = 1; s < k->sectors; ++s) put(k, program_sector(k->buf, &k->hole, s), 2048u);
+    }
+    put(k, k->record + head, bytes - head);
+    if (!t->image || !t->image->at) return;
+    t->image->at = k->end;
+    for (uint32_t s = 0; s < PV2_SEGMENTS; ++s) if (t->image->seg[s].bytes) put(k, at_target(t, t->image->seg[s].to), t->image->seg[s].bytes);
+    for (uint32_t i = 0; i < 512u; ++i) ((uint32_t *)(void *)dir_buffer)[i] = 0;
+    put(k, dir_buffer, -k->end & 2047u);
+}
+/* The patched module into the pack: the sectors that patching changed (without an overlay: all), and its record. Later starts write into
+ * it: the start values, the starter's parameters, the sum of all that, for a shared resident its trampolines. */
+static void write_module(struct packing *k, struct pv2_target *t) {
+    enum { CONFIG, SESSION, STARTER, SUM };
+    struct pv2_redirect_entry *const e = k->e;
+    uint32_t at[4], block = 0, block_bytes = 0;   /* offsets in the file (module_file_off) */
+    if (t->shared) {
+        /* text only: its trampolines are filled in after the boot placement */
+        shared[k->index] = share_tmp;
+        ++shared_count;
+        block = module_file_off(t, share_tmp.block); block_bytes = SHARE_SLOT * SHARE_NAMES + 8u + SHARE_COMMON;
+        if (block_bytes > k->base + k->bytes - share_tmp.block) block_bytes = k->base + k->bytes - share_tmp.block;
+    }
+    /* With an overlay the text is read from the disc, through the window that no guard covers (ps1-mmce-disc.md): this module may be guarded. */
+    uint32_t tail = make_record(t, e, k->buf, g.overlay ? (e->lba + 0x80001u) * g.data_stride + g.data_offset : k->end + 2048u, k->bytes, k->record);
+    while (tail & 2047u) k->record[tail++] = 0;
+    if (t->by_name) e->flags |= MODULE_LOADS;
+    set_group(e);
+
+    at[CONFIG] = module_file_off(t, t->config_at); at[SESSION] = module_file_off(t, t->session_at);
+    at[STARTER] = t->starter_at ? 2048u + (t->starter_at - k->base) + PV2_STARTER_PARAMS : 0;
+    at[SUM] = k->summed || k->crc16 ? 2048u + k->bytes - 4u : k->crc ? TEXT_CRC : k->elsewhere & WORD_SUM ? SPARE_WORD : 0;
+    for (uint32_t s = 0; !k->packed && s < k->sectors; ++s) {
+        uint32_t sum[2];
+        sum_words(program_sector(k->buf, &k->hole, s), 2048u, sum);
+        sector_sum[s][0] = !g.overlay || sum[0] != sector_sum[s][0] || sum[1] != sector_sum[s][1];
+    }
+    mark(at[CONFIG], sizeof(struct mmce_config)); mark(at[SESSION], PV2_SESSION_BYTES); mark(at[STARTER], sizeof(struct pv2_starter_params));
+    mark(at[SUM], 4u); mark(block, block_bytes);
+    const uint32_t runs = run_count, table = k->elsewhere & ~WORD_SUM;
+    if (!k->packed) make_runs(k->index, k->sectors, k->end);
+    e->record = k->end + (table ? 2048u : 0);
+    for (uint32_t i = runs; i < run_count; ++i) if (head_buffer.run[i].data != NO_DATA) e->record += head_buffer.run[i].count * 2048u;
+    if (t->starter_at) starter_params((void *)at_target(t, t->starter_at + PV2_STARTER_PARAMS), e->record);
+    renew_sums(k);
+    put_runs(k, runs);
+    const uint32_t table_sum = table ? put_table(k, table) : 0;
+    put_record(k, t, tail);
+
+    if (t->shared) shared[k->index].file_off = pack_offset(e, block);
+    for (uint32_t i = 0; i < 4u; ++i) value_at[k->index][i] = pack_offset(e, at[i]);
+    if (table) value_at[k->index][SUM] = table_sum;
+    for (uint32_t i = 0; i < 3u; ++i)
+        value_behind[k->index][i] = k->crc && at[i] && !(at[i] & IN_RECORD) ? 2048u + k->bytes - at[i] - (k->crc16 ? CRC16_TRAILER : 0) + k->crc16 : k->elsewhere & WORD_SUM;
+}
 /* Read module m, patch it and append it to the pack at pack_off; returns the
  * new end of the pack. Its redirect entry stays refused (reads of it fail)
  * unless it can run patched, or needs no patch. 0: all modules again (REPACK). */
 static uint32_t pack_module(uint8_t fd, uint32_t m, uint32_t pack_off) {
-    uint8_t *buf = (uint8_t *)(uintptr_t)MODULE_SCRATCH;
-    /* KUSEG-linked modules (0x00010000-0x001fffff) are analysed at their KSEG0
-     * alias like the boot EXE; the pack keeps the header. */
-    uint32_t base = le32(buf + 0x18), tsize = le32(buf + 0x1c), total = 2048 + tsize;
-    const int kuseg = pv2_kuseg_fold(base) != base;
-    base = pv2_kuseg_fold(base);
-    /* A file shorter than its header's text (Jumping Flash! stages: the game
-     * reads the file, not t_size) is analysed as far as it goes; it may only
-     * be served unchanged (no libcd calls), never patched. The BIOS loads the boot
-     * EXE by its header, though, also past the end of the file (All Star Tennis '99):
-     * what follows is another file, which the game reads (Sitting Ducks), so it stays as it is. */
-    const struct extent file = {modules[m].lba, modules[m].size};
-    uint32_t size = program_size(file);
-    const int packed = size != file.size;
-    if (modules[m].boot) size = total;
-    const int truncated = tsize < 0x80200000u && total > size + 2047u && size > 2048u;
-    if (truncated) { tsize = (size - 2048u) & ~3u; total = 2048 + tsize; }
-    const uint32_t sectors = (total + 2047u) / 2048u, of_file = (file.size + 2047u) / 2048u, index = redirect.count++;
-    const int first = modules[m].boot == BOOT_PACKED;
-    struct pv2_range hole;
-    struct pv2_redirect_entry *e = &redirect.e[index];
-    entry_module[index] = (uint8_t)m;
-    for (uint32_t k = 0; k < 4; ++k) value_at[index][k] = 0;
-    hex_message(first ? "BOOT EXE PACKED, LBA " : modules[m].boot ? "BOOT EXE AGAIN AT LBA " : "MODULE AT LBA ", modules[m].lba);
-    for (uint32_t i = 0; i < index; ++i)
-        if (redirect.e[i].lba == modules[m].lba) {   /* the same file under another name */
-            *e = redirect.e[i]; e->name_hash = modules[m].hash;
-            for (uint32_t k = 0; k < PV2_SEGMENTS; ++k) module_seg[m][k] = module_seg[entry_module[i]][k];
-            module_forbid[m] = module_forbid[entry_module[i]];
-            return pack_off;
-        }
-    *e = (struct pv2_redirect_entry){.lba = modules[m].lba, .count = packed || of_file < sectors ? of_file : sectors, .pack_offset = pack_off,
-                                     .flags = MODULE_REFUSED, .name_hash = modules[m].hash};
-    if (base < PV2_PROGRAM_LOW || base >= 0x80200000u || tsize > 0x80200000u - base || (tsize & 3u) || (base & 3u) ||
-        total > size + 2047u || (packed && (!g.overlay || (tsize & 2047u))) || load_program(modules[m].lba, sectors, buf, &hole)) {
-        if (first) die("BOOT EXE LAYOUT UNSUPPORTED");
-        e->count = of_file;   /* not patchable: no pack data */
-        refuse_sectors(e);
-        message("MODULE HEADER"); warn(WARN_REFUSED);
-        return pack_off;
-    }
-    /* A module resident that does not fit its libcd area may use reclaimed
-     * kernel RAM and the high window, which the module starter fills. Staging
-     * (window, then kernel RAM) sits above the room the module's record needs
-     * after the text. */
-    uint8_t *record = program_sector(buf, &hole, sectors);
-    const uint32_t room = STAGE_LIMIT - (uint32_t)(uintptr_t)record, all = HI_STAGE + K_STAGE;
-    const uint32_t record_room = room >= 2u * all + 2048u ? all + 2048u : RECORD_LEAST;
-    const uint32_t hi_bytes = room - record_room - K_STAGE < HI_STAGE ? room - record_room - K_STAGE : HI_STAGE;
-    uint8_t *hi = record + record_room;
-    take_payload_room((struct pv2_range){(uint32_t)(uintptr_t)record, (uint32_t)(uintptr_t)hi + K_STAGE + hi_bytes});
-    uint32_t sum_was = 0;
-    const uint32_t elsewhere = g.overlay && !packed && !modules[m].boot && total == sectors * 2048u && room >= START_PROGRAM ?
-                               sum_elsewhere(e->lba, buf, &hole, sectors, (uint32_t *)(void *)record, &sum_was) : 0, table = elsewhere & ~WORD_SUM;
-    if (elsewhere) message("PROGRAM WITH A SUM KEPT ELSEWHERE");
-    for (uint32_t b = 0; b < K_STAGE + hi_bytes; ++b) hi[b] = 0;
-    struct pv2_target t = {.base = base, .size = tsize, .hole_at = hole.end > hole.start ? (hole.start - 1u) * 2048u : 0, .hole = (hole.end - hole.start) * 2048u,
-                           .data = buf + 2048, .module = 1, .first = first, .kuseg = kuseg, .index = (int)m, .boot = modules[m].boot != 0,
-                           .entry = kuseg ? pv2_kuseg_fold(le32(buf + 0x10)) : le32(buf + 0x10), .hi_data = hi, .hi_bytes = hi_bytes, .record_room = record_room,
-                           .inside = packed, .apart = !modules[m].boot && !packed && apart_from_any(m), .image = index < PV2_IMAGES - 1u ? &head_buffer.image[index] : 0};
-    /* A program without a header whose entry is a function (addiu sp,sp,-n): the boot program calls it, over a part of itself
-     * that has done its work, and goes on after it (Agent Armstrong's film player). */
-    struct raw_program raw;
-    if (!t.boot && !packed && t.entry - base < tsize && *(const uint32_t *)(const void *)at_target(&t, t.entry) >> 15 == 0x4f7bu && find_raw(modules[m].lba, &raw))
-        t.called = t.apart = 1;
-    const struct pv2_program program = {t.data, t.base, t.size, t.entry, 1, t.kuseg, t.hole_at, t.hole};
-    /* Without an overlay the module's own resident reads other modules
-     * unpatched from the disc (docs/DESIGN.md, Without an overlay): PV2_NEED_REDIRECT is
-     * not set, except for the boot EXE. */
-    const int mode = read_mode(1) | (first && !g.overlay && index ? PV2_NEED_REDIRECT : 0);
+    struct packing k = {.fd = fd, .m = m, .index = redirect.count++, .end = pack_off, .buf = (uint8_t *)(uintptr_t)MODULE_SCRATCH};
+    k.e = &redirect.e[k.index];
+    measure(&k);
+    entry_module[k.index] = (uint8_t)m;
+    for (uint32_t i = 0; i < 4; ++i) value_at[k.index][i] = 0;
+    hex_message(k.first ? "BOOT EXE PACKED, LBA " : k.boot ? "BOOT EXE AGAIN AT LBA " : "MODULE AT LBA ", modules[m].lba);
+    if (packed_before(&k)) return pack_off;
+    *k.e = (struct pv2_redirect_entry){.lba = modules[m].lba, .count = k.packed || k.of_file < k.sectors ? k.of_file : k.sectors, .pack_offset = pack_off,
+                                       .flags = MODULE_REFUSED, .name_hash = modules[m].hash};
+    if (!load_module(&k)) return pack_off;
     /* The boot EXE again: its resident replaces the one other modules may
      * be calling (share.c). A program that comes back needs it more. */
-    if (t.boot && shared_count) {
+    if (k.boot && shared_count) {
         message("BOOT EXE AGAIN: ITS RESIDENT IS SHARED");
         share_off = 1;
         return 0;
     }
+    struct pv2_target t = stage_module(&k);
+    if (is_called(&k, &t)) t.called = t.apart = 1;
+    /* Without an overlay the module's own resident reads other modules
+     * unpatched from the disc (docs/DESIGN.md, Without an overlay): PV2_NEED_REDIRECT is
+     * not set, except for the boot EXE. */
     const uint32_t repacked = boot_kfree_known;
-    const uint32_t last = base + tsize - 4u, summed = raw_count && tsize > 4u && le32(at_target(&t, last)) == text_sum(buf, &hole, tsize);
-    const uint32_t *header = (const uint32_t *)(const void *)buf;
-    int crc = 0;
-    if (!packed && header[HEADER_CRC / 4u] && !(tsize & 2047u) && tsize == (sectors - 1u) * 2048u) {
-        crc_begin(0);
-        crc = header[HEADER_CRC / 4u] == crc_words(~0u, header, HEADER_CRC) && header[TEXT_CRC / 4u] == text_crc(buf, &hole, tsize, 0);
-    }
-    const uint32_t crc16 = raw_count && tsize > CRC16_TRAILER && le32(at_target(&t, last - 8u)) == 0x46435243u &&
-                           le32(at_target(&t, last)) == text_crc(buf, &hole, tsize, 1) ? CRC16 : 0;
-    if (crc16) crc = 1;
-    if (crc) message("PROGRAM WITH A CRC");
-    t.summed = summed || crc || elsewhere;
-    const char *why = patch_target(&t, mode);
-    if (why && first) {
+    const char *why = patch_target(&t, read_mode(1) | (k.first && !g.overlay && k.index ? PV2_NEED_REDIRECT : 0));
+    if (why && k.first) {
         if (why == REPACK && !repacked) return 0;
         die(why);
     }
-    if (why == NO_LIBCD_CALLS) {
-        message("MODULE UNCHANGED: NO LIBCD CALLS"); why = 0;
-        beside_count += !t.boot && !packed && !first && (base >= boot_text.end || base + tsize <= boot_text.start);
-    }
-    else if (truncated && !why) why = "MODULE SHORTER THAN ITS HEADER";
-    uint32_t tail = 0, block = 0, block_bytes = 0, starter = 0;
-    e->flags = 0;
-    if (why && !packed && pv2_overlay_entry(&program)) {
-        /* A module without start-up code (lui gp; addiu gp; j main) runs as a
-         * subroutine of the program that loaded it (BIOS Exec returns when
-         * main does). Unpatched it would drive the CD hardware; with its entry
-         * returning at once nothing of it runs and the caller just continues
-         * (typically: a video is skipped). */
-        message(why); warn(WARN_SKIPPED);
-        uint8_t *entry = at_target(&t, t.entry);
-        wput32(entry, 0x03e00008u); wput32(entry + 4u, 0x00001021u);   /* jr ra; move v0,zero */
-        t = (struct pv2_target){0};
-    } else if (why) {
-        message(why); warn(WARN_REFUSED);
-        refuse_sectors(e);
-        return pack_off;
-    } else if (t.shared) {
-        /* text only: its trampolines are filled in after the boot placement */
-        shared[index] = share_tmp;
-        ++shared_count;
-        block = module_file_off(&t, share_tmp.block); block_bytes = SHARE_SLOT * SHARE_NAMES + 8u + SHARE_COMMON;
-        if (block_bytes > base + tsize - share_tmp.block) block_bytes = base + tsize - share_tmp.block;
-    }
-    /* With an overlay the text is read from the disc, through the window that
-     * no guard covers (ps1-mmce-disc.md): this module may be guarded. */
-    tail = make_record(&t, e, buf, g.overlay ? (e->lba + 0x80001u) * g.data_stride + g.data_offset : pack_off + 2048u, tsize, record);
-    while (tail & 2047u) record[tail++] = 0;
-    if (t.by_name) e->flags |= MODULE_LOADS;
-    set_group(e);
-    if (t.starter_at) starter = 2048u + (t.starter_at - base) + PV2_STARTER_PARAMS;
-    const uint32_t config = module_file_off(&t, t.config_at), session = module_file_off(&t, t.session_at);
-    for (uint32_t s = 0; !packed && s < sectors; ++s) {
-        uint32_t sum[2];
-        sum_words(program_sector(buf, &hole, s), 2048u, sum);
-        sector_sum[s][0] = !g.overlay || sum[0] != sector_sum[s][0] || sum[1] != sector_sum[s][1];
-    }
-    mark(config, sizeof(struct mmce_config)); mark(session, PV2_SESSION_BYTES); mark(starter, sizeof(struct pv2_starter_params)); mark(block, block_bytes);
-    const uint32_t runs = run_count, sum_at = summed || crc16 ? 2048u + last - base : crc ? TEXT_CRC : elsewhere & WORD_SUM ? SPARE_WORD : 0;
-    mark(sum_at, 4u);
-    if (!packed) make_runs(index, sectors, pack_off);
-    e->record = pack_off;
-    for (uint32_t i = runs; i < run_count; ++i) if (head_buffer.run[i].data != NO_DATA) e->record += head_buffer.run[i].count * 2048u;
-    if (table) e->record += 2048u;
-    if (starter) starter_params((void *)at_target(&t, t.starter_at + PV2_STARTER_PARAMS), e->record);
-    if (summed) wput32(at_target(&t, last), text_sum(buf, &hole, tsize));
-    if (elsewhere) sum_was -= file_sum(buf, &hole, sectors, elsewhere & WORD_SUM);
-    if (elsewhere & WORD_SUM) wput32(buf + SPARE_WORD, sum_was);
-    if (crc) wput32(crc16 ? at_target(&t, last) : buf + TEXT_CRC, text_crc(buf, &hole, tsize, crc16));
-    for (uint32_t i = runs; i < run_count; ++i) {
-        const struct pack_run *r = &head_buffer.run[i];
-        if (r->data == NO_DATA) continue;
-        for (uint32_t s = (r->first & 0xffffffu) - e->lba, end = s + r->count, n; s < end; s += n) {
-            n = s >= hole.start && s < hole.end ? 1u : (s < hole.start && end > hole.start ? hole.start : end) - s;
-            if (write_all(fd, program_sector(buf, &hole, s), n * 2048u)) die("PACK WRITE FAILED");
-        }
-        pack_off += r->count * 2048u;
-    }
-    if (table) {   /* its sector, with the new sum */
-        if (read_sectors(e->lba - 1u, 2048u, dir_buffer)) die("MODULE READ FAILED");
-        wput32(dir_buffer + table, le32(dir_buffer + table) - sum_was);
-        if (write_all(fd, dir_buffer, 2048u)) die("PACK WRITE FAILED");
-        add_run(e->lba - 1u, 1, HEAD_GROUP, pack_off / 2048u);
-        pack_off += 2048u;
-    }
-    if (packed) {   /* the text is part of the record */
-        if (write_all(fd, record, sizeof(struct pv2_module_record))) die("PACK WRITE FAILED");
-        for (uint32_t s = 1; s < sectors; ++s) if (write_all(fd, program_sector(buf, &hole, s), 2048u)) die("PACK WRITE FAILED");
-        record += sizeof(struct pv2_module_record); tail -= sizeof(struct pv2_module_record);
-        pack_off += sizeof(struct pv2_module_record) + tsize;
-    }
-    if (write_all(fd, record, tail)) die("PACK WRITE FAILED");
-    if (t.image && t.image->at) {   /* after it, what a program that returns brings back */
-        t.image->at = pack_off + tail;
-        for (uint32_t k = 0; k < PV2_SEGMENTS; ++k) {
-            const uint32_t bytes = t.image->seg[k].bytes;
-            if (bytes && write_all(fd, at_target(&t, t.image->seg[k].to), bytes)) die("PACK WRITE FAILED");
-            tail += bytes;
-        }
-        for (uint32_t i = 0; i < 512u; ++i) ((uint32_t *)(void *)dir_buffer)[i] = 0;
-        if (write_all(fd, dir_buffer, -tail & 2047u)) die("PACK WRITE FAILED");
-        tail = (tail + 2047u) & ~2047u;
-    }
-    if (t.shared) shared[index].file_off = pack_offset(e, block);
-    value_at[index][0] = pack_offset(e, config); value_at[index][1] = pack_offset(e, session);
-    value_at[index][2] = pack_offset(e, starter); value_at[index][3] = table ? pack_off - 2048u + table : pack_offset(e, sum_at);
-    const uint32_t value[3] = {config, session, starter};
-    for (uint32_t k = 0; k < 3u; ++k) value_behind[index][k] = crc && value[k] && !(value[k] & IN_RECORD) ? 2048u + tsize - value[k] - (crc16 ? CRC16_TRAILER : 0) + crc16 : elsewhere & WORD_SUM;
-    if (packed && !(pack_off = pack_wrapper(fd, m, e, pack_off + tail))) die("PACKED PROGRAM WITHOUT ROOM FOR THE STARTER");
-    if (packed) return pack_off;
-    if (first) boot_zeros = (struct pv2_range){hole.start - 1u, hole.end - 1u};
-    return pack_off + tail;
+    if (!judge_module(&k, &t, why)) return pack_off;
+    write_module(&k, &t);
+    if (k.packed && !(k.end = pack_wrapper(fd, m, k.e, k.end))) die("PACKED PROGRAM WITHOUT ROOM FOR THE STARTER");
+    if (k.first && !k.packed) boot_zeros = (struct pv2_range){k.hole.start - 1u, k.hole.end - 1u};
+    return k.end;
 }
 /* The run table, ascending by sector, and what the residents were given. */
 static void write_head(uint8_t fd) {

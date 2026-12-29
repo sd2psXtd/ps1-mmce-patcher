@@ -54,7 +54,7 @@ patcher follows them.
 
 Without the container: LLVM 23 with the MIPS target and `ld.lld`, GCC for `mipsel-linux-gnu`, CMake, Make, a C and C++ compiler and
 Python 3.9 or newer. `tools/toolchain.py` looks for LLVM; `LLVM_BIN` and `LLD` name another place. **The LLVM version matters**: the
-patcher fits into its place with less than 100 bytes to spare, LLVM 19 makes it too large. Version 23 gives the same bytes in the container and on macOS.
+patcher fits into its place with little more than 1 KB to spare, LLVM 19 makes it too large. Version 23 gives the same bytes in the container and on macOS.
 
 `SDK_ROOT` and `LOADER_ROOT` name other places of the two projects.
 
