@@ -79,7 +79,7 @@ These rules keep `CUSTOM_CD` and the other results honest:
   a function counts only beside another one, as in a jump table (Sol Divide).
 
 61 boot discs have a CD driver of their own because of one function: Sony's check for modified consoles, which talks to the
-drive's test commands. The patcher does not work around the check. In 54 of them the check itself reads the region in the
+drive's test commands. The patcher does not work around the check ([MODCHIP_CHECK.md](MODCHIP_CHECK.md)). In 54 of them the check itself reads the region in the
 console's ROM (`0xbfc7ff52`) first and is over at once if that is `E`, before the first command. On such a console the function
 stays as it is and does not count as a CD driver (`find_check` in `libcd_layout.c`: 794 instructions, recognised as a whole by a
 sum; one other word, and the program is refused). On all other consoles these programs are refused as before. The index of the

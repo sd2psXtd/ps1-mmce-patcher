@@ -46,7 +46,8 @@ Cheat discs, swap discs and screen savers talk to the drive to change the disc. 
 
 These have Sony's check for modified consoles, which asks the disc drive questions that only a drive can answer. On a European
 console (its ROM says so, whatever the game's region) the check ends by itself before it asks anything, and the games run
-unchanged. On American and Japanese consoles they are refused. The patcher does not work around the check.
+unchanged. On American and Japanese consoles they are refused. The patcher does not work around the check:
+[how it works](MODCHIP_CHECK.md).
 
 > Arc the Lad III, Ballistic, Capcom vs. SNK Pro, Chase the Express (Japan), Crash Bandicoot Racing (Japan), Crash Bash, The Emperor's New Groove,
 > Grind Session, International Track & Field 2 / 2000, MLB 2002 to 2005, NCAA Final Four 2001, NCAA GameBreaker 2001, NFL GameDay 2001 to 2005,

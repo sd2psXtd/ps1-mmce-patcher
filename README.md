@@ -53,6 +53,7 @@ handle stops with a message. It never runs half patched.
 | [Compatibility](docs/COMPATIBILITY.md) | tested games, refused games, known faults |
 | [How the patcher works](docs/DESIGN.md) | for changes to `launcher/` and `payload/` |
 | [Games on several discs](docs/MULTI_DISC.md) | how the disc change works |
+| [The check for modified consoles](docs/MODCHIP_CHECK.md) | why some games start on European consoles only |
 | [Files](docs/FILES.md) | what lies on the card and in an image |
 | [Development](docs/DEVELOPMENT.md) | layout, build, tests |
 | [Releasing](docs/RELEASING.md) | order of the projects, checklist |
