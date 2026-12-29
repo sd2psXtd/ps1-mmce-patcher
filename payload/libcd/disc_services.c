@@ -22,11 +22,7 @@ static uint8_t *scratch(void){
     uint32_t p=cd_disc_config.scratch,n=cd_disc_config.scratch_capacity,physical=p&0x1fffffffu;
     /* KSEG0 RAM; the stream variant's buffer may sit in reclaimed kernel RAM */
     if(p<0x80000000u||p>=0x80200000u||(p&3)||n<2048||n>0x200000u-physical)return 0;
-#ifdef MMCE_DISC_TEST
-    extern uint8_t *cd_disc_test_scratch(void);return cd_disc_test_scratch();
-#else
     return (uint8_t *)(uintptr_t)p;
-#endif
 }
 static unsigned search_busy;
 #ifdef MMCE_STREAM
@@ -128,11 +124,11 @@ static int find(struct cd_file *out,const char *path){
  * directory libcd reads the disc, which ends a stream. */
 struct cd_file *cd_search_file(struct cd_file *out,const char *path){
     if(!out||!path)return 0;
-#ifdef MMCE_PACKET_WORKER
+#ifdef MMCE_STREAM
     uint32_t sr=worker_lock();
 #endif
     if(search_busy||read_pumping){
-#ifdef MMCE_PACKET_WORKER
+#ifdef MMCE_STREAM
         worker_unlock(sr);
 #endif
         return 0;
@@ -144,18 +140,16 @@ struct cd_file *cd_search_file(struct cd_file *out,const char *path){
 #endif
     read_pumping=1;
     crash_mmce_cancel_read();
-#ifdef MMCE_PACKET_WORKER
+#ifdef MMCE_STREAM
     worker_unlock(sr);
 #endif
     const int found=find(out,path);
-#ifdef MMCE_PACKET_WORKER
-    sr=worker_lock();
-#endif
 #ifdef MMCE_STREAM
+    sr=worker_lock();
     if(stream>=0&&before&&searched==before)cd_stream_resume(stream);
 #endif
     read_pumping=search_busy=0;
-#ifdef MMCE_PACKET_WORKER
+#ifdef MMCE_STREAM
     worker_unlock(sr);
 #endif
     /* libcd returns an entry of its own table, never what the caller gave: Vanguard Bandits searches again as long as the

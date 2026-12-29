@@ -8,6 +8,8 @@
 | `app/` | the companion app: Python, standard library only; `companion/page.*` is its page |
 | `launcher/` | the patcher's start program (`loader.bin`, linked at 0x801c0000): mounts the image, analyses, places, patches, starts. Not the menu, in spite of its name |
 | `payload/` | the resident, the code that stays in RAM beside the game: replacement of libcd (`payload/libcd/`), transport to the card, streams, VBlank interrupt. Each replacement declares the libcd name it serves with `PV2_STUB(Name, symbol)`; `payload/build.py` makes the hook table from that |
+| `payload/shared_config.h` | every structure that the launcher writes into the resident |
+| `payload/tick_debug.h` | what test builds measure and report (`PV2_PAYLOAD_DEFINES`), nothing in a release |
 | `image_facts.c` | everything that is derived from one program alone; runs on the PS1 and on a PC |
 | `libcd_detect.c`, `families/` | finds libcd's functions with hashed signatures |
 | `libcd_layout.c`, `libcd_plan.c`, `plan.c`, `payload_reloc.c`, `resident_place.c` | call sites, patch plan, relocation and placement of the resident |
@@ -75,6 +77,9 @@ patcher fits into its place with less than 100 bytes to spare, LLVM 19 makes it 
   Build outputs may contain game code; they belong into a folder outside.
 - A program that the patcher does not understand stops with a message. It must never run half patched.
 - PS1 code is MIPS I. `tools/verify_isa.py` runs in each build.
+- The launcher writes a value into the resident with `SET(…, structure, field, …)`, never at a number: the structures are in
+  `payload/shared_config.h`.
+- A change that is only for the reader gives the same bytes: compare `loader.bin` and `PV2PAYLD.BIN` with those from before.
 - The resident is tight: after a change of `payload/` compare its size, and the messages about missing room over many games.
 
 ## Signatures

@@ -19,8 +19,6 @@
 #include "libcd/hooks.h"
 #ifdef MMCE_STREAM
 #include "libcd/sdk_stream.h"
-#endif
-#ifdef MMCE_STREAM
 void cd_stream_play(int track);                                /* v2_stream.c */
 #endif
 
@@ -184,7 +182,7 @@ static void default_sync(int status, uint8_t *result) {
 }
 /* Stream variant only (libcd/hooks.c): CdReadCallback's default, libcd's
  * def_cbread = DeliverEvent(HwCdRom, EvSpDR 0x40) at CdRead completion. */
-#ifdef MMCE_PACKET_WORKER
+#ifdef MMCE_STREAM
 typedef void (*pv2_read_cb)(int, uint8_t *);
 pv2_read_cb cd_read_callback(pv2_read_cb callback);
 void pv2_default_read(int status, uint8_t *result);
@@ -207,7 +205,7 @@ int cd_init(void) {
     __asm__ volatile("move %0,$s7" : "=r"(pv2_main_s7));
     void (*const reset)(void) = (void (*)(void))(uintptr_t)pv2_reset_callback;
     if (reset) reset();
-#ifdef MMCE_PACKET_WORKER
+#ifdef MMCE_STREAM
     cd_read_callback(pv2_default_read);
 #endif
     sync_callback = default_sync;
@@ -256,7 +254,7 @@ int pv2_cd_play(int play_mode, const int *tracks, int offset) {
  * a callback: Armored Core (Master of Arena) sets one between its Setmode and its CdlSeekL, for the seek. */
 int cd_sync(int mode, uint8_t *result);
 enum { SLOW = 7 << 8 | 3 << 0x15 };   /* Stop, Pause, Init, seeks */
-#ifdef MMCE_PACKET_WORKER
+#ifdef MMCE_STREAM
 /* A command for which nobody waited (CdControlF, or one that takes a while), and nobody has been told yet that it is done?
  * Speed Racer asks for the status at every VBlank, and starts its music if the drive is free right after that: never, then.
  * Once; and the completion is still to come then: World Cup 98 sets its callback for it when it hears that the drive is busy. */
@@ -288,7 +286,7 @@ static __attribute__((noinline)) int control(uint8_t cmd, const uint8_t *param, 
 #endif
     int ok = issue(cmd, param, result);
     if (ok && how == WAIT) ok = cd_sync(0, result) == 2;
-#ifdef MMCE_PACKET_WORKER   /* else nobody delivers it to a program that waits */
+#ifdef MMCE_STREAM   /* else nobody delivers it to a program that waits */
     if (how == CONTROL) how = (unsigned)SLOW >> (cmd & 31u) & 1u ? FORGET : CONTROL;
 #endif
     if (how == FORGET || s->in_callback) complete_deferred(ok, result); else complete(ok, result);

@@ -76,7 +76,7 @@ enum { MOST = 256 };   /* credit */
 extern const volatile int *idle_vcount;
 extern unsigned pv2_line_clock(void);
 static struct stream stream_state = {.sector_bytes = 2048, .cost = 64, .fired_seq = ~0u};
-volatile struct cd_stream_config cd_stream_config = {.magic = 0x5354524d, .read_mode = 0x20, .ready_slot = (uintptr_t)&stream_state.ready_callback,
+volatile struct cd_stream_config cd_stream_config = {.magic = CD_STREAM_MAGIC, .read_mode = 0x20, .ready_slot = (uintptr_t)&stream_state.ready_callback,
     .sector_lines = {13427, 13334}};
 #define DISC_FD (*(const volatile uint8_t *)&mmce_config.fd)   /* the low byte of the word: no mask */
 #define STREAM struct stream *s = &stream_state; __asm__("" : "+r"(s))
@@ -334,7 +334,6 @@ reply:
  * three per VBlank). At one per VBlank loads and movies ran at a third. A movie
  * (libcd's StCdInterrupt puts each sector into a ring for the foreground) also
  * gets more of every VBlank. */
-struct pv2_irq { uint32_t stack_top, next, own[8], *acknowledge; };   /* mmce_pipe.c */
 extern volatile struct pv2_irq pv2_irq;
 /* A ready callback the launcher never saw (StCdInterrupt in an overlay the
  * game loaded itself) may call its own copy of dma_execute, which waits for

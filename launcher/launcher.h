@@ -68,6 +68,7 @@ struct session {
 };
 extern struct session g;
 enum { LINES_60 = 13427, LINES_60_PAL = 13303, LINES_50 = 13334, LINES_50_NTSC = 13453, LINES_USUAL = LINES_50 << 16 | LINES_60 };
+enum { LADDER_WORDS = BURST_LADDER / 2 };
 static inline uint32_t ladder_word(uint32_t i) { return g.burst_ladder[2u * i] | (uint32_t)g.burst_ladder[2u * i + 1u] << 16; }
 extern struct iso disc;
 /* Between the layout workspace and the detection workspace. The boot EXE's resident may lie there: no reads of parts of a
@@ -77,7 +78,7 @@ extern uint8_t disc_handle;
 extern uint32_t selected_ack;
 extern char boot_name[NAME_CAP];
 /* What the launcher and the residents know of the mounted disc (read_about). The first part is that of the residents'
- * struct cd_disc_config from `count` on, and of struct pv2_disc_record. */
+ * struct cd_disc_config from `count` on (patch.c install_disc checks it), and of struct pv2_disc_record. */
 struct disc_about {
     uint32_t tracks, leadout, data_sectors, region, subq_first, subq_last, track_lba[99];
     uint8_t track_type[99];                   /* 0: audio */
@@ -132,6 +133,7 @@ void read_starter(uint8_t *to);               /* the module starter (payload/sta
 
 /* ---- one program image ---- */
 #include "payload/starter.h"
+#include "payload/shared_config.h"
 /* A function that nothing needs any more when the first program is looked at: its code is overwritten then (patch.c, plan; loader.ld). */
 #define EARLY __attribute__((noinline, section(".early")))
 extern uint8_t __early_start[], __plan_end[];
@@ -209,6 +211,11 @@ patch_record *commit_record(void);                /* ends the use of patch_targe
 struct pv2_disc_record *disc_records(void);       /* two, in the same place: ends the use of the commit's record */
 uint8_t *at_target(void *target, uint32_t a);     /* where a guest address of the image is now */
 void tput32(struct pv2_target *t, uint32_t a, uint32_t v);
+/* A field of a structure of the resident (payload/shared_config.h) that is at `at` in the image. */
+#define SET(t, at, type, field, value) do { \
+        _Static_assert(sizeof ((struct type *)0)->field == 4u, #field ": not a word"); \
+        tput32(t, (at) + (uint32_t)offsetof(struct type, field), value); \
+    } while (0)
 void movie_library(struct pv2_target *t, uint32_t to, uint32_t buffer);
 /* File offset of a guest address in a module, or IN_RECORD | its offset in the
  * module's record; 0: absent (the chunk is not part of this module's resident). */

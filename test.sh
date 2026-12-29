@@ -46,6 +46,10 @@ cc -std=c99 -Wall -Wextra -Werror -fsanitize=address,undefined -g $P/plan.c $P/d
 cc -std=c99 -Wall -Wextra -Werror -fsanitize=address,undefined -g $P/libcd_detect.c $P/libcd_plan.c $P/plan.c $P/tests/libcd_plan_tool.c -o "$work/libcd_plan_tool"
 [ -n "$EXE" ] && "$work/libcd_plan_tool" "$EXE"
 python3 $P/payload/build.py --out "$work/payload" > /dev/null
+# The test builds must go on compiling: nothing else notices if they do not (payload/tick_debug.h).
+for d in "-DPV2_DEBUG -DPV2_DEBUG_MORE -DPV2_PEEK1=0x80010000" "-DPV2_DEBUG -DPV2_DBG_FIRE" "-DPV2_DBG_PAD -DPV2_DBG_MOVIE" "-DPV2_DBG_SOUND=2"; do
+  PV2_PAYLOAD_DEFINES=$d python3 $P/payload/build.py --out "$work/payload-debug" > "$work/debug.log" 2>&1 || { tail -5 "$work/debug.log"; echo "payload with $d: FAILED"; exit 1; }
+done
 for v in full stream; do python3 $P/tests/test_peephole.py "$work/payload/$v/payload-llc.s" "$work/payload/$v/payload-lto.s"; done
 cc -std=c99 -Wall -Wextra -Werror -fsanitize=address,undefined -g -I"$work/payload" $P/payload_reloc.c $P/resident_place.c $P/tests/test_payload_reloc.c -o "$work/test_payload_reloc"
 "$work/test_payload_reloc" "$work/payload/PV2PAYLD.BIN" $(for v in full stream; do printf '%s ' "$work/payload/$v/scatter-b.json" "$work/payload/$v/scatter-b.bin"; done)
@@ -103,7 +107,7 @@ cc -std=c99 -Wall -Wextra -Werror -fsanitize=address,undefined -g -I"$work" $P/t
 cc -std=gnu99 -Wall -Wextra -Werror -fsanitize=address,undefined -g -I"$work" $P/tests/test_commands.c -o "$work/test_commands"
 "$work/test_commands"
 # The lid and the next disc of a playlist, against a model of the CD controller and of the card.
-sed -n -e '/^enum { FS_CHANGE_DISC/,/^#ifdef MMCE_STREAM/p' $P/payload/mmce_pipe.c | sed -e '$d' -e 's/(volatile uint8_t \*)(uintptr_t)0xbf801800u/cd_regs(0xbf801800u)/' > "$work/change_disc.inc"
+sed -n -e '/^enum { FS_CHANGE_DISC/,/^static struct .* lid;/p' -e '/^static .*void change_disc/,/^}/p' -e '/^void pv2_change_tick/,/^}/p' $P/payload/mmce_pipe.c | sed -e 's/(volatile uint8_t \*)(uintptr_t)0xbf801800u/cd_regs(0xbf801800u)/' > "$work/change_disc.inc"
 cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g -I"$work" -I$P/payload $P/tests/test_change_disc.c -o "$work/test_change_disc"
 "$work/test_change_disc"
 # Disc extension: launcher client against the Redux MMCE device (needs pcsx-redux beside it).

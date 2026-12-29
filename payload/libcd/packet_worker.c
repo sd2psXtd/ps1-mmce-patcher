@@ -2,9 +2,7 @@
 #include "hooks.h"
 #include "packet_worker.h"
 #include "mmce_transport.h"
-#ifdef MMCE_STREAM
 #include "sdk_stream.h"
-#endif
 #ifndef MMCE_WORKER_PACKETS
 #define MMCE_WORKER_PACKETS 2
 #endif
@@ -16,7 +14,6 @@ uint32_t mmce_game_gp;
 #define WORKER_REG16(at) (*(volatile uint16_t*)(uintptr_t)(at))
 #define WORKER_REG32(at) (*(volatile uint32_t*)(uintptr_t)(at))
 #endif
-#ifdef MMCE_BIOS_IRQ_WORKER
 extern int worker_bios_enqueue(int,void*),worker_bios_dequeue(int,void*);
 static int cd_irq_verifier(void){return (WORKER_REG32(0xbf801070)&WORKER_REG16(0xbf801074)&1)!=0;}
 static void cd_irq_handler(int reason){
@@ -42,38 +39,6 @@ void cd_worker_install(void){
  __asm__ volatile("move %0,$gp":"=r"(mmce_game_gp));
  cd_worker_attach(1);
 }
-#else
-static void (*pad_handler)(int);
-static void cd_pad_handler(int reason){
- pad_handler(reason);
- /* A card operation can outlive the PAD handler. Never clear its pending IRQ
-    or take its selected bus. PAD polling itself leaves IRQ7 masked. */
- if((WORKER_REG16(0xbf80104a)&2)||(WORKER_REG16(0xbf801074)&0x80)) return;
- /* Discard only the completed PAD transaction's masked ACK latch. */
- WORKER_REG16(0xbf80104a)|=0x10;WORKER_REG32(0xbf801070)=~UINT32_C(0x80);
- cd_worker_tick();
-}
-static int kernel_pointer(uint32_t p){return !(p&3)&&(p&0x1fffffff)>=0x500&&(p&0x1fffffff)<=0xfff0;}
-void cd_worker_attach(int fresh){
- uint32_t table=WORKER_REG32(0x80000100);
- if(kernel_pointer(table)&&WORKER_REG32(0x80000104)==32){
-  struct pad_node *node=*(struct pad_node**)(uintptr_t)(table+16);
-  if(kernel_pointer((uint32_t)(uintptr_t)node)&&node->handler&&node->verifier&&
-     (fresh||(uint32_t)(uintptr_t)node==mmce_worker_installed)){
-   if(node->handler!=cd_pad_handler){
-    pad_handler=node->handler;
-    __asm__ volatile("":::"memory");node->handler=cd_pad_handler;
-   }
-   mmce_worker_installed=(uint32_t)(uintptr_t)node;
-  }
- }
-}
-int cd_start_pad(void){
- __asm__ volatile("move %0,$gp":"=r"(mmce_game_gp));
- int result=worker_bios_start_pad();uint32_t sr=worker_lock();
- cd_worker_attach(1);worker_unlock(sr);return result;
-}
-#endif
 void cd_worker_tick(void){
  if(read_pumping)return;
  if(read_remaining){
@@ -83,7 +48,5 @@ void cd_worker_tick(void){
   cd_worker_pump(0,bytes);
  }
  cd_dispatch_completion();
-#ifdef MMCE_STREAM
  cd_stream_tick(mmce_baud>0x12?256:MMCE_WORKER_PACKETS*256);
-#endif
 }

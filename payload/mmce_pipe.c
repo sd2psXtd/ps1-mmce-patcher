@@ -20,8 +20,6 @@
 #include "mmce_transport.h"
 #include "mmce/mmce_fs.h"
 #include "hooks.h"
-#include "burst_rate.h"
-#include "starter.h"
 
 /* Stubs served by this file (pv2_stub.h). */
 PV2_STUB(CdRead, cd_read)
@@ -50,24 +48,11 @@ typedef struct {
 enum { FS_READ_FILE = 0x03, FS_WRITE_FILE = 0x04, FS_SEEK_FILE = 0x05, FS_POLL = 0x0d, FS_ABORT = 0x0e, FS_READ_AT = 0x14,
        STREAM_BLOCK_READY = 0x01, STREAM_COMPLETE = 0x02, STREAM_ZEROS = 0xac, STATUS_BUSY = 0xf0 };
 
-/* baud: calibrated by the launcher, raised by read_result. ack: always
- * SIO_BLOCK_ACK_LAST, the only payload mode there is here. */
-/* Per-boot values written by the launcher (for modules into the pack, at every
- * start): calibrated baud, payload ACK policy, pack handle. */
-/* burst: for pv2_burst_step: handle of the mounted disc (bits 0-3), trouble at
- * the burst rate in use (4-13), number of that rate (14 and up). */
-/* ladder: the rates (burst_rate.h). */
-/* The launcher does not know the last two (read_result, burst_count); here
- * they take less code than on their own. */
-struct pv2_session { uint32_t baud, ack, pack_fd, burst; uint16_t ladder[BURST_LADDER]; uint32_t failures, good; };
+/* What the launcher writes: shared_config.h. */
 volatile struct pv2_session pv2_session = {0x88, SIO_BLOCK_ACK_LAST, 0xff, 0, {0}, 0, 0};
 #define mmce_baud pv2_session.baud
 #define mmce_ack pv2_session.ack
-/* Read path, written by the launcher at install time: pv2_file_step for a
- * byte-addressed image file, pv2_sector_step for a mounted disc
- * (ps1-mmce-disc.md; fd = disc handle, offsets lba * 2048 + n). Only the
- * selected path is installed. */
-typedef int (*pv2_read_step_t)(unsigned, uint8_t, uint32_t, void *, uint32_t, int);
+/* The read path. Only the selected one is installed. */
 pv2_read_step_t volatile mmce_read_impl;
 /* With a module pack, mmce_read_impl = pv2_redirect_step and this holds the
  * path for every non-redirected read. */
@@ -79,10 +64,9 @@ pv2_read_step_t volatile pv2_burst_base;
  * Stream variant: the PoC VBlank worker (packet_worker.c) also transfers
  * from the interrupt. A transaction never
  * waits for the bus (cooperative: BUSY at once), in the interrupt or not. */
-#ifdef MMCE_PACKET_WORKER
+#ifdef MMCE_STREAM
 volatile uint8_t pv2_in_step;   /* interrupts are masked, by us (v2_stream.c fire_held) */
 extern volatile uint32_t pv2_quiet, pv2_irq_busy;   /* v2_irq.S */
-#define QUIET_CYCLES 25800u                         /* 0.76 ms of root counter 0 (irq_quiet, v2_irq.S) */
 #define T0_MODE R16(0xbf801104)
 #define T0_TARGET R16(0xbf801108)
 /* packet_worker.c reads the calibrated baud as a variable (its tick budget):
@@ -213,18 +197,6 @@ static int receive_pipelined_(uint8_t *dst, uint32_t length) {
     uint32_t sent = 0, done = 0;
     CTRL |= 0x10;
     if (length) { if (wait_status(1, 1)) return -1; DATA = 0; sent = 1; }
-#ifdef PV2_RX_EAGER
-    /* Test option: the next byte is queued as soon as the TX buffer is free
-     * (the previous byte has started), at most two bytes ahead of RX. The
-     * queued byte then waits only for the device's /ACK, not for this loop. */
-    for (unsigned spins = 0; done < length;) {
-        uint32_t state = STAT;
-        if (state & 8) return -5;
-        if ((state & 1) && sent < length && sent - done < 2u) { DATA = 0; ++sent; }
-        if (state & 2) { dst[done++] = DATA; spins = 0; }
-        else if (++spins > 100000u) return -2;
-    }
-#else
     while (done < length) {
         if (wait_status(2, 2)) return -2;
         uint32_t state = STAT;
@@ -233,29 +205,10 @@ static int receive_pipelined_(uint8_t *dst, uint32_t length) {
         dst[done++] = DATA;
         if (sent < length && sent == done) { if (wait_status(1, 1)) return -1; DATA = 0; ++sent; }
     }
-#endif
     wait_us(8);
     return 0;
 }
 
-#ifdef PV2_NOACK_PAYLOAD
-/* Test option: payload without /ACK (sd2psx PS1_MMCE_FS_NOACK_PAYLOAD_REQUEST,
- * 0xA6). One byte at a time, each written after the previous one arrived: a
- * byte queued during a transfer is only started by an /ACK (DuckStation
- * timing model). Needs a core that completes bytes without /ACK. */
-#define PV2_ACK_REQUEST 0xa6
-static int receive_payload(uint8_t *dst, uint32_t length) {
-    CTRL |= 0x10;
-    for (uint32_t i = 0; i < length; ++i) {
-        if (wait_status(1, 1)) return -1;
-        DATA = 0;
-        if (wait_status(2, 2)) return -2;
-        if (STAT & 8) return -5;
-        dst[i] = DATA;
-    }
-    return 0;
-}
-#else
 #define PV2_ACK_REQUEST 0xa5
 /* The device ACKs the last byte only when it knows what follows the block: up
  * to 1 ms later if the SD card is slow. So that byte waits for its own ACK; the
@@ -265,7 +218,6 @@ static int receive_payload(uint8_t *dst, uint32_t length) {
     int error = receive_pipelined(dst, length - 1u);
     return error ? error : xfer(0, dst + length - 1u, 1);
 }
-#endif
 
 /* ---- MFS1 framing (mmce_fs.c) ---- */
 static int active;
@@ -316,19 +268,10 @@ reply:
  * terminator as its final action, after all command state is committed, and
  * the ACK of the previous byte (checked by the caller) means it is queued;
  * deselecting resets the device's port state (PIO restart, TX FIFO drained).
- * Every field before it is still checked. PV2_READ_TERMINATOR restores the
- * old behaviour (A/B diagnostics). */
+ * Every field before it is still checked. */
 static int finish_transaction(void) {
-#ifdef PV2_READ_TERMINATOR
-    uint8_t response;
-    int error = xfer(0, &response, 0);
-    close_transaction();
-    if (error) return MMCE_FS_TRANSPORT;
-    return response == 0xff ? MMCE_FS_OK : MMCE_FS_REPLY;
-#else
     close_transaction();
     return MMCE_FS_OK;
-#endif
 }
 static int send_zeroed(uint8_t value) {
     uint8_t response;
@@ -352,7 +295,6 @@ static uint32_t be32(const uint8_t *b) {
     return ((uint32_t)b[0] << 24) | ((uint32_t)b[1] << 16) | ((uint32_t)b[2] << 8) | b[3];
 }
 
-#ifdef MMCE_DISC_SERVICES
 #include "disc_services.h"
 /* GET_SUBQ_AT (ps1-mmce-disc.md): the device answers in this selection from
  * its mounted table, even between a staged read's BUSY and POLL, with the
@@ -368,7 +310,6 @@ void pv2_subq_find(int lba, uint8_t out[8]) {
     close_transaction();
     if (!e && r[0] == MMCE_FS_RESULT_OK) for (unsigned i = 0; i < 8; ++i) out[i] = r[1 + i];
 }
-#endif
 
 static int abort_step(unsigned slot) {
     uint8_t response;
@@ -867,8 +808,6 @@ int crash_mmce_prefetch(unsigned slot, uint8_t fd, uint32_t offset, void *destin
  * read whose disc LBA falls inside a patched file is served from the pack
  * instead. A module that cannot be started that way (refused, or its segments
  * need a starter that is not there) fails its read instead of running unpatched. */
-struct pv2_redirect_entry { uint32_t lba, count, pack_offset; };   /* pack_offset 0: refused */
-struct pv2_redirect_table { uint32_t count; struct pv2_redirect_entry e[PV2_REDIRECTS]; };
 volatile struct pv2_redirect_table pv2_redirect;
 static int redirect_path; /* 0 base, 1 pack */
 
@@ -883,7 +822,7 @@ int pv2_redirect_step(unsigned slot, uint8_t fd, uint32_t offset, void *destinat
     if (stride && n <= PV2_REDIRECTS && length) {
         uint32_t lba = offset / stride, in = offset % stride, within = in - user;
         for (uint32_t i = 0; i < n; ++i) {
-            const volatile struct pv2_redirect_entry *e = &pv2_redirect.e[i];
+            const volatile struct pv2_redirected *e = &pv2_redirect.e[i];
             uint32_t sector = lba - e->lba;
             if (sector >= e->count) {
                 if (sector >= -8u && length > 2048u) length = 2048u - within;   /* several (pv2_burst_step) end before it */
@@ -931,10 +870,6 @@ static uint32_t name_hash(const char *s) {
     }
     return h;
 }
-struct pv2_exec {
-    pv2_read_step_t step;          /* how a text and the head of the pack are read: from the disc, or (pack) from the pack */
-    uint32_t pack, low, high;      /* what of this resident may lie in a module's text: [low, high) */
-};
 volatile struct pv2_exec pv2_exec;
 /* Whole reads from there, retried; nonzero: given up. */
 static __attribute__((noinline)) int read_whole(uint32_t offset, uint8_t *dst, uint32_t length) {
@@ -985,7 +920,7 @@ static int bios_a0(uint32_t fn, uint32_t a0, uint32_t a1, uint32_t a2) {
 /* Exception vector back to the handler it had before the resident hooked it
  * (stream variant): the module about to be copied may overwrite this
  * resident, and the module's own resident hooks the vector again. */
-#ifdef MMCE_PACKET_WORKER
+#ifdef MMCE_STREAM
 void pv2_irq_detach(void);
 #else
 static void pv2_irq_detach(void) { }
@@ -1033,7 +968,7 @@ int pv2_load(const char *name, uint32_t *header) {
     struct pv2_module_start r;
     uint32_t at = 0, stride = mmce_config.stride;
     int ok = 0;
-#ifdef MMCE_PACKET_WORKER
+#ifdef MMCE_STREAM
     pv2_irq_busy = 1;
 #endif
     if (!find_program(name, &r)) goto out;
@@ -1046,7 +981,7 @@ int pv2_load(const char *name, uint32_t *header) {
     header[6] = r.bss; header[7] = r.bss_end ? r.bss_end - r.bss : 0; header[8] = r.sp; header[9] = 0;
     ok = 1;
 out:
-#ifdef MMCE_PACKET_WORKER
+#ifdef MMCE_STREAM
     pv2_irq_busy = 0;
 #endif
     bios_a0(0x44, 0, 0, 0);                         /* FlushCache */
@@ -1056,12 +991,12 @@ out:
 /* v2_back.S: the module starter onto the stack; does not come back without it. */
 volatile struct pv2_starter_notes pv2_notes;
 void pv2_back_load(uint8_t *starter) {
-#ifdef MMCE_PACKET_WORKER
+#ifdef MMCE_STREAM
     pv2_irq_busy = 1;                               /* v2_irq.S: no VBlank work, a stream may still run */
 #endif
     crash_mmce_cancel_read();
     while (read_pack(PV2_PACK_STARTER, starter, PV2_STARTER_MAX)) { }
-#ifdef MMCE_PACKET_WORKER
+#ifdef MMCE_STREAM
     pv2_irq_busy = 0;
 #endif
     bios_a0(0x44, 0, 0, 0);                         /* FlushCache */
@@ -1080,8 +1015,7 @@ void pv2_back_load(uint8_t *starter) {
  * two frames without one). A game that polls for over a frame without
  * reaching its wait (loading loop), whose wait is not hooked, or that starves
  * because its waits start too late in the frame, gets transfers in its polls
- * as before. (hooks.c's own MMCE_IDLE_POLL mode is not used: its 256-byte cap
- * applies to every polled step, and each step has a fixed cost.) */
+ * as before. */
 extern int poc_cd_read_sync(int mode, uint8_t *result);
 extern int poc_cd_read(int count, void *destination, int mode);
 #ifdef MMCE_STREAM
@@ -1144,6 +1078,7 @@ static inline uint32_t irq_mask(void) {
 static volatile uint8_t idle_restore_point;
 #ifdef PV2_DBG_FIRE
 volatile uint32_t pv2_dbg_mf;
+extern volatile uint32_t pv2_dbg_fire[2];
 #endif
 static inline void idle_irq_restore(uint32_t sr) {
     idle_restore_point = 1;
@@ -1155,11 +1090,7 @@ static inline void idle_irq_restore(uint32_t sr) {
  * running, or reset at a target of 0xFFFF, which wraps identically (Silent
  * Hill: mode 0x548). */
 __attribute__((unused)) static int t1_hblank_clock(uint16_t mode) {
-#ifdef PV2_T1_STRICT   /* diagnostic A/B: free-running mode only (old rule) */
-    return (mode & 0x100) && !(mode & 0x8) && (!(mode & 1) || (mode & 6) == 6);
-#else
     return !(~mode & 0x100u) && !((mode + 1u) & 6u) && (!(mode & 8u) || T1_TARGET == 0xffffu);   /* sync: 0 (none) or 7 */
-#endif
 }
 #define GPUSTAT R32(0xbf801814)
 /* No transfer may end less than PAD_QUIET_LINES (~3 ms) before a VBlank:
@@ -1208,7 +1139,7 @@ void pv2_read_end_check(void);
  * per frame or none at all (NFS III's stream, Spyro YotD's 256-sector read,
  * which needs 0.68 sectors per frame). */
 #define STEP_OVERHEAD_LINES 14u   /* selection and request (12-14 lines with bursts); the average covers the bytes */
-#ifdef MMCE_PACKET_WORKER
+#ifdef MMCE_STREAM
 /* The CdRead machinery (worker pump, completion dispatch, end check) is
  * reached from the VBlank tick and the idle hook only through these
  * pointers, which the launcher fills when those chunks are placed anyway
@@ -1258,9 +1189,7 @@ void cd_idle_poll(int target, const volatile int *counter) {
      * gaps of a card check still broke it (Silent Hill: retried for ~40 s,
      * rewriting the card's write-test frame 63); the VBlank tick, which
      * runs before the BIOS handler, did not. */
-#ifndef PV2_NO_CARD_QUIET   /* diagnostic A/B */
     if (bus_taken()) i->card_quiet = CARD_QUIET_FRAMES;
-#endif
     if (c != i->count) {
         if (i->card_quiet) --i->card_quiet;
         if (i->count >= 0) { i->anchor = i->last; i->anchor_count = i->count + 1; }
@@ -1269,14 +1198,10 @@ void cd_idle_poll(int target, const volatile int *counter) {
         i->mode = T1_MODE; PV2_STAT(pv2_idle_stats.mode = i->mode;)
     }
     i->last = now;
-#ifdef PV2_T1_STRICT_IDLE   /* diagnostic A/B: old rule for the idle hook only */
-    i->clock_ok = (i->mode & 0x100) && !(i->mode & 0x8) && (!(i->mode & 1) || (i->mode & 6) == 6);
-#else
     i->clock_ok = t1_hblank_clock(i->mode);
-#endif
     if (c >= target || read_pumping || (!read_remaining && !STREAM_BUSY())) return;
     if (!i->clock_ok) { PV2_STAT(++pv2_idle_stats.no_clock;) return; }
-#ifdef MMCE_PACKET_WORKER
+#ifdef MMCE_STREAM
     if (pv2_irq_busy) return;   /* the quiet time after a tick (irq_quiet) */
 #endif
     uint32_t frames = (uint32_t)(c - i->anchor_count);
@@ -1303,15 +1228,11 @@ void cd_idle_poll(int target, const volatile int *counter) {
     if (bus_taken()) { idle_irq_restore(sr); PV2_STAT(++pv2_idle_stats.skipped;) return; }
     ++pv2_idle_stats.steps; i->last_step = c;
     uint32_t ticks_before = TICKS(), got0 = delivered.bytes;
-#ifdef MMCE_PACKET_WORKER
 #ifdef MMCE_STREAM
     pv2_in_step = 1;
     if (!read_remaining) cd_stream_tick(bytes); else
-#endif
     { if (pv2_read_hooks.pump) pv2_read_hooks.pump(0, bytes); if (pv2_read_hooks.done) pv2_read_hooks.done(); }
-#ifdef MMCE_STREAM
     pv2_in_step = 0;
-#endif
 #else
     /* A frame with room for less than a full poll still gets a 256-byte step:
      * a game that reaches its VSync wait late in every frame and never polls
@@ -1362,7 +1283,7 @@ void pv2_read_end_check(void) {
 #endif
     pv2_sdk_queue_complete(cd_data_sync(1) < 0 ? 5 : 2);
 }
-#ifdef MMCE_PACKET_WORKER
+#ifdef MMCE_STREAM
 /* The way into every read (cd_read, CdReadFile via cd_read) registers the
  * machinery here: the static references place it exactly with the hooks that
  * can start one. */
@@ -1417,7 +1338,7 @@ int cd_read_sync(int mode, uint8_t *result) {
  * times per frame without reaching its VSync wait, and the hooked wait's
  * counter (a game variable) stays still while it loads, so the counter
  * test alone left every poll status-only: the read never moved. */
-#ifdef MMCE_PACKET_WORKER
+#ifdef MMCE_STREAM
 static unsigned tick_worked(void);
 #else
 #define tick_worked() 0u
@@ -1440,7 +1361,7 @@ static int cd_read_sync_impl(int mode, uint8_t *result) {
     return n;
 }
 
-#ifdef MMCE_PACKET_WORKER
+#ifdef MMCE_STREAM
 /* ---- VBlank interrupt worker (stream variant) ----
  * A game waiting for its CD callback in a busy loop needs transfers from an
  * interrupt (real libcd delivers sectors from the CD interrupt). libetc's and
@@ -1458,12 +1379,10 @@ static int cd_read_sync_impl(int mode, uint8_t *result) {
 /* own: up to four reclaimed kernel RAM ranges (start, end) from the launcher.
  * After _96_remove nothing of the BIOS runs there: a PC inside is the
  * resident (or a module's code), not the BIOS. */
-#define PV2_IRQ_OWN 4
-struct pv2_irq { uint32_t stack_top, next, own[2 * PV2_IRQ_OWN], *acknowledge; };
 volatile struct pv2_irq pv2_irq;          /* all but next from the launcher */
 static inline __attribute__((always_inline)) int own_pc(uint32_t epc) {
     for (unsigned i = 0; i < PV2_IRQ_OWN; ++i)
-        if (epc >= pv2_irq.own[2 * i] && epc < pv2_irq.own[2 * i + 1]) return 1;
+        if (epc >= pv2_irq.own[i].start && epc < pv2_irq.own[i].end) return 1;
     return 0;
 }
 /* A program that waits in the BIOS (WaitEvent, TestEvent) for an event of the CD: $v0 is the event's control block
@@ -1531,9 +1450,6 @@ static uint32_t vector_offset(void) {               /* 0 or PV2_ENTRY2: ours */
 }
 static void irq_attach(void) {
     const uint32_t e = (uint32_t)(uintptr_t)pv2_exc_entry, op = VECTOR[1] >> 16;
-#ifdef PV2_NO_IRQ
-    return;
-#endif
     /* only over the standard "lui k0,hi; addiu k0,k0,lo; jr k0; nop", or the
      * same with "ori k0,k0,lo": a game that installs its own vector after
      * CdInit (Knockout Kings 2000/2001, Tomb Raider II/III; built in code,
@@ -1708,9 +1624,7 @@ void pv2_change_tick(uint32_t epc) {
     }
     pv2_irq_tick(epc);
 }
-#ifdef MMCE_STREAM
 unsigned pv2_line_clock(void) { return irq_state.clock; }
-#endif
 /* The quiet time after a stream's transfers belongs to the game: a movie's decoder needs all it can get, and the MDEC works
  * in slices of about 1.5 ms, the DMA interrupt at the end of one starts the next. So the tick returns to the game with
  * the VBlank masked, and v2_irq.S lets it through when root counter 0 has come round four times.
@@ -1739,7 +1653,7 @@ static __attribute__((noinline)) int irq_quiet(uint32_t rounds, uint32_t change)
  * after every callback, and here, at the end of the tick, the interrupted registers go into the old thread's block, as the kernel does
  * it, and the new one's are what the tick returns to; the VBlank, still pending, comes again there.
  * While the new thread runs there is no next sector for the time a drive takes for one: the program would drop it. */
-struct pv2_threads { void (*tick)(uint32_t); uint32_t *next, *runs; uint32_t rounds, *kept; } pv2_threads = {.tick = pv2_irq_tick};
+struct pv2_threads pv2_threads = {.tick = pv2_irq_tick};
 enum { FIRST = 3, REGISTERS = 35, KEPT = 32, SECTOR_ROUNDS = 4, STACK_AT = FIRST + 28, EPC_AT = FIRST + 31 };   /* a thread's block: state, -, $zero, $at ... $ra, EPC, HI, LO, SR */
 #define CURRENT_THREAD (*(uint32_t *volatile *volatile *)(uintptr_t)0x80000108u)
 /* The interrupted registers go into the block `from`, and come from the block `to`. */
@@ -1791,18 +1705,11 @@ void pv2_thread_work(uint32_t epc, uint32_t *kept) {   /* kept: $s0-$s7, $fp and
     t->kept = 0;
     *CURRENT_THREAD = to;
 }
-#ifdef PV2_STATS
-static volatile uint32_t irq_dbg_last, irq_dbg_est;
-#endif
-#ifdef PV2_DBG_PAD   /* diagnostic (with PV2_STATS): VBlanks with a pad/card selection still open; ticks ending < 64 lines before the next VBlank; max tick lines */
-static volatile uint32_t pv2_dbg_pad_sel, pv2_dbg_pad_late, pv2_dbg_pad_max;
-#endif
+#include "tick_debug.h"
 static unsigned irq_work(uint32_t epc, struct irq_state *s, unsigned worked) {
     const int game_pc = game_code(epc);
     if (!(worked & MORE)) {                             /* else the tick goes on after a sector (irq_quiet) */
-#ifdef PV2_DBG_PAD
-        if (CTRL & 2) ++pv2_dbg_pad_sel;
-#endif
+        DEBUG_TICK_BEGINS();
         /* the idle restore point recurs every VBlank but is a VSync wait, not a spin */
         s->spin = !idle_restore_point && epc - s->epc[0] + IRQ_SPIN_BYTES < 2u * IRQ_SPIN_BYTES &&
                   s->epc[0] - s->epc[1] + IRQ_SPIN_BYTES < 2u * IRQ_SPIN_BYTES;
@@ -1810,11 +1717,7 @@ static unsigned irq_work(uint32_t epc, struct irq_state *s, unsigned worked) {
         /* paced stream ready event (v2_stream.c), same guards as transfers */
         int may_fire = game_pc && !read_pumping && !bus_taken();
         KEEP(may_fire);
-#ifdef PV2_DBG_FIRE   /* refusal reasons, 8-bit counters: PC, read pump, SIO select, SIO IRQ */
-        extern volatile uint32_t pv2_dbg_fire[2];
-        if (!may_fire) pv2_dbg_mf += (!game_pc ? 1u : 0u) | (read_pumping ? 0x100u : 0u) | ((CTRL & 2) ? 0x10000u : 0u) |
-                                     ((R16(0xbf801074) & 0x80) ? 0x1000000u : 0u);
-#endif
+        DEBUG_MAY_FIRE(may_fire, game_pc);
         s->file = (uint8_t)cd_stream_vblank(may_fire);
         if (may_fire) { READ_END_CHECK(); pv2_sdk_deliver(worker_invoke_callback); }
         /* Background transfers cost the game CPU time (every byte is polled):
@@ -1840,11 +1743,7 @@ static unsigned irq_work(uint32_t epc, struct irq_state *s, unsigned worked) {
      * re-issues the read). The PC sample cannot tell such a loop from real
      * work, so the read gets the spin budget (scanline-bounded). */
     const int full = spin || (s->starved >= 2u && (read_remaining || file & 1));
-#ifdef PV2_BG_ALWAYS   /* diagnostic A/B build: the old policy */
-    const int background = !full && cd_stream_busy();
-#else
     const int background = !full && cd_stream_busy() && (s->starved >= 2u || file & 2 || stream > 1u);
-#endif
     unsigned max_steps = full ? 64u : background ? 16u : 0;
     /* Nothing but music: there is time. A program that waits for the VBlank in a loop of its own puts its picture out right after it and
      * draws the next one; with our 5 ms in front of that, the picture was shown before it was finished (Street Fighter EX2 Plus). So
@@ -1858,186 +1757,11 @@ static unsigned irq_work(uint32_t epc, struct irq_state *s, unsigned worked) {
         *(volatile uint32_t *)pv2_irq.acknowledge = 0;  /* the kernel leaves that counter's interrupt alone (v2_irq.S) */
         return LATE;
     }
+    DEBUG_REPORTS(epc);
+    PV2_STAT(if (spin && game_pc) ++pv2_idle_stats.irq_spin;)
     /* Interrupted inside the BIOS (ROM, or kernel RAM below the game): it may
      * be driving the memory card over the same bus (NFS III: firstfile on
      * "bu00:" never returned when a tick ran there). Leave the bus alone. */
-#ifdef PV2_DEBUG
-    {
-        static uint32_t debug_ticks;
-        extern int cd_stream_location(void);
-        extern int cd_stream_busy(void);
-        if (++debug_ticks >= 60u && !read_pumping && !bus_taken()) {
-            char line[64], *q = line;
-            debug_ticks = 0;
-            q = debug_hex(q, "v", TICKS());
-            q = debug_hex(q, "pc", epc);
-            extern volatile uint32_t pv2_dbg_delivered, pv2_dbg_queued;
-            extern uint32_t pv2_dbg_sync_cb(void);
-            q = debug_hex(q, "cb", pv2_dbg_sync_cb());
-            q = debug_hex(q, "g", idle_vcount ? (uint32_t)*idle_vcount : 0xffffffffu);
-            q = debug_hex(q, "q", (pv2_dbg_queued << 16) | (pv2_dbg_delivered & 0xffffu));
-            q[-1] = 0;
-            (void)debug_line(line);
-            q = line;
-            q = debug_hex(q, "sl", (uint32_t)cd_stream_location() | ((uint32_t)cd_stream_busy() << 31));
-            extern volatile uint32_t pv2_cmd_log[4], pv2_cmd_count;
-            extern int cd_data_sync(int mode);
-            uint32_t c = pv2_cmd_count;
-            q = debug_hex(q, "n", c);
-            q = debug_hex(q, "e", (uint32_t)(cd_data_sync(1) < 0) | (read_remaining << 8));
-            q = debug_hex(q, "", pv2_cmd_log[(c - 1u) & 3u]);
-            q = debug_hex(q, "m", (uint32_t)idle_mode | ((uint32_t)R16(0xbf801118) << 16));
-            q = debug_hex(q, "k", (pv2_idle_stats.no_clock << 16) | (pv2_idle_stats.steps & 0xffffu));
-            q[-1] = 0;
-            (void)debug_line(line);
-            q = line;   /* last four CD commands, oldest first (cmd | param0 << 8 | accepted << 16) */
-            for (uint32_t i = 4; i; --i) q = debug_hex(q, "c", pv2_cmd_log[(c - i) & 3u]);
-            q[-1] = 0;
-            (void)debug_line(line);
-#ifdef MMCE_PACKET_WORKER
-            {   /* CdRead completion callback: calls, registered pointer */
-                extern volatile uint32_t pv2_dbg_readcb_calls;
-                extern uint32_t pv2_dbg_readcb(void);
-                q = line;
-                q = debug_hex(q, "rc", pv2_dbg_readcb_calls);
-                q = debug_hex(q, "rp", pv2_dbg_readcb());
-                extern int pv2_cd_mode(void);
-                q = debug_hex(q, "md", (uint32_t)pv2_cd_mode());
-                q[-1] = 0;
-                (void)debug_line(line);
-            }
-#endif
-#ifdef PV2_DBG_FIRE
-            q = line;
-            q = debug_hex(q, "fa", pv2_dbg_fire[0]);
-            q = debug_hex(q, "fb", pv2_dbg_fire[1]);
-            q = debug_hex(q, "fm", pv2_dbg_mf);
-            q[-1] = 0;
-            (void)debug_line(line);
-#endif
-#ifdef PV2_DBG_PAD
-            q = line;
-            q = debug_hex(q, "ps", pv2_dbg_pad_sel);
-            q = debug_hex(q, "pl", pv2_dbg_pad_late);
-            q = debug_hex(q, "pm", pv2_dbg_pad_max);
-            q[-1] = 0;
-            (void)debug_line(line);
-#endif
-            q = line;   /* read transport state */
-            q = debug_hex(q, "x", (uint32_t)owned | ((uint32_t)!!sec_active << 1) | ((uint32_t)!!sec_done << 2) |
-                                  ((uint32_t)!!abort_pending << 3) | ((uint32_t)!!pending_active << 4) |
-                                  ((uint32_t)(sec_idle & 0xffu) << 8) | ((uint32_t)(abort_polls & 0xffu) << 16));
-            q = debug_hex(q, "bd", mmce_baud);
-            q = debug_hex(q, "l", sec_lba);
-            q = debug_hex(q, "r", irq_dbg_est);
-            q = debug_hex(q, "u", irq_dbg_last);
-            q = debug_hex(q, "t", pv2_idle_stats.irq_steps);
-            q[-1] = 0;
-            (void)debug_line(line);
-            q = line;   /* failed file reads: see dbg_fail */
-            q = debug_hex(q, "f", dbg_fail[0]); q = debug_hex(q, "", dbg_fail[1]); q = debug_hex(q, "", dbg_fail[2]);
-            q = debug_hex(q, "n", dbg_fail[6]); q = debug_hex(q, "a", dbg_fail[7]);
-            q[-1] = 0;
-            (void)debug_line(line);
-            q = line;
-            q = debug_hex(q, "g", dbg_fail[3]); q = debug_hex(q, "", dbg_fail[4]); q = debug_hex(q, "", dbg_fail[5]);
-            q[-1] = 0;
-            (void)debug_line(line);
-            q = line;   /* disc bursts: pieces, failures, reads by the base path, bytes delivered, pv2_session.burst */
-            q = debug_hex(q, "bu", pv2_burst_stats[0]);
-            q = debug_hex(q, "bf", pv2_burst_stats[1]);
-            q = debug_hex(q, "bb", pv2_burst_stats[2]);
-            q = debug_hex(q, "by", delivered.bytes);
-            q = debug_hex(q, "bs", pv2_session.burst);
-            q[-1] = 0;
-            (void)debug_line(line);
-#ifdef PV2_DEBUG_MORE
-            q = line;   /* transport profile, cumulative */
-            extern volatile uint32_t pv2_prof_pb, pv2_prof_pl, pv2_prof_tc, pv2_prof_tl;
-            q = debug_hex(q, "pb", pv2_prof_pb);
-            q = debug_hex(q, "pl", pv2_prof_pl);
-            q = debug_hex(q, "tc", pv2_prof_tc);
-            q = debug_hex(q, "tl", pv2_prof_tl);
-            q = debug_hex(q, "db", delivered.bytes);
-            q[-1] = 0;
-            (void)debug_line(line);
-#ifdef PV2_PEEK1
-            q = line;   /* test builds: game words at PV2_PEEK1..4 (-DPV2_PEEK1=0x... etc.) */
-#ifndef PV2_PEEK2
-#define PV2_PEEK2 PV2_PEEK1
-#endif
-#ifndef PV2_PEEK3
-#define PV2_PEEK3 PV2_PEEK1
-#endif
-#ifndef PV2_PEEK4
-#define PV2_PEEK4 PV2_PEEK1
-#endif
-            q = debug_hex(q, "k1", R32(PV2_PEEK1));
-            q = debug_hex(q, "k2", R32(PV2_PEEK2));
-            q = debug_hex(q, "k3", R32(PV2_PEEK3));
-            q = debug_hex(q, "k4", R32(PV2_PEEK4));
-            q[-1] = 0;
-            (void)debug_line(line);
-#endif
-#ifdef MMCE_STREAM
-            q = line;   /* stream events, cumulative */
-            extern volatile uint32_t pv2_dbg_ready_fired, pv2_dbg_get_words, pv2_dbg_unannounced, pv2_dbg_get_refused, pv2_dbg_last_cb, pv2_dbg_last_ev;
-            q = debug_hex(q, "rf", pv2_dbg_ready_fired);
-            q = debug_hex(q, "gw", pv2_dbg_get_words);
-            q = debug_hex(q, "un", pv2_dbg_unannounced | (pv2_dbg_get_refused << 16));
-            q = debug_hex(q, "st", (uint32_t)cd_stream_location());
-            q[-1] = 0;
-            (void)debug_line(line);
-            q = line;
-            q = debug_hex(q, "cb", pv2_dbg_last_cb);
-            q = debug_hex(q, "ev", pv2_dbg_last_ev);
-            q[-1] = 0;
-            (void)debug_line(line);
-#endif
-#endif   /* PV2_DEBUG_MORE */
-        }
-    }
-#endif
-#if defined(PV2_DBG_SOUND) && defined(MMCE_STREAM)   /* every 64 VBlanks: see pv2_dbg_sound */
-    extern volatile uint16_t pv2_dbg_sound[5];
-    static uint8_t sound_ticks;
-    if (++sound_ticks >= 64u && !read_pumping && !bus_taken()) {
-        char line[64], *q = line;
-        q = debug_hex(q, "sd ", (uint32_t)pv2_dbg_sound[0] << 16 | pv2_dbg_sound[1]);
-        q = debug_hex(q, "", (uint32_t)pv2_dbg_sound[2] << 16 | pv2_dbg_sound[3]);
-        q = debug_hex(q, "", (uint32_t)pv2_dbg_sound[4] << 16 | sound_ticks);
-        q = debug_hex(q, "pc ", epc);
-        q[-1] = 0; (void)debug_line(line); sound_ticks = 0;
-#if PV2_DBG_SOUND + 0 > 1
-        extern volatile uint16_t pv2_dbg_sound_log[48]; extern volatile uint8_t pv2_dbg_sound_at;
-        for (unsigned i = 0; i < pv2_dbg_sound_at && i < 48u;) {
-            q = line; q = debug_hex(q, "sl ", (uint32_t)pv2_dbg_sound_log[i] << 16 | pv2_dbg_sound_log[i + 1]);
-            for (i += 2; i & 7u; i += 2) q = debug_hex(q, "", (uint32_t)pv2_dbg_sound_log[i] << 16 | pv2_dbg_sound_log[i + 1]);
-            q[-1] = 0; (void)debug_line(line);
-        }
-        pv2_dbg_sound_at = 0;
-#endif
-    }
-#endif
-#ifdef PV2_DBG_MOVIE   /* every 64 VBlanks: see pv2_dbg_movie */
-    extern volatile uint16_t pv2_dbg_movie[10];
-    extern volatile uint32_t pv2_dbg_lap[4];
-    if (pv2_dbg_lap[0] && !read_pumping && !bus_taken()) {
-        char line[64], *q = line;
-        for (int i = 0; i < 4; ++i) q = debug_hex(q, i ? "" : "ml ", pv2_dbg_lap[i]);
-        q[-1] = 0; pv2_dbg_lap[0] = 0;
-        (void)debug_line(line);
-    }
-    if (++pv2_dbg_movie[7] >= 64u && !read_pumping && !bus_taken()) {
-        char line[64], *q = line;
-        for (int i = 0; i < 6; i += 2) q = debug_hex(q, i ? "" : "mv ", (uint32_t)pv2_dbg_movie[i] << 16 | pv2_dbg_movie[i + 1]);
-        q = debug_hex(q, "", (uint32_t)pv2_dbg_movie[8] << 16 | pv2_dbg_movie[9]); pv2_dbg_movie[8] = pv2_dbg_movie[9] = 0;
-        q[-1] = 0;
-        pv2_dbg_movie[0] = pv2_dbg_movie[1] = pv2_dbg_movie[2] = pv2_dbg_movie[3] = pv2_dbg_movie[7] = 0;
-        (void)debug_line(line);
-    }
-#endif
-    PV2_STAT(if (spin && game_pc) ++pv2_idle_stats.irq_spin;)
     if (idle || !game_pc || read_pumping || bus_taken()) return 0;
     uint16_t mode = idle_state.mode;
     if (!mode) mode = T1_MODE;
@@ -2096,12 +1820,7 @@ go_on:
         else if (cd_stream_busy()) cd_stream_tick(fill ? bytes : 2340u);
         else break;
         READ_HOOK(done);
-#ifdef PV2_STATS
-        ++pv2_idle_stats.irq_steps;
-        irq_dbg_last = ((uint32_t)max_steps << 16) | (uint16_t)(T1_COUNT - start);
-        irq_dbg_est = ((uint32_t)xfer_lpk << 16) | (limit & 0xfffu) | ((uint32_t)(bytes >> 8) << 12) | ((uint32_t)clock << 31) |
-                      ((uint32_t)(full && !spin) << 30) | ((uint32_t)spin << 29);
-#endif
+        PV2_STAT(debug_step((uint16_t)(T1_COUNT - start), max_steps, limit, bytes, clock, full, spin);)
         if (fill) {
             uint32_t got = delivered.bytes - got0;
             step_sample(now, got);
@@ -2126,16 +1845,7 @@ go_on:
         }
         wait_us(PAD_QUIET_US);
     }
-#ifdef PV2_DBG_MOVIE
-    { extern volatile uint16_t pv2_dbg_movie[10]; pv2_dbg_movie[3] = (uint16_t)(pv2_dbg_movie[3] + (uint16_t)(T1_COUNT - start)); }
-#endif
-#ifdef PV2_DBG_PAD
-    {
-        uint32_t used = (uint16_t)(T1_COUNT - start);
-        if (clock && used + 64u > frame) ++pv2_dbg_pad_late;
-        if (clock && used > pv2_dbg_pad_max) pv2_dbg_pad_max = used;
-    }
-#endif
+    DEBUG_TICK_ENDS(start, clock, frame);
     return 0;
 }
 #endif

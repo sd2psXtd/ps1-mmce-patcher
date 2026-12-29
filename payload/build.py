@@ -38,20 +38,13 @@ LINK_A, LINK_B = 0x80100000, 0x80134564   # B - A deliberately not 64 KiB aligne
 
 # The libcd names each variant serves come from PV2_STUB declarations in the
 # C sources (pv2_stub.h), collected by stub_declarations() from the same
-# preprocessed code that is compiled: 'full' = PoC base + control modules,
-# PoC disc module and the v2 state/callback wrappers (v2_sdk.c); 'stream'
-# adds the PoC streaming (forked as v2_stream.c) and the VBlank worker.
-# Smallest first: the launcher uses the first variant implementing every
-# name the game calls. (name, v2_sdk state wrappers, PoC disc module)
-# 'core' (PoC base) and 'state' (+ v2_sdk) are no longer shipped: with the
-# stream variant all blobs no longer fit the launcher image, and a game that
-# needed only them pays <= 1.5 KiB more resident on 'full' (chunks are placed
-# per need). They stay buildable for comparison.
-VARIANTS = [('full', True, True, False), ('stream', True, True, True)]
+# preprocessed code that is compiled. 'stream' (-DMMCE_STREAM) adds streams
+# (v2_stream.c) and the VBlank worker to 'full'. Smallest first: the launcher
+# uses the first variant implementing every name the game calls.
+VARIANTS = ['full', 'stream']
 CONFIG = ['mmce_config', 'pv2_session', 'mmce_read_impl', 'pv2_base_impl', 'pv2_file_step', 'pv2_sector_step',
           'pv2_burst_base', 'pv2_burst_step', 'pv2_burst_last', 'pv2_redirect_step', 'pv2_redirect', 'pv2_load_exec', 'pv2_load', 'pv2_exec',
-          'cd_idle_poll_thunk', 'pv2_reset_callback', 'pv2_back', 'pv2_notes', 'pv2_sdk', 'pv2_card_state']
-DISC_CONFIG = ['cd_disc_config', 'pv2_subq_find']
+          'cd_idle_poll_thunk', 'pv2_reset_callback', 'pv2_back', 'pv2_notes', 'pv2_sdk', 'pv2_card_state', 'cd_disc_config', 'pv2_subq_find']
 STREAM_CONFIG = ['cd_stream_config', 'pv2_irq', 'mmce_game_gp', 'cd_overlay_check', 'cd_stream_audio', 'cd_stream_mdec', 'cd_stream_pace',
                  'cd_stream_sound', 'cd_stream_music', 'cd_stream_skip', 'pv2_tick_call', 'pv2_change_tick', 'cd_read_whole'] + (
                  THREADS := ['pv2_thread_tick', 'pv2_invoke_call', 'pv2_threads'])
@@ -62,9 +55,8 @@ if {'-DPV2_DEBUG', '-DPV2_DBG_PAD'} & set(DEFINES) and '-DPV2_STATS' not in DEFI
 # pv2_read_hooks (registered by cd_read / cd_read_sync, mmce_pipe.c).
 READ_HOOKS = ['pv2_read_hooks', 'cd_worker_pump', 'cd_dispatch_completion', 'pv2_read_end_check']
 # PoC entry points wrapped by v2_sdk.c (renamed only in PoC translation units).
-RENAMES = ['cd_init', 'cd_control', 'cd_control_f', 'cd_control_b']
-# Wrapped by mmce_pipe.c in every variant (VSync idle pumping).
-IDLE_RENAMES = ['cd_read_sync', 'cd_read']
+# The last two are wrapped by mmce_pipe.c (VSync idle pumping).
+RENAMES = ['cd_init', 'cd_control', 'cd_control_f', 'cd_control_b', 'cd_search_file', 'cd_read_sync', 'cd_read']
 R_TYPES = {'R_MIPS_32': 1, 'R_MIPS_26': 2, 'R_MIPS_HI16': 3, 'R_MIPS_LO16': 4}
 
 
@@ -110,24 +102,19 @@ LLC_SMALL = ['-disable-mips-df-succbb-search=false', '-disable-mips-df-forward-s
              '-tail-merge-threshold=1000', '-mips-tail-calls']
 
 
-def compile_lto(out, poll_bytes, state, disc, stream=False):
+def compile_lto(out, poll_bytes, stream):
     flags = ['--target=mipsel-none-elf', '-march=mips1', '-mno-check-zero-division', '-mabi=32',
              '-msoft-float', '-mno-abicalls', '-fno-pic', '-fno-pie', '-G0', '-Oz', '-ffreestanding',
              '-fno-builtin', '-ffunction-sections', '-fdata-sections', '-fno-stack-protector',
-             '-Wall', '-Wextra', '-Werror', '-flto', '-DMMCE_EXTRA_SDK',
+             '-Wall', '-Wextra', '-Werror', '-flto',
              *DEFINES,
              '-DMMCE_READ_POLL_BYTES=%d' % poll_bytes, '-I' + str(SDK), '-I' + str(HERE), '-I' + str(LIBCD)]
     # Transport: mmce_pipe.c (pipeline-with-ACK only).
-    sources = [LIBCD / 'hooks.c', COMMON / 'memory.c', LIBCD / 'sdk_services.c']
-    renames = ['-D%s=poc_%s' % (n, n) for n in IDLE_RENAMES]
-    if disc:
-        flags.append('-DMMCE_DISC_SERVICES')
-        sources.append(LIBCD / 'disc_services.c')
-    if state:
-        renames += ['-D%s=poc_%s' % (n, n) for n in RENAMES + (['cd_search_file'] if disc else [])]
-    config = CONFIG + (DISC_CONFIG if disc else []) + (STREAM_CONFIG if stream else [])
+    sources = [LIBCD / 'hooks.c', COMMON / 'memory.c', LIBCD / 'sdk_services.c', LIBCD / 'disc_services.c']
+    renames = ['-D%s=poc_%s' % (n, n) for n in RENAMES]
+    config = CONFIG + (STREAM_CONFIG if stream else [])
     if stream:
-        flags += ['-DMMCE_STREAM', '-DMMCE_PACKET_WORKER', '-DMMCE_BIOS_IRQ_WORKER']
+        flags.append('-DMMCE_STREAM')
         sources.append(LIBCD / 'packet_worker.c')
         renames.append('-Dmmce_baud=pv2_worker_baud')   # mmce_pipe.c alias of pv2_session.baud
     compiled = []   # (source, flags) of every C translation unit, for the stub scan
@@ -141,8 +128,7 @@ def compile_lto(out, poll_bytes, state, disc, stream=False):
         run(LLVM / 'clang', *flags, *renames, *own, '-c', name, '-o', obj)
         objs.append(obj)
         compiled.append((name, flags + renames + own))
-    v2 = [HERE / 'mmce_pipe.c'] + ([HERE / 'v2_disc.c'] if disc else []) + \
-        ([HERE / 'v2_stream.c', HERE / 'v2_driver.c'] if stream else []) + ([HERE / 'v2_sdk.c'] if state else [])
+    v2 = [HERE / 'mmce_pipe.c', HERE / 'v2_disc.c'] + ([HERE / 'v2_stream.c', HERE / 'v2_driver.c'] if stream else []) + [HERE / 'v2_sdk.c']
     for name in v2:
         obj = out / (name.stem + '.o')
         run(LLVM / 'clang', *flags, '-c', name, '-o', obj)
@@ -298,11 +284,12 @@ def apply(image, entries, delta, base):
     return bytes(out)
 
 
-def build_variant(out, poll_bytes, name, state, disc, stream):
+def build_variant(out, poll_bytes, name):
     import chunked
+    stream = name == 'stream'
     out = out / name
     out.mkdir(parents=True, exist_ok=True)
-    obj, public, hooks, config = compile_lto(out, poll_bytes, state, disc, stream)
+    obj, public, hooks, config = compile_lto(out, poll_bytes, stream)
     sections = chunked.input_sections(obj)
     elf_a = chunked.link(LLD, obj, public, sections, chunked.layout(sections, LINK_A, False), out / 'payload-a.elf')
     elf_b = chunked.link(LLD, obj, public, sections, chunked.layout(sections, LINK_B, True), out / 'payload-b.elf')
@@ -446,8 +433,8 @@ def main():
     # launcher keeps only the chunk tables and reads the needed chunks
     # from this file on the SD card (verified by size + SHA-256 first).
     payload_file = bytearray()
-    for name, state, disc, stream in VARIANTS:
-        h, d, m, blob, relocs = build_variant(out, a.poll_bytes, name, state, disc, stream)
+    for name in VARIANTS:
+        h, d, m, blob, relocs = build_variant(out, a.poll_bytes, name)
         payload_file += bytes(-len(payload_file) % 4)
         d = d.replace('@FILE_OFFSET@', '0x%x' % len(payload_file))
         m['file_offset'] = len(payload_file)

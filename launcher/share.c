@@ -239,8 +239,8 @@ uint32_t share_build(const struct placement *p, const struct shared_module *s, u
         uint32_t *w = share_words + n;
         guard_part(w, 0); w += GUARD_HEAD;
         w = put_store(w, s->slots, placed_at(p, &payload->sdk));
-        w = put_store(w, s->slots + 4u, sc + 16u);
-        w = put_store(w, s->ds_reading ? s->ds_reading : sc, sc + 28u);   /* as in install_stream */
+        w = put_store(w, s->slots + 4u, sc + (uint32_t)offsetof(struct cd_stream_config, ready_slot));
+        w = put_store(w, s->ds_reading ? s->ds_reading : sc, sc + (uint32_t)offsetof(struct cd_stream_config, ds_reading));   /* as in install_stream */
         w = put_store(w, s->reset_cb, rc);
         *w++ = gp ? 0x3c090000u | ((gp + 0x8000u) >> 16) : 0;
         *w++ = gp ? 0xad3c0000u | (gp & 0xffffu) : 0;

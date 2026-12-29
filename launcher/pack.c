@@ -40,8 +40,9 @@ static uint32_t beside_count;                 /* modules without libcd calls tha
 
 /* Below the two buffers: the head of the pack, and a mark or
  * sum for every sector of the module being patched. */
-#define SESSION_BYTES 32u   /* of pv2_session what the launcher knows */
-#define START_VALUES (5u + SESSION_BYTES / 4u + 4u)
+/* What the residents of the pack must hold on a start: handles, speed, the exception vector. */
+struct start_values { struct mmce_config config; uint32_t session[PV2_SESSION_BYTES / 4u], vector[4]; };
+#define START_VALUES (sizeof(struct start_values) / 4u)
 struct pack_run { uint32_t first; uint16_t count, data; };
 #define RUNS 254u              /* the table is one sector */
 #define MODULE_RUNS 24u        /* the most for one module: every piece makes its loading a little slower */
@@ -51,7 +52,7 @@ struct pack_run { uint32_t first; uint16_t count, data; };
 #define REFUSED_GROUP 30u
 #define HEAD_GROUP 31u
 #define NO_DATA 0xffffu
-struct pack_head { uint8_t magic[4]; uint32_t runs, data, crc; struct pack_run run[RUNS]; uint32_t values[START_VALUES], zero[(PV2_PACK_IMAGES - 16u - 8u * RUNS) / 4u - START_VALUES];
+struct pack_head { uint8_t magic[4]; uint32_t runs, data, crc; struct pack_run run[RUNS]; struct start_values values; uint32_t zero[(PV2_PACK_IMAGES - 16u - 8u * RUNS) / 4u - START_VALUES];
                    struct pv2_resident_image image[PV2_IMAGES]; struct pv2_disc_record disc; struct pv2_module_names names;
                    struct pv2_module_start starts[PV2_MODULES]; };
 #define head_buffer (*(struct pack_head *)(uintptr_t)(MODULE_LIMIT - 12288u))
@@ -388,11 +389,7 @@ static void index_key(uint32_t boot_lba) {
                           (several_discs() ? 16u : 0u) | (discs.subq ? 32u : 0u) | (g.sound_map ? 64u : 0u) | (g.music ? 128u : 0u) | discs.tracks << 8 | european() << 18 |
                           (g.sector_lines != LINES_USUAL ? (g.sector_lines & 0xffffu) == (LINES_USUAL & 0xffffu) ? 1u << 16 : 2u << 16 : 0u);
     pack_index.boot_lba = boot_lba; pack_index.dir_hash[0] = dir_hash[0]; pack_index.dir_hash[1] = dir_hash[1];
-#ifdef PV2_NO_KERNEL_RAM
-    pack_index.kernel_key = 0;
-#else
     pack_index.kernel_key = kernel_key();
-#endif
 }
 static void open_pack(void) {
     uint8_t fd = 0;
@@ -524,19 +521,18 @@ static void mark(uint32_t off, uint32_t bytes) {
     if (!off || (off & IN_RECORD)) return;
     for (uint32_t s = off / 2048u; s <= (off + bytes - 1u) / 2048u; ++s) sector_sum[s][0] = 1;
 }
-/* What a resident's mmce_config and pv2_session must hold on this start. */
-static void start_values(uint32_t v[START_VALUES]) {
-    const uint32_t now[13] = {0x45434d4d, g.slot, g.data_fd, g.data_stride, g.data_offset, g.baud, selected_ack, g.pack_fd, g.burst,
-                             ladder_word(0), ladder_word(1), ladder_word(2), ladder_word(3)};
-    for (uint32_t i = 0; i < 13; ++i) v[i] = now[i];
-    for (uint32_t i = 0; i < 4; ++i) v[13u + i] = *(volatile uint32_t *)(uintptr_t)(0x80000080u + 4u * i);
+static void start_values(struct start_values *v) {
+    _Static_assert(LADDER_WORDS == 4 && sizeof v->session == 8u * 4u, "struct pv2_session");
+    *v = (struct start_values){.config = {PV2_CONFIG_MAGIC, g.slot, g.data_fd, g.data_stride, g.data_offset},
+                               .session = {g.baud, selected_ack, g.pack_fd, g.burst, ladder_word(0), ladder_word(1), ladder_word(2), ladder_word(3)}};
+    for (uint32_t i = 0; i < 4; ++i) v->vector[i] = *(volatile uint32_t *)(uintptr_t)(0x80000080u + 4u * i);
 }
 /* The same for a module starter. */
 void starter_params(struct pv2_starter_params *p, uint32_t record) {
-    uint32_t v[START_VALUES];
-    start_values(v);
+    struct start_values v;
+    start_values(&v);
     *p = (struct pv2_starter_params){.select = 0x1003u | (uint32_t)g.slot << 13, .baud = g.baud, .fd = {g.pack_fd, g.overlay ? g.data_fd : g.pack_fd},
-                                     .gap = {0, g.overlay ? g.data_stride - 2048u : 0}, .vector = {v[13], v[14], v[15], v[16]}, .record = record};
+                                     .gap = {0, g.overlay ? g.data_stride - 2048u : 0}, .vector = {v.vector[0], v.vector[1], v.vector[2], v.vector[3]}, .record = record};
 }
 
 /* Sectors of a program that fit below the pack's buffers, with its record and the staging of what its
@@ -839,7 +835,7 @@ static uint32_t pack_module(uint8_t fd, uint32_t m, uint32_t pack_off) {
         sum_words(program_sector(buf, &hole, s), 2048u, sum);
         sector_sum[s][0] = !g.overlay || sum[0] != sector_sum[s][0] || sum[1] != sector_sum[s][1];
     }
-    mark(config, 20u); mark(session, SESSION_BYTES); mark(starter, sizeof(struct pv2_starter_params)); mark(block, block_bytes);
+    mark(config, sizeof(struct mmce_config)); mark(session, PV2_SESSION_BYTES); mark(starter, sizeof(struct pv2_starter_params)); mark(block, block_bytes);
     const uint32_t runs = run_count, sum_at = summed || crc16 ? 2048u + last - base : crc ? TEXT_CRC : elsewhere & WORD_SUM ? SPARE_WORD : 0;
     mark(sum_at, 4u);
     if (!packed) make_runs(index, sectors, pack_off);
@@ -914,7 +910,7 @@ static void write_head(uint8_t fd) {
         for (uint32_t k = 0; k < 8; ++k) crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
     }
     head_buffer.crc = ~crc;
-    start_values(head_buffer.values);
+    start_values(&head_buffer.values);
     for (uint32_t i = 0; i < sizeof head_buffer.zero / 4u; ++i) head_buffer.zero[i] = 0;
     for (uint32_t i = 0; i < sizeof head_buffer.disc / 4u; ++i) ((uint32_t *)&head_buffer.disc)[i] = 0;
     for (uint32_t i = 0; i < PV2_MODULES; ++i) {
@@ -928,7 +924,7 @@ static __attribute__((noinline)) void renew(uint8_t fd, uint32_t i, uint32_t k, 
     const uint32_t at = value_at[i][k], sum_at = value_at[i][3];
     uint32_t was[12], sum;
     struct file f = {g.bus, g.slot, fd};
-    _Static_assert(sizeof was >= sizeof(struct pv2_starter_params) && sizeof was >= SESSION_BYTES, "renew");
+    _Static_assert(sizeof was >= sizeof(struct pv2_starter_params) && sizeof was >= PV2_SESSION_BYTES, "renew");
     if (!at) return;
     if (sum_at && at < redirect.e[i].record) {   /* part of the text (text_sum) */
         if (read_file(&f, at, was, bytes) || read_file(&f, sum_at, &sum, 4)) die("PACK READ FAILED");
@@ -945,23 +941,24 @@ static __attribute__((noinline)) void renew(uint8_t fd, uint32_t i, uint32_t k, 
 /* The residents in the pack hold the handles and speed of the start that wrote
  * them: bring them up to date. (The boot EXE is loaded now, perhaps over the buffers.) */
 static void refresh_values(void) {
-    uint32_t now[START_VALUES], was[START_VALUES], same = 1;
+    struct start_values now, was;
+    uint32_t same = 1;
     struct file f = {g.bus, g.slot, (uint8_t)g.pack_fd};
-    if (read_file(&f, offsetof(struct pack_head, values), was, sizeof was)) die("PACK READ FAILED");
-    start_values(now);
-    for (uint32_t i = 0; i < START_VALUES; ++i) if (now[i] != was[i]) same = 0;
+    if (read_file(&f, offsetof(struct pack_head, values), &was, sizeof was)) die("PACK READ FAILED");
+    start_values(&now);
+    for (uint32_t i = 0; i < START_VALUES; ++i) if (((const uint32_t *)&now)[i] != ((const uint32_t *)&was)[i]) same = 0;
     if (same) return;
     uint8_t result = 0xff;
     struct pv2_starter_params p;
     starter_params(&p, 0);
     if (open_blob("PV2P", MMCE_FS_BLOB_UPDATE, &f.fd)) die("PACK OPEN FOR WRITE FAILED");
     for (uint32_t i = 0; i < redirect.count; ++i) {
-        renew(f.fd, i, 0, now, 20u);
-        renew(f.fd, i, 1, now + 5, SESSION_BYTES);
+        renew(f.fd, i, 0, &now.config, sizeof now.config);
+        renew(f.fd, i, 1, now.session, sizeof now.session);
         renew(f.fd, i, 2, &p, offsetof(struct pv2_starter_params, record));
     }
     pack_put(f.fd, PV2_PACK_STARTER + PV2_STARTER_PARAMS, &p, sizeof p);
-    pack_put(f.fd, offsetof(struct pack_head, values), now, sizeof now);
+    pack_put(f.fd, offsetof(struct pack_head, values), &now, sizeof now);
     if (mmce_fs_close_file(g.bus, g.slot, f.fd, &result) || result) die("PACK CLOSE FAILED");
     message("MODULE PACK UPDATED FOR THIS START");
 }

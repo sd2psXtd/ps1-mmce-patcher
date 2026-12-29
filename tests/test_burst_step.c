@@ -6,13 +6,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-typedef int (*pv2_read_step_t)(unsigned, uint8_t, uint32_t, void *, uint32_t, int);
 enum { STREAM_BLOCK_READY = 1, STREAM_COMPLETE = 2, STREAM_ZEROS = 0xac, STATUS_BUSY = 0xf0 };
 enum { MMCE_FS_BUSY = -16, MMCE_FS_TRANSPORT = -1, CRASH_MMCE_PENDING = 0, MMCE_FS_ARGUMENT = -3 };
-static struct { uint32_t stride, user_offset, slot, fd; } mmce_config = {.fd = 9};
-#include "burst_rate.h"
-#include "starter.h"
-static struct pv2_session { uint32_t burst; uint16_t ladder[BURST_LADDER]; uint32_t good; } pv2_session;
+#include "shared_config.h"
+static struct mmce_config mmce_config = {.fd = 9};
+static struct pv2_session pv2_session;
 static uint32_t dma_channels = 0x0fedcba9;   /* DPCR, the only register used: the DMA channels that may run */
 #define R32(at) (*((at) == 0xbf8010f0 ? &dma_channels : NULL))
 static pv2_read_step_t pv2_burst_base;

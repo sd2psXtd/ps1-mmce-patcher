@@ -4,8 +4,6 @@
 #include <stdlib.h>
 #include <string.h>
 #define MMCE_STREAM
-#define MMCE_EXTRA_SDK
-#define MMCE_DISC_SERVICES
 #define CD_AUDIO 0x80u
 static void die(const char *why) { fprintf(stderr, "commands: %s\n", why); exit(1); }
 static uint8_t cd_playing;
@@ -32,6 +30,10 @@ static void cd_stream_play(int track) { played = track; }
 static void cd_stream_stop(void) { cd_playing = 0; ++stops; }
 static void crash_mmce_cancel_read(void) { ++cancelled; }
 static int pv2_cd_mode(void) { return mode; }
+static int locks;
+static uint32_t worker_lock(void) { ++locks; return 0; }
+static void worker_unlock(uint32_t sr) { (void)sr; --locks; }
+#define invalidate_completion() ((void)(cd->completion_pending = 0))
 #define cd_state state
 static struct { uint8_t read_mode; } cd_stream_config = {0x20};   /* CdlModeSize1 of a later library's CdRead */
 static int streaming;
@@ -45,7 +47,9 @@ static int modes, set_to;
 static int poc_cd_control(uint8_t cmd, const uint8_t *p, uint8_t *r) {
     if (cmd != 0x0e) die("CdRead: another command than Setmode");
     ++modes; set_to = p[0];
-    return control_impl(cmd, p, r);
+    const int accepted = control_impl(cmd, p, r);
+    if (locks) die("interrupts stay off");
+    return accepted;
 }
 
 int main(void) {

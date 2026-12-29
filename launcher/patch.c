@@ -800,49 +800,51 @@ void movie_library(struct pv2_target *t, uint32_t to, uint32_t buffer) {
         if (is && (was || (w + 1 < end && (w[1] & 0x5ffffffcu) == 0x1f801800u))) *w = to + (*w & 3u);
     }
 }
+#define STREAM(field, value) SET(t, sc, cd_stream_config, field, value)
 static const char *install_stream(struct pv2_target *t, const struct placement *p) {
     const struct pv2_libcd_result *found = &facts.detected;
     uint32_t sc = placed_at(p, &p->payload->stream_config), irq = placed_at(p, &p->payload->vblank);
     if (!sc || !p->scratch || !irq) return "PAYLOAD STREAM CONFIG MISSING";
-    tput32(t, sc + 4, p->scratch); tput32(t, sc + 8, STREAM_BUFFER);    /* buffer, capacity */
-    if (facts.plain_read_mode) tput32(t, sc + 12, 0);
+    STREAM(buffer, p->scratch); STREAM(capacity, STREAM_BUFFER);
+    if (facts.plain_read_mode) STREAM(read_mode, 0);
     /* CdRead2_95 (1995-era CdRead2, replaced) installs the game's kept
      * stream library callbacks: refuse a game that calls it without them. */
     uint32_t ready = found->count[PV2_LIBCD_data_ready_callback] == 1 ? found->address[PV2_LIBCD_data_ready_callback] : 0;
     uint32_t interrupt = found->count[PV2_LIBCD_StCdInterrupt] == 1 ? found->address[PV2_LIBCD_StCdInterrupt] : 0;
     for (uint32_t k = 0; k < facts.layout.call_count; ++k)
         if (facts.layout.calls[k].name == PV2_LIBCD_CdRead2_95 && (!ready || !interrupt)) return "CDREAD2 WITHOUT STREAM LIBRARY";
-    if (facts.ready_slot) tput32(t, sc + 16, facts.ready_slot);
-    tput32(t, sc + 28, facts.ds_reading ? facts.ds_reading : sc);   /* sc: the magic number */
-    tput32(t, sc + 32, p->mode & PV2_NEED_SCAN ? placed_at(p, &p->payload->overlay_check) : 0);
-    tput32(t, sc + 36, p->load_exec & PV2_NEED_AUDIO ? placed_at(p, &p->payload->audio) : 0);
-    tput32(t, sc + 40, p->mode & PV2_NEED_MDEC ? placed_at(p, &p->payload->mdec) : 0);
+    if (facts.ready_slot) STREAM(ready_slot, facts.ready_slot);
+    STREAM(ds_reading, facts.ds_reading ? facts.ds_reading : sc);   /* sc: the magic number */
+    STREAM(overlay_check, p->mode & PV2_NEED_SCAN ? placed_at(p, &p->payload->overlay_check) : 0);
+    STREAM(audio, p->load_exec & PV2_NEED_AUDIO ? placed_at(p, &p->payload->audio) : 0);
+    STREAM(mdec, p->mode & PV2_NEED_MDEC ? placed_at(p, &p->payload->mdec) : 0);
     const int music = PV2_HAS_MUSIC(p->mode | p->load_exec);
-    tput32(t, sc + 44, p->mode & PV2_NEED_SOUND ? placed_at(p, music ? &p->payload->music : &p->payload->sound) : 0);
-    tput32(t, sc + 48, music ? 2 : 0);
-    tput32(t, sc + 52, p->mode & PV2_NEED_SKIP ? placed_at(p, &p->payload->skip) : 0);
-    tput32(t, sc + 56, g.sector_lines);
-    tput32(t, sc + 60, (p->mode & (PV2_NEED_MDEC | PV2_NEED_PACE)) == (PV2_NEED_MDEC | PV2_NEED_PACE) ? placed_at(p, &p->payload->pace) : 0);
+    STREAM(sound, p->mode & PV2_NEED_SOUND ? placed_at(p, music ? &p->payload->music : &p->payload->sound) : 0);
+    STREAM(music, music ? 2 : 0);
+    STREAM(skip, p->mode & PV2_NEED_SKIP ? placed_at(p, &p->payload->skip) : 0);
+    STREAM(sector_lines, g.sector_lines);
+    STREAM(pace, (p->mode & (PV2_NEED_MDEC | PV2_NEED_PACE)) == (PV2_NEED_MDEC | PV2_NEED_PACE) ? placed_at(p, &p->payload->pace) : 0);
     if (t->kuseg) ready &= 0x1fffffffu;   /* cd_stream_skip compares it with what the program passes */
-    tput32(t, sc + 20, ready); tput32(t, sc + 24, interrupt);   /* st_data_ready, st_interrupt */
+    STREAM(st_data_ready, ready); STREAM(st_interrupt, interrupt);
+#undef STREAM
     movie_library(t, sc, p->scratch);   /* the magic number, whose bytes 1 and 2 stay: only 0 and 3 are written */
     /* VBlank interrupt entry (payload v2_irq.S): its private stack is the
      * rest of the extra block. */
-    tput32(t, irq, (p->scratch + p->scratch_bytes - 8u) & ~7u);
-    tput32(t, irq + 40u, (uint32_t)(uintptr_t)counter_flag());
+    SET(t, irq, pv2_irq, stack_top, (p->scratch + p->scratch_bytes - 8u) & ~7u);
+    SET(t, irq, pv2_irq, acknowledge, (uint32_t)(uintptr_t)counter_flag());
     const uint32_t change = p->mode & PV2_NEED_CHANGE ? placed_at(p, &p->payload->change) : 0,   /* the lid is watched first */
                    threads = p->mode & PV2_NEED_THREADS ? placed_at(p, &p->payload->thread_tick) : 0,
                    tick = threads ? threads : change;
     if (tick) tput_call(t, placed_at(p, &p->payload->tick_call), tick);
     if (threads) {
         tput_call(t, placed_at(p, &p->payload->invoke_call), threads + PV2_THREAD_CALL);
-        if (change) tput32(t, placed_at(p, &p->payload->threads), change);
+        if (change) SET(t, placed_at(p, &p->payload->threads), pv2_threads, tick, change);
         message("THREADS OF CALLBACKS");
     }
     /* reclaimed kernel RAM: a VBlank there interrupted the resident, not the BIOS */
-    for (uint32_t i = 0, k = 0; i < kernel_free_count && k < 4u; ++i)
+    for (uint32_t i = 0, k = 0; i < kernel_free_count && k < PV2_IRQ_OWN; ++i)
         if (kernel_free[i].end > kernel_free[i].start) {
-            tput32(t, irq + 8u + 8u * k, kernel_free[i].start); tput32(t, irq + 12u + 8u * k, kernel_free[i].end); ++k;
+            SET(t, irq, pv2_irq, own[k].start, kernel_free[i].start); SET(t, irq, pv2_irq, own[k].end, kernel_free[i].end); ++k;
         }
     return 0;
 }
@@ -860,8 +862,15 @@ uint32_t boot_region(const char *boot) {
 }
 static void install_disc(struct pv2_target *t, const struct placement *p, uint32_t at) {
     const uint32_t find = (p->mode & PV2_NEED_SUBQ) ? placed_at(p, &p->payload->subq_find) : 0;
-    tput32(t, at, 0x3144434du); tput32(t, at + 4u, p->scratch); tput32(t, at + 8u, p->scratch_bytes); tput32(t, at + 12u, find);
-    _Static_assert(offsetof(struct disc_about, track_lba) == PV2_DISC_TRACK_TABLE - PV2_DISC_ABOUT, "struct cd_disc_config");
+    SET(t, at, cd_disc_config, magic, CD_DISC_MAGIC);
+    SET(t, at, cd_disc_config, scratch, p->scratch); SET(t, at, cd_disc_config, scratch_capacity, p->scratch_bytes);
+    SET(t, at, cd_disc_config, subq_find, find);
+    /* the rest in one piece */
+#define SAME(ours, theirs) _Static_assert(PV2_DISC_ABOUT + offsetof(struct disc_about, ours) == offsetof(struct cd_disc_config, theirs), #ours)
+    SAME(tracks, count); SAME(leadout, lead_out); SAME(data_sectors, data_sectors); SAME(region, region);
+    SAME(subq_first, subq_first); SAME(subq_last, subq_last); SAME(track_lba, track_lba);
+#undef SAME
+    _Static_assert(PV2_DISC_TRACK_TABLE == offsetof(struct cd_disc_config, track_lba), "payload_reloc.h");
     for (uint32_t i = 0; i < (PV2_DISC_TRACK_TABLE - PV2_DISC_ABOUT) / 4u + discs.tracks; ++i)
         tput32(t, at + PV2_DISC_ABOUT + 4u * i, ((const uint32_t *)&about)[i]);
     if (find && about.subq && !t->module) hex_message("SUBCHANNEL Q OVERRIDES ", about.subq);
@@ -871,8 +880,7 @@ void read_starter(uint8_t *to) {
     struct file f;
     if (open_payload(&f, PV2_PAYLOAD_VARIANTS) || read_payload(&f, PV2_STARTER_FILE_OFFSET, to, PV2_STARTER_SIZE) || close_payload(&f)) die("MODULE STARTER READ FAILED");
 }
-/* What the LoadExec replacement needs (payload struct pv2_exec: step, pack,
- * low, high); step: how this resident reads the disc. */
+/* What the LoadExec replacement needs; step: how this resident reads the disc. */
 static void install_exec(struct pv2_target *t, const struct placement *p, uint32_t step) {
     const uint32_t at = t->exec_at;
     struct pv2_range own = {0xffffffffu, 0};   /* pieces in the way of some module's text */
@@ -884,8 +892,8 @@ static void install_exec(struct pv2_target *t, const struct placement *p, uint32
             if (a.end > own.end) own.end = a.end;
         }
     if (!own.end) own.start = 0;
-    tput32(t, at, g.overlay ? step : placed_at(p, &p->payload->file_step)); tput32(t, at + 4u, !g.overlay);
-    tput32(t, at + 8u, own.start); tput32(t, at + 12u, own.end);
+    SET(t, at, pv2_exec, step, g.overlay ? step : placed_at(p, &p->payload->file_step)); SET(t, at, pv2_exec, pack, !g.overlay);
+    SET(t, at, pv2_exec, low, own.start); SET(t, at, pv2_exec, high, own.end);
 }
 /* What a module that returns must find again (payload/starter.h). */
 struct pv2_resident_image boot_image;
@@ -976,11 +984,13 @@ static const char *install(struct pv2_target *t, const struct placement *p) {
     uint32_t impl_at = placed_at(p, &payload->read_impl);
     uint32_t step = placed_at(p, PV2_BURSTS_ONLY(p->mode) ? &payload->burst_last : sectors_path ? &payload->sector_step : &payload->file_step);
     if (!config || !session || !impl_at || !step) return "PAYLOAD CONFIG MISSING";
-    tput32(t, config, PV2_CONFIG_MAGIC); tput32(t, config + 4, g.slot); tput32(t, config + 8, data_file ? g.data_fd : g.fd);
-    tput32(t, config + 12, data_file ? g.data_stride : g.stride); tput32(t, config + 16, data_file ? g.data_offset : g.offset);
-    tput32(t, session, g.baud); tput32(t, session + 4, selected_ack); tput32(t, session + 8, g.pack_fd);
-    tput32(t, session + 12, g.burst);   /* always: modules that burst copy the boot resident's session */
-    for (uint32_t i = 0; i < 4u; ++i) tput32(t, session + 16u + 4u * i, ladder_word(i));
+    SET(t, config, mmce_config, magic, PV2_CONFIG_MAGIC); SET(t, config, mmce_config, slot, g.slot);
+    SET(t, config, mmce_config, fd, data_file ? g.data_fd : g.fd);
+    SET(t, config, mmce_config, stride, data_file ? g.data_stride : g.stride);
+    SET(t, config, mmce_config, user_offset, data_file ? g.data_offset : g.offset);
+    SET(t, session, pv2_session, baud, g.baud); SET(t, session, pv2_session, ack, selected_ack); SET(t, session, pv2_session, pack_fd, g.pack_fd);
+    SET(t, session, pv2_session, burst, g.burst);   /* always: modules that burst copy the boot resident's session */
+    for (uint32_t i = 0; i < LADDER_WORDS; ++i) tput32(t, session + (uint32_t)offsetof(struct pv2_session, ladder) + 4u * i, ladder_word(i));
     t->burst = (p->mode & PV2_NEED_BURST) != 0;
     if (t->burst) {   /* in front of the path chosen above, which stays the fallback */
         uint32_t burst = placed_at(p, &payload->burst_step), burst_base = placed_at(p, &payload->burst_base);
@@ -998,11 +1008,11 @@ static const char *install(struct pv2_target *t, const struct placement *p) {
         if (!rstep || !base_at || !table) return "PAYLOAD REDIRECT MISSING";
         tput32(t, base_at, step);
         step = rstep;
-        tput32(t, table, redirect.count);
+        SET(t, table, pv2_redirect_table, count, redirect.count);
         for (uint32_t i = 0; i < redirect.count; ++i) {
             const struct pv2_redirect_entry *e = &redirect.e[i];
-            tput32(t, table + 4u + 12u * i, e->lba); tput32(t, table + 8u + 12u * i, e->count);
-            tput32(t, table + 12u + 12u * i, module_readable(i) ? e->pack_offset : 0);
+            SET(t, table, pv2_redirect_table, e[i].lba, e->lba); SET(t, table, pv2_redirect_table, e[i].count, e->count);
+            SET(t, table, pv2_redirect_table, e[i].pack_offset, module_readable(i) ? e->pack_offset : 0);
         }
     }
     tput32(t, impl_at, step);

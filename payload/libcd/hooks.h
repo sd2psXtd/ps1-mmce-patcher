@@ -1,7 +1,7 @@
 #ifndef CRASH_CD_H
 #define CRASH_CD_H
 #include <stdint.h>
-struct mmce_config { uint32_t magic, slot, fd, stride, user_offset; };
+#include "shared_config.h"
 extern volatile struct mmce_config mmce_config;
 /* CdRead and the drive commands. One block for the same reason as the stream's (v2_stream.c). */
 struct cd_state {

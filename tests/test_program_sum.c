@@ -9,7 +9,7 @@ struct pv2_range { uint32_t start, end; };
 struct extent { uint32_t lba, size; };
 struct file { void *bus; int slot; uint8_t fd; };
 struct pv2_starter_params { uint32_t w[12]; };
-enum { SESSION_BYTES = 16 };
+enum { PV2_SESSION_BYTES = 16 };
 #define CRC16 0x80000000u
 static struct { void *bus; int slot; } g;
 static struct { struct { uint32_t record; } e[2]; } redirect;

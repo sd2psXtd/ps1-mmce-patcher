@@ -655,7 +655,7 @@ EARLY static struct extent open_disc(struct console_registers *was) {
     if (g.sector_lines != LINES_USUAL) hex_message(ONCE("LINES IN A SOUND SECTOR "), g.sector_lines);
     message(g.overlay ? ONCE("PATCHED SECTORS: SERVED BY THE MMCE") : ONCE("PATCHED SECTORS: REDIRECTED ON THE PS1"));
     hex_message(ONCE("DISC BURST PROBE "), g.burst);
-    for (uint32_t i = 0; i < 4u; ++i) hex_message(ONCE("DISC BURST RATES "), ladder_word(i));
+    for (uint32_t i = 0; i < LADDER_WORDS; ++i) hex_message(ONCE("DISC BURST RATES "), ladder_word(i));
     /* SetConf before the module scan: it rebuilds the kernel tables, and the
      * module residents' kernel RAM must be judged on that state like the
      * boot EXE's (Dead or Alive, EVENT 16h: module placed at 0x8000e900,

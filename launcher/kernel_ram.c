@@ -139,9 +139,6 @@ void remove_cd_driver(void) {
 }
 void kernel_ranges(const struct pv2_target *t, const struct pv2_image_facts *f) {
     kernel_free_count = 0;
-#ifdef PV2_NO_KERNEL_RAM
-    (void)t; (void)f; return;
-#endif
     if (!kernel_known()) return;
     if (!f->removes_cd_driver && !part_of_boot(t, f)) { message("KERNEL RAM: GAME KEEPS BIOS CD DRIVER"); return; }
     for (uint32_t i = 0; i < PV2_KERNEL_RANGES; ++i) {

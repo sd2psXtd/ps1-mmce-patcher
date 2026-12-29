@@ -2,20 +2,16 @@
 #include "pv2_stub.h"
 #include "pv2_event.h"
 #include "hooks.h"
-#ifdef MMCE_EXTRA_SDK
 #include "sdk_services.h"
-#endif
 #include "mmce_transport.h"
 
 #include "packet_worker.h"
 #ifdef MMCE_STREAM
 #include "sdk_stream.h"
 #endif
-#ifdef MMCE_DISC_SERVICES
 #include "disc_services.h"
-#endif
 /* Serialized into the replaced libcd code area, outside game startup BSS. */
-volatile struct mmce_config mmce_config = {0x45434d4d, 1, 0, 2352, 24};
+volatile struct mmce_config mmce_config = {PV2_CONFIG_MAGIC, 1, 0, 2352, 24};
 static int debug_level = 0;
 struct cd_state cd_state = {.command_result = {2}};
 #define CD struct cd_state *cd = &cd_state; __asm__("" : "+r"(cd))
@@ -32,10 +28,7 @@ static volatile uint32_t read_deferrals __attribute__((used));
 #if MMCE_READ_POLL_BYTES < 1 || MMCE_READ_POLL_BYTES > 4096
 #error MMCE_READ_POLL_BYTES must be between 1 and 4096
 #endif
-#ifdef MMCE_PACKET_WORKER
-#ifndef MMCE_WORKER_PACKETS
-#define MMCE_WORKER_PACKETS 2
-#endif
+#ifdef MMCE_STREAM
 extern void worker_invoke_callback(cd_read_callback_t,int,uint8_t*);
 #ifdef PV2_DEBUG
 volatile uint32_t pv2_dbg_readcb_calls;
@@ -116,15 +109,11 @@ void cd_copy_reply(uint8_t *to, const uint8_t *from) {
 PV2_STUB(CdInit, cd_init)
 int cd_init(void) {
  CD;
-#ifdef MMCE_PACKET_WORKER
+#ifdef MMCE_STREAM
  uint32_t sr=worker_lock();
  if(cd->pumping){worker_unlock(sr);return 0;}
  invalidate_completion();
-#ifdef MMCE_BIOS_IRQ_WORKER
  cd_worker_install();
-#else
- cd_worker_attach(0);
-#endif
 #else
  if(cd->pumping)return 0;
 #endif
@@ -135,20 +124,16 @@ int cd_init(void) {
 #ifdef MMCE_STREAM
  cd_stream_reset();
 #endif
-#ifdef MMCE_DISC_SERVICES
  cd_disc_reset();
-#endif
-#ifdef MMCE_PACKET_WORKER
+#ifdef MMCE_STREAM
  worker_unlock(sr);
 #endif
  return 1;
 }
 PV2_STUB(CdSetDebug, cd_debug)
 int cd_debug(int level) { int old=debug_level; debug_level=level; return old; }
-#ifdef MMCE_EXTRA_SDK
 uint8_t cd_command_status(void) { return cd_state.command_result[0]; }
 int pv2_cd_mode(void);
-#endif
 #ifdef MMCE_STREAM
 static int control_impl(uint8_t cmd, const uint8_t *p, uint8_t *result) {
 #else
@@ -162,11 +147,9 @@ int cd_control(uint8_t cmd, const uint8_t *p, uint8_t *result) {
         cd->command_error=!handled;command_status(result);return handled;
     }
 #endif
-#ifdef MMCE_DISC_SERVICES
     int disc_handled=cd_disc_control(cmd,p,cd->command_result);
     if(disc_handled>0){command_status(result);return 1;}
     if(!disc_handled){cd->command_error=1;cmd=0;}
-#endif
     switch(cmd) {
     case 2: case 0x15: case 0x16:
         /* SeekL/SeekP without parameters seek to the last Setloc target
@@ -179,7 +162,6 @@ int cd_control(uint8_t cmd, const uint8_t *p, uint8_t *result) {
 #endif
         } }
         break;
-#ifdef MMCE_EXTRA_SDK
     case 3: case 4: case 5:   /* Play, Forward, Backward: the time goes on (cd_stream_audio), Play with sound if there is room for it (cd_stream_music) */
 #ifdef MMCE_STREAM
         if(p&&cmd==3){int lba=cd_pos_to_lba(p);if(lba>=0)cd_stream_set_location(lba);}   /* libcd's Play takes a position, as its ReadN: 3D Lemmings */
@@ -188,7 +170,6 @@ int cd_control(uint8_t cmd, const uint8_t *p, uint8_t *result) {
         cd_playing=CD_AUDIO;break;
     case 0x0d: if(p){cd->command_result[8]=p[0];cd->command_result[9]=p[1];} break;
     case 0x0b: case 0x0c: cd->command_result[10]=cmd&1; break;   /* Mute, Demute: cd_stream_sound */
-#endif
 #ifdef MMCE_STREAM
     case 0x0a: cd_stream_stop();   /* Stop and Pause: cd_stream_control did, and kept the sector */
     /* fall through */
@@ -197,15 +178,15 @@ int cd_control(uint8_t cmd, const uint8_t *p, uint8_t *result) {
     case 8: case 9: case 0x0a: {
         cd_playing=0;
 #endif
-#ifdef MMCE_PACKET_WORKER
+#ifdef MMCE_STREAM
         uint32_t sr=worker_lock();
 #endif
         if(!cd->pumping){crash_mmce_cancel_read();cd->remaining=0;
-#ifdef MMCE_PACKET_WORKER
+#ifdef MMCE_STREAM
             invalidate_completion();
 #endif
         }
-#ifdef MMCE_PACKET_WORKER
+#ifdef MMCE_STREAM
         worker_unlock(sr);
 #endif
         break; }
@@ -217,12 +198,7 @@ int cd_control(uint8_t cmd, const uint8_t *p, uint8_t *result) {
     default: break;
     }
     status(cd->command_result,cd->command_error);
-#ifdef MMCE_EXTRA_SDK
     if(cmd==0x0f){cd->command_result[1]=(uint8_t)pv2_cd_mode();cd->command_result[3]=cd->command_result[8];cd->command_result[4]=cd->command_result[9];}
-#endif
-#if defined(MMCE_EXTRA_SDK) && !defined(MMCE_DISC_SERVICES)
-    if (cmd==0x13) cd_single_track_result(cd->command_result);
-#endif
     command_status(result); return !cd->command_error;
 }
 #ifdef MMCE_STREAM
@@ -235,14 +211,14 @@ PV2_STUB(CdControl, cd_control)
 PV2_STUB(CdControlF, cd_control_f)
 int cd_control_f(uint8_t cmd, const uint8_t *p) { return cd_control(cmd,p,0); }
 PV2_STUB(CdSync, cd_sync)
-#ifdef MMCE_PACKET_WORKER
+#ifdef MMCE_STREAM
 void pv2_sdk_deliver(void (*invoke)(void (*)(int, uint8_t *), int, uint8_t *));
 int pv2_sdk_busy(void);
 #endif
 int cd_sync(int mode,uint8_t *p) {
     CD;
     (void)mode;
-#ifdef MMCE_PACKET_WORKER
+#ifdef MMCE_STREAM
     if (mode==1&&pv2_sdk_busy()) return 0;   /* The Hive waits until its seek is not complete yet */
     pv2_sdk_deliver(0);         /* what is complete has been reported (Wing Commander IV sets its own callback after that) */
 #endif
@@ -253,7 +229,7 @@ int cd_sync(int mode,uint8_t *p) {
 }
 PV2_STUB(CdDataSync, cd_data_sync)
 int cd_data_sync(int mode) { (void)mode; return cd_state.read_error?-1:0; }
-#ifdef MMCE_PACKET_WORKER
+#ifdef MMCE_STREAM
 int cd_worker_pump(int blocking,unsigned budget) {
     int mode=!blocking;
     unsigned quantum=budget;
@@ -262,16 +238,12 @@ int cd_read_sync(int mode,uint8_t *p) {
 #endif
     CD;
     if(!cd->pumping) {
-#ifndef MMCE_PACKET_WORKER
-#ifdef MMCE_IDLE_POLL
-        unsigned budget=mode==2?256:MMCE_READ_POLL_BYTES;
-#else
+#ifndef MMCE_STREAM
         /* 0x100: the idle hook's short step, for a frame with room for less
          * than a full poll (mmce_pipe.c cd_idle_poll); games pass 0 or 1 */
         unsigned budget=mode==0x100?256:MMCE_READ_POLL_BYTES;
 #endif
-#endif
-#ifdef MMCE_PACKET_WORKER
+#ifdef MMCE_STREAM
         unsigned before=cd->remaining;
 #endif
         cd->pumping=1;
@@ -279,9 +251,6 @@ int cd_read_sync(int mode,uint8_t *p) {
             /* a budget above a sector (only with bursts): several in one step */
             unsigned length=(budget>2048?cd->remaining:1)*2048-cd->read_offset;
             if(mode&&length>budget)length=budget;
-#if defined(MMCE_IDLE_POLL)
-            if(mode&&length>256)length=256;
-#endif
             int received=crash_mmce_read_step(mmce_config.slot,(uint8_t)mmce_config.fd,
                                  cd->read_lba*mmce_config.stride+mmce_config.user_offset+cd->read_offset,
                                  cd->read_destination+cd->read_offset,length,!mode);
@@ -302,32 +271,28 @@ int cd_read_sync(int mode,uint8_t *p) {
         if(mode&&cd->remaining&&!budget) {
             unsigned length=2048-cd->read_offset;
             if(length>MMCE_READ_POLL_BYTES)length=MMCE_READ_POLL_BYTES;
-#ifdef MMCE_PACKET_WORKER
+#ifdef MMCE_STREAM
             if(length>quantum)length=quantum;
-#elif defined(MMCE_IDLE_POLL)
-            if(length>256)length=256;
 #endif
             int e=crash_mmce_prefetch(mmce_config.slot,(uint8_t)mmce_config.fd,
                     cd->read_lba*mmce_config.stride+mmce_config.user_offset+cd->read_offset,
                     cd->read_destination+cd->read_offset,length);
             if(e<0&&e!=CRASH_MMCE_BUSY){COUNT(read_failures);cd->read_error=1;cd->remaining=0;}
         }
-#ifdef MMCE_PACKET_WORKER
-        if(before&&!cd->remaining){cd->completion_error=cd->read_error;cd->completion_pending=1;
 #ifdef MMCE_STREAM
+        if(before&&!cd->remaining){cd->completion_error=cd->read_error;cd->completion_pending=1;
             cd_stream_set_location(~cd->current_lba);
-#endif
         }
 #endif
         __asm__ volatile("":::"memory");
         cd->pumping=0;
     }
-#ifndef MMCE_PACKET_WORKER
+#ifndef MMCE_STREAM
     status(p,cd->read_error);
 #endif
     return cd->read_error?-1:(int)cd->remaining;
 }
-#ifdef MMCE_PACKET_WORKER
+#ifdef MMCE_STREAM
 int cd_read_sync(int mode,uint8_t *p){
  CD;
  int result=cd_worker_pump(!mode,MMCE_READ_POLL_BYTES);
@@ -348,13 +313,13 @@ int cd_read(int count,void *destination,int mode) {
     /* The launcher has checked the image's layout. Fewer than 2^19 sectors from
      * a position below 2^19: no address and no offset (2352 bytes each) overflows. */
     const uint32_t n=(uint32_t)count, lba=(uint32_t)cd->current_lba;
-#ifdef MMCE_PACKET_WORKER
+#ifdef MMCE_STREAM
     /* No sectors: libcd starts the drive and is done with the first sector, which it leaves alone (Hello Kitty's
      * Cube Frenzy moves the drive to its film that way, with no destination). */
     if (!n) {invalidate_completion();cd->read_error=0;cd->completion_error=0;cd->completion_pending=1;return 1;}
 #endif
     if (((n-1u)|lba)>>19 || !destination || (mode&0x30)) {cd->read_error=1;return 0;}
-    #ifdef MMCE_PACKET_WORKER
+    #ifdef MMCE_STREAM
     invalidate_completion();
 #endif
     cd->read_lba=lba;cd->read_offset=0;cd->read_destination=destination;cd->preserve_location=0;cd->read_error=0;
@@ -363,13 +328,7 @@ int cd_read(int count,void *destination,int mode) {
     cd->remaining=n;return 1;
 }
 
-#ifdef MMCE_IDLE_POLL
-void cd_idle_poll(int target,const volatile int *counter) {
-    if(*counter<target)cd_read_sync(2,0);
-}
-#endif
-
-#ifdef MMCE_PACKET_WORKER
+#ifdef MMCE_STREAM
 int cd_read(int count,void *destination,int mode){
  uint32_t sr=worker_lock();cd_worker_attach(0);int result=queue_read(count,destination,mode);worker_unlock(sr);return result;
 }

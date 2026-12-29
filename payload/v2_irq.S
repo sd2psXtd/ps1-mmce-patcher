@@ -31,7 +31,7 @@
  * $k1 is the game's as well: the kernel gives it back like every other register, only $k0 is lost. A task
  * switcher exchanges it with $sp (Kurt Warner's Arena Football Unleashed). The two entries
  * tell irq_attach's vectors apart, pv2_irq_old is the offset of the one before. */
-#define QUIET_CYCLES 25800           /* also in mmce_pipe.c */
+#include "shared_config.h"
 #define BUSY 96                      /* pv2_irq_busy ... from pv2_irq_save */
 #define QUIET 100
 #define K1 112
@@ -167,8 +167,8 @@ pv2_tick_call:                   /* with several discs the launcher writes pv2_c
     beqz $k1, 9f
     addiu $k1, $zero, ~0x10
     sw $k1, 0x1070($k0)
-    lui $k0, %hi(pv2_irq + 40)
-    lw $k0, %lo(pv2_irq + 40)($k0) /* pv2_irq.acknowledge: any number but 0, as it was */
+    lui $k0, %hi(pv2_irq + PV2_IRQ_ACKNOWLEDGE)
+    lw $k0, %lo(pv2_irq + PV2_IRQ_ACKNOWLEDGE)($k0) /* pv2_irq.acknowledge: any number but 0, as it was */
     nop
     sw $k1, 0($k0)
     lui $k0, %hi(pv2_quiet)
@@ -206,8 +206,8 @@ pv2_tick_call:                   /* with several discs the launcher writes pv2_c
 8:  lui $k0, %hi(pv2_irq_base)
     b 1f
     lw $k0, %lo(pv2_irq_base)($k0)
-9:  lui $k0, %hi(pv2_irq + 4)
-    lw $k0, %lo(pv2_irq + 4)($k0) /* pv2_irq.next: the original handler */
+9:  lui $k0, %hi(pv2_irq + PV2_IRQ_NEXT)
+    lw $k0, %lo(pv2_irq + PV2_IRQ_NEXT)($k0) /* pv2_irq.next: the original handler */
 1:  lui $k1, %hi(pv2_irq_k1)
     lw $k1, %lo(pv2_irq_k1)($k1)
     jr $k0
