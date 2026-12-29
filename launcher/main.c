@@ -131,12 +131,12 @@ EARLY static uint32_t calibrate(struct file *image, struct sector_layout layout_
     return best;
 }
 static int upper(int c) { return c >= 'a' && c <= 'z' ? c - 32 : c; }
-static int same(const char *a, const char *b) {
+EARLY static int same(const char *a, const char *b) {
     while (*a && upper(*a) == upper(*b)) { ++a; ++b; }
     return !*a && !*b;
 }
 /* 1: a single image, 2: a playlist (one image per line), 0: something else. */
-static int is_image(const char *s) {
+EARLY static int is_image(const char *s) {
     unsigned n = 0; while (s[n]) ++n;
     return n >= 6 && same(s + n - 5, ".MMCD") ? 1 : n >= 5 && same(s + n - 4, ".M3U") ? 2 : 0;
 }
@@ -266,7 +266,7 @@ static void fatal_wrapper(void *c, uint32_t reason) { fatal(c, reason); }
 static const struct p2_commit_ops commit_ops = { 0, irq_save, irq_restore, read_word, flush_code, fatal_wrapper };
 
 /* Bytes of a sector in the image, 0 if they are not what the residents can read; where the user data starts in one. */
-static uint32_t sector_layout(uint8_t fd, uint32_t *offset) {
+EARLY static uint32_t sector_layout(uint8_t fd, uint32_t *offset) {
     struct file f = {g.bus, g.slot, fd};
     uint32_t size = 0;
     const uint8_t type = about.track_type[0];
@@ -365,7 +365,7 @@ static void go_to_disc(unsigned number) {
     if (several_discs() && change_disc(number)) { hex_message("DISC ", number); die("MMCE DISC CHANGE FAILED"); }
 }
 /* Which discs of the list can take part: images of the same kind, that the device can mount. */
-static void look_at_discs(void) {
+EARLY static void look_at_discs(void) {
     discs = (struct disc_set){2u, about.tracks, about.subq != 0};
     if (is_image(image_name) != 2) return;
     uint32_t usable = 2u, tracks = discs.tracks, offset;
@@ -374,7 +374,7 @@ static void look_at_discs(void) {
         const int e = change_disc(n);
         if (e == (0x100 | MMCE_FS_RESULT_RANGE)) break;
         if (e || !g.overlay || sector_layout(g.data_fd, &offset) != g.data_stride || offset != g.data_offset) {
-            hex_message("CANNOT USE DISC ", n); wrong = 1;
+            hex_message(ONCE("CANNOT USE DISC "), n); wrong = 1;
             continue;
         }
         usable |= 1u << n;
@@ -409,11 +409,11 @@ static struct extent boot_extent(void) {
 enum { ASSUMED = 1, PLAIN = 2 };
 static struct { struct pv2_disc_seal seal; uint32_t room, how; } prepared[DISCS + 1u];
 static uint32_t boot_id[2];
-static void identify_boot(struct extent exe) {
+EARLY static void identify_boot(struct extent exe) {
     uint32_t sum[2][2];
-    if (iso_read(&disc, exe, 0, reread, 2048)) die("EXE HEADER READ FAILED");
+    if (iso_read(&disc, exe, 0, reread, 2048)) die(ONCE("EXE HEADER READ FAILED"));
     sum_words(reread, 2048, sum[0]);
-    if (iso_read(&disc, (struct extent){16, 2048}, 0, reread, 2048)) die("ISO VOLUME DESCRIPTOR READ FAILED");   /* made when? */
+    if (iso_read(&disc, (struct extent){16, 2048}, 0, reread, 2048)) die(ONCE("ISO VOLUME DESCRIPTOR READ FAILED"));   /* made when? */
     sum_words(reread, 2048, sum[1]);
     boot_id[0] = sum[0][0] ^ sum[1][1] ^ exe.lba; boot_id[1] = (sum[0][1] ^ sum[1][0] ^ (uint32_t)launched_by_suite << 31) | 1u;
 }
@@ -661,6 +661,8 @@ EARLY static struct extent open_disc(struct console_registers *was) {
      * boot EXE's (Dead or Alive, EVENT 16h: module placed at 0x8000e900,
      * which the boot check after SetConf no longer saw free). */
     apply_game_conf();
+    look_at_discs();
+    if (several_discs()) identify_boot(exe);
     return exe;
 }
 void launcher_main(void) {
@@ -672,9 +674,7 @@ void launcher_main(void) {
     struct exe_header h;
     struct pv2_target boot_target; const char *why = 0;
     uint32_t packed = 0, all_warnings = 0, new_warnings = 0, usable = 0;
-    look_at_discs();
     const uint32_t early_warnings = warnings;
-    if (several_discs()) identify_boot(exe);
     for (int assume = 1, wrong = 1; wrong; assume = 0) {
         /* Disc 1 last: its program is the one that runs. */
         all_warnings = new_warnings = usable = wrong = 0;

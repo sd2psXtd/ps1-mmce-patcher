@@ -45,7 +45,7 @@ static uint32_t bios_a0(uint32_t fn, uint32_t a0, uint32_t a1, uint32_t a2) {
     return r2;
 }
 /* SYSTEM.CNF "KEY = hex" (BIOS semantics: hexadecimal, "0x" allowed); dflt when absent. */
-static uint32_t cnf_value(const char *cnf_text, const char *key, uint32_t dflt) {
+EARLY static uint32_t cnf_value(const char *cnf_text, const char *key, uint32_t dflt) {
     for (const char *p = cnf_text; *p; ++p) {
         if (p != cnf_text && p[-1] != '\n' && p[-1] != '\r') continue;
         const char *q = p, *k = key;
@@ -68,9 +68,9 @@ static uint32_t cnf_value(const char *cnf_text, const char *key, uint32_t dflt) 
 }
 /* Parsed once right after SYSTEM.CNF is read: the boot EXE load may
  * overwrite its text (main.c cnf_text). */
-void parse_game_conf(const char *text) {
-    cnf_event = cnf_value(text, "EVENT", 0x10); cnf_tcb = cnf_value(text, "TCB", 4);
-    cnf_stack = cnf_value(text, "STACK", 0x801fff00u);
+EARLY void parse_game_conf(const char *text) {
+    cnf_event = cnf_value(text, ONCE("EVENT"), 0x10); cnf_tcb = cnf_value(text, ONCE("TCB"), 4);
+    cnf_stack = cnf_value(text, ONCE("STACK"), 0x801fff00u);
 }
 /* Apply the game's SYSTEM.CNF kernel configuration like the BIOS boot does
  * (A0h:9Ch SetConf), unless it already matches (A0h:9Dh GetConf). */
@@ -113,12 +113,18 @@ uint32_t card_state(void) {
         if (w[0] == 0x3c020000u && w[2] >> 16 == 0x9042u && w[3] == 0x03e00008u) return w[2] ^ (0x9042u ^ 0x9404u) << 16;
     return 0x00002021u;
 }
+/* Where the kernel notes if it acknowledges root counter 0's interrupt itself (payload/v2_irq.S): its ChangeClearRCnt, C(0Ah), starts
+ * with lui $t7,1; addiu $t7. Else a word that nobody uses. */
+uint32_t *counter_flag(void) {
+    const uint32_t *w = *(const uint32_t *const *)(uintptr_t)(0x80000674u + 4u * 0x0au);
+    return (uint32_t *)(uintptr_t)(((uint32_t)(uintptr_t)w & 0x1fff0003u) || w[0] != 0x3c0f0001u ? 0x80000008u : 0x80010000u + (uint32_t)(int16_t)w[1]);
+}
 /* Pack index key part: the kernel ranges this BIOS gives (module residents may
  * sit there), not the ROM hash: a pack built under another BIOS with the same
  * ranges stays valid (a MiSTer's in-place patched ROM vs its file), any other
  * BIOS rebuilds. 0: unknown BIOS (no kernel RAM). */
 uint32_t kernel_key(void) {
-    uint32_t h = 2166136261u ^ card_state();
+    uint32_t h = 2166136261u ^ card_state() ^ (uint32_t)(uintptr_t)counter_flag();
     if (!kernel_known()) return 0;
     for (uint32_t i = 0; i < PV2_KERNEL_RANGES; ++i) {
         h = (h ^ pv2_kernel_ranges[i].start) * 16777619u;

@@ -115,9 +115,10 @@ def scan_disc(args):
                         head = b''
                     if head[:8] == b'PS-X EXE':
                         base, tsize = struct.unpack_from('<II', head, 0x18)
-                        if 0 < tsize <= 0x800000 and tsize + 2048 <= size + 2047:
+                        short = name.upper() == boot and tsize <= 0x200000   # the BIOS loads it by its header
+                        if 0 < tsize <= 0x800000 and (short or tsize + 2048 <= size + 2047):
                             try:
-                                exe = track.extent(lba, min(size, tsize + 2048))
+                                exe = track.extent(lba, tsize + 2048 if short else min(size, tsize + 2048))
                             except ValueError:
                                 exe = None
                 rows.append(dict(path=name, lba=lba, size=size, data=exe, boot=name.upper() == boot))

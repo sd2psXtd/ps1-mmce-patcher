@@ -27,6 +27,7 @@ static void print(const struct pv2_image_facts *f) {
     printf("\n  window %08x-%08x status %u, idle %d at %08x, writes from %08x\n", f->window.start, f->window.end,
            f->window_status, f->idle_found, f->idle.hook, f->writes_from);
     printf("  LoadExec calls %u, _96_init stub %x\n", f->exec_sites, f->cd_init[0]);
+    printf("  callbacks own %u, at %08x %08x, ds_reading %08x, temporaries kept %u\n", f->own_callbacks, f->callback_slots, f->ready_slot, f->ds_reading, f->kept_temps);
 }
 /* The longest run of zero sectors, without one at each end, taken out of p's text. */
 static int cut_zeros(struct pv2_program *p, uint8_t *copy) {

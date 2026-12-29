@@ -19,8 +19,9 @@ const char REPACK[] = "MODULE KERNEL RAM NOT FREE FOR BOOT EXE";
 static const char NO_ROOM[] = "NO ROOM FOR RESIDENT";
 static const char HOOKS_BAD[] = "HOOK TABLE INCONSISTENT";
 
-/* The detection workspace (20 KiB) lives between the fallback window and the
- * launcher stack (top 0x801ff000), leaving 8 KiB of stack; the layout
+/* The detection workspace (21.5 KiB) lives between the fallback window and the
+ * launcher stack (top 0x801ff000). Only the analysis uses it, and that needs 4 KiB of stack; what comes
+ * later needs 7.7 KiB, and may write over it. The layout
  * workspace (~27 KiB) in the high window the resident may use afterwards
  * (below the launcher stack, above the launcher image). Game text/BSS are
  * header-validated to end below 0x801c0000, and nothing runs here until the
@@ -28,7 +29,7 @@ static const char HOOKS_BAD[] = "HOOK TABLE INCONSISTENT";
 #define DETECT_WS_ADDR 0x801f8000u
 #define detect_ws ((struct pv2_libcd_workspace *)(uintptr_t)DETECT_WS_ADDR)
 #define layout_ws ((struct pv2_layout_workspace *)(uintptr_t)PV2_STACK_WINDOW_BASE)
-_Static_assert(sizeof(struct pv2_libcd_workspace) <= 0x801fd000u - DETECT_WS_ADDR, "detect workspace window");
+_Static_assert(sizeof(struct pv2_libcd_workspace) <= 0x801fd600u - DETECT_WS_ADDR, "detect workspace window");
 _Static_assert(sizeof(struct pv2_layout_workspace) <= DISC_SECTOR - PV2_STACK_WINDOW_BASE, "layout workspace window");
 
 /* Not in the detection workspace window (0x801f8000): without kernel RAM the
@@ -302,7 +303,7 @@ static int own_names(struct placement *p, int guard) {
  * dma_execute has none: it takes seven parameters, and only the movie library calls it, from the interrupt. */
 enum { GUARD_BYTES = 27u * 4u, GUARD_SLOT = 12u, GUARD_FEW = 3u, GUARD_MANY = 512u };
 static void plan_guard(struct pv2_resident_request *request, struct placement *p) {
-    if (facts.kept_temps < GUARD_FEW) return;
+    if (facts.kept_temps < GUARD_FEW || (p->tramp_bytes && p->own.slots)) return;
     hex_message("TEMPORARY REGISTERS KEPT OVER CALLS ", facts.kept_temps);
     if (!p->tramp_bytes && !own_names(p, 1)) {
         const uint32_t bytes = GUARD_BYTES + GUARD_SLOT * p->own.count;
@@ -311,17 +312,18 @@ static void plan_guard(struct pv2_resident_request *request, struct placement *p
     }
     message("NO ROOM TO SAVE THEM IN CALLS OF LIBCD");
 }
+void guard_part(uint32_t *to, int tail) {
+    if (tail) { *to++ = 0x0020f809u; *to++ = 0; } else *to++ = 0x27bdffc0u;
+    const uint32_t op = tail ? 0x8fa00000u : 0xafa00000u;
+    *to++ = op | 0x001f0010u;
+    for (uint32_t k = 0; k < 10u; ++k) *to++ = op | (k < 8u ? k + 8u : k + 16u) << 16 | (20u + 4u * k);
+    if (tail) { *to++ = 0x03e00008u; *to = 0x27bd0040u; }
+}
 static void install_guard(struct pv2_target *t, const struct placement *p) {
-    uint32_t at = p->tramp;
+    uint32_t at = p->tramp, words[GUARD_HEAD + GUARD_TAIL];
 #define PUT(word) (tput32(t, at, (word)), at += 4u)
-    PUT(0x27bdffc0u);
-    for (uint32_t op = 0xafa00000u;; op = 0x8fa00000u) {
-        PUT(op | 0x001f0010u);
-        for (uint32_t k = 0; k < 10u; ++k) PUT(op | (k < 8u ? k + 8u : k + 16u) << 16 | (20u + 4u * k));
-        if (op == 0x8fa00000u) break;
-        PUT(0x0020f809u); PUT(0);
-    }
-    PUT(0x03e00008u); PUT(0x27bd0040u);
+    guard_part(words, 0); guard_part(words + GUARD_HEAD, 1);
+    for (uint32_t k = 0; k < GUARD_HEAD + GUARD_TAIL; ++k) PUT(words[k]);
     for (uint32_t k = 0; k < p->own.count; ++k) {
         const uint32_t hook = placed_hook(p, p->own.names[k]);
         PUT(0x3c010000u | hook >> 16); PUT(0x08000000u | ((p->tramp >> 2) & 0x03ffffffu)); PUT(0x34210000u | (hook & 0xffffu));
@@ -340,7 +342,8 @@ static int plan_own_trampolines(const struct pv2_target *t, struct placement *p)
     if (!returns) return 0;
     p->own.reset_cb = facts.reset_callback;
     if (own_names(p, 0)) return -1;
-    p->tramp_bytes = SHARE_SLOT * p->own.count;
+    p->own.slots = facts.own_callbacks ? facts.callback_slots : 0; p->own.ds_reading = facts.ds_reading;
+    p->tramp_bytes = SHARE_SLOT * p->own.count + (p->own.slots ? SHARE_COMMON : 0u);
     return 0;
 }
 /* `bytes` of dead libcd code in the text, 0: no room. p: clear of the entry
@@ -685,15 +688,11 @@ static const char *plan_resident(struct pv2_target *t, int mode, struct placemen
     p->load_exec = result.load_exec;
     p->mode = (request.mode & ~PV2_OPTIONAL) | result.parts;
     p->worse = (g.burst && !(request.mode & PV2_NEED_BURST)) || (facts.idle_found == 1 && !p->use_idle && !plays(t)) || (by_name & ~result.load_exec);
-    p->tramp = p->tramp_bytes ? result.scratch : 0;
+    p->own.block = p->tramp = p->tramp_bytes ? result.scratch : 0;
     p->scratch = p->scratch_bytes ? result.scratch + p->tramp_bytes : 0;
     if (!t->module || t->first) { mark_readable(t, p); boot_places = places_of(p); }
-    if (p->sharing) facts.callback_slots = facts.ready_slot = 0;   /* other programs' memory */
-    if (facts.callback_slots && placed_at(p, &p->payload->sync_callback)) {
-        p->needed[p->payload->sync_callback.chunk] = PV2_CHUNK_NOT_OURS;
-        p->addr[p->payload->sync_callback.chunk] = facts.callback_slots;
-        if (facts.own_callbacks) message("THE GAME SETS CD CALLBACKS ITSELF");
-    }
+    if (p->sharing && !facts.own_callbacks) facts.callback_slots = facts.ready_slot = 0;   /* other programs' memory */
+    if (facts.own_callbacks) message("THE GAME SETS CD CALLBACKS ITSELF");
     /* Fail closed: no two placed pieces may overlap. */
     for (uint32_t c = 0; c < piece_count(p); ++c) {
         const struct pv2_range a = piece(p, c);
@@ -830,6 +829,7 @@ static const char *install_stream(struct pv2_target *t, const struct placement *
     /* VBlank interrupt entry (payload v2_irq.S): its private stack is the
      * rest of the extra block. */
     tput32(t, irq, (p->scratch + p->scratch_bytes - 8u) & ~7u);
+    tput32(t, irq + 40u, (uint32_t)(uintptr_t)counter_flag());
     const uint32_t change = p->mode & PV2_NEED_CHANGE ? placed_at(p, &p->payload->change) : 0,   /* the lid is watched first */
                    threads = p->mode & PV2_NEED_THREADS ? placed_at(p, &p->payload->thread_tick) : 0,
                    tick = threads ? threads : change;
@@ -946,6 +946,7 @@ static const char *install(struct pv2_target *t, const struct placement *p) {
     int rel = pv2_payload_install(payload, p->needed, p->addr, at_target, t, read_payload, &f);
     if (close_payload(&f) && !rel) rel = -8;
     if (rel) { hex_message("RELOCATION ERROR ", (uint32_t)-rel); return "PAYLOAD RELOCATION FAILED"; }
+    if (facts.callback_slots) tput32(t, placed_at(p, &payload->sdk), facts.callback_slots);
     if (p->guard) install_guard(t, p);
     /* The replaced functions' entries (callers through pointers). */
     for (uint32_t e = 0; e < p->hooks.entry_count; ++e) {

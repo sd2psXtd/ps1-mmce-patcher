@@ -50,18 +50,19 @@ void cd_make_status(uint8_t *to, int error);
 void cd_copy_reply(uint8_t *to, const uint8_t *from);
 
 /* What these hooks keep: together, so that one address serves all of it (the resident is tight). */
-static struct {
-    uint8_t position[4] __attribute__((aligned(4)));
+struct pv2_sdk {
+    pv2_cd_callback *sync_at;   /* CdSyncCallback's variable: `sync`, or the program's own CD_cbsync, if it sets that itself (launcher) */
+    pv2_cd_callback sync;
+    uint8_t position[4];
     uint8_t reply[8];        /* of the completion that waits to be told */
     int status;              /* its status, 0: none */
     uint8_t command, mode;   /* the last one; of the drive */
     volatile uint8_t in_callback;
     uint8_t callback_since;  /* a callback set while a completion waits to be told */
     uint8_t flushed, said_busy;
-} sdk;
-#define SDK __typeof__(sdk) *s = &sdk; __asm__("" : "+r"(s))
-pv2_cd_callback pv2_sync_callback;   /* in the place of the program's own CD_cbsync, if it sets that itself (launcher) */
-#define sync_callback pv2_sync_callback
+} pv2_sdk = {.sync_at = &pv2_sdk.sync};
+#define SDK struct pv2_sdk *s = &pv2_sdk; __asm__("" : "+r"(s))
+#define sync_callback (*s->sync_at)
 static pv2_cd_callback ready_callback;
 static void (*data_callback)(void);
 
@@ -95,7 +96,7 @@ static void record(uint8_t cmd, const uint8_t *param, int accepted) {
 typedef void (*pv2_invoke_fn)(pv2_cd_callback, int, uint8_t *);
 #ifdef PV2_DEBUG
 volatile uint32_t pv2_dbg_delivered, pv2_dbg_queued;
-uint32_t pv2_dbg_sync_cb(void) { return (uint32_t)(uintptr_t)sync_callback; }
+uint32_t pv2_dbg_sync_cb(void) { SDK; return (uint32_t)(uintptr_t)sync_callback; }
 #endif
 static void run_queued(pv2_invoke_fn invoke) {
     SDK;
@@ -198,10 +199,14 @@ uint32_t pv2_main_s7;      /* packet_worker.S */
 int cd_init(void) {
     SDK;
 #ifdef MMCE_STREAM
-    __asm__ volatile("move %0,$sp" : "=r"(pv2_main_stack));
+    uint32_t stack;
+    __asm__ volatile("move %0,$sp" : "=r"(stack));
+    /* A program whose stack is the scratchpad (Micro Maniacs, TOCA World Touring Cars): ~0, no stack is near that */
+    pv2_main_stack = stack | (uint32_t)((int32_t)(stack << 3) >> 31);
 #endif
     __asm__ volatile("move %0,$s7" : "=r"(pv2_main_s7));
-    if (pv2_reset_callback) ((void (*)(void))(uintptr_t)pv2_reset_callback)();
+    void (*const reset)(void) = (void (*)(void))(uintptr_t)pv2_reset_callback;
+    if (reset) reset();
 #ifdef MMCE_PACKET_WORKER
     cd_read_callback(pv2_default_read);
 #endif
@@ -213,7 +218,7 @@ int cd_init(void) {
     const int done = poc_cd_init();
     /* libcd's CdInit goes deep and leaves mostly zeros below the caller's stack. A movie player
      * reads a local variable there that it never set (X-Men vs. Street Fighter): zeros here too. */
-    __asm__ volatile(".set push\n\t.set noreorder\n\taddiu $t0,$sp,-256\n1:\tsw $zero,0($t0)\n\taddiu $t0,$t0,4\n\tbne $t0,$sp,1b\n\tnop\n\t.set pop" ::: "$8", "memory");
+    __asm__ volatile(".set push\n\t.set noreorder\n\taddiu $t0,$sp,-256\n1:\taddiu $t0,$t0,4\n\tbne $t0,$sp,1b\n\tsw $zero,-4($t0)\n\t.set pop" ::: "$8", "memory");
     return done;
 }
 
@@ -293,7 +298,7 @@ int cd_control(uint8_t cmd, const uint8_t *param, uint8_t *result) { return cont
 int cd_control_b(uint8_t cmd, const uint8_t *param, uint8_t *result) { return control(cmd, param, result, WAIT); }
 int cd_control_f(uint8_t cmd, const uint8_t *param) { return control(cmd, param, 0, FORGET); }
 
-int pv2_cd_mode(void) { return sdk.mode; }
+int pv2_cd_mode(void) { return pv2_sdk.mode; }
 /* libcd's CdRead sets the drive's mode, with whole sectors (0x20) whatever the program asks for, unless it is that already.
  * Early libraries add nothing (image_facts.c, plain_read_mode).
  * CdMode tells, and the drive stays that way: Tobal 2 finds its own speed bit there after a CdSearchFile, else it
@@ -309,8 +314,8 @@ int pv2_read_mode(unsigned value) {
     s->mode = (uint8_t)value;
     return poc_cd_control(0x0e, &s->mode, 0);
 }
-int pv2_cd_last_com(void) { return sdk.command; }
-uint8_t *pv2_cd_last_pos(void) { return sdk.position; }
+int pv2_cd_last_com(void) { return pv2_sdk.command; }
+uint8_t *pv2_cd_last_pos(void) { return pv2_sdk.position; }
 void pv2_cd_flush(void) { }
 int pv2_cd_reset(int how) {
     (void)how;

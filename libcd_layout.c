@@ -370,7 +370,11 @@ static void dead_data(const pv2_image *image, uint32_t words, struct pv2_layout_
     for (i = 0; i < s->count; i = k) {
         uint32_t end = s->at[i].end;
         for (k = i + 1u; k < s->count && s->at[k].start <= end; ++k) if (s->at[k].end > end) end = s->at[k].end;
-        if (end - s->at[i].start >= 64u) add_range(out, s->at[i].start, end);
+        /* The first numbers of the library's data, behind the addresses of the registers, stay if a list that is still empty lies before
+         * those: Skullmonkeys writes that far over the end of its own. */
+        const uint8_t *const p = image_at(image, s->at[i].start);
+        const int behind = p - image->bytes >= 128 && load(p - 4) == 0x1f801803u && !(load(p - 20) | load(p - 40) | load(p - 72) | load(p - 128));
+        if (end - s->at[i].start >= (behind ? 132u : 64u)) add_range(out, s->at[i].start, end);
     }
 }
 
@@ -471,6 +475,9 @@ static void layout(const pv2_image *image, const struct pv2_libcd_workspace *dws
             lit = src < 0 ? 0x80000000u | w : 0;
             /* a pointer only if it can have a symbol there: nobody but libcd knows its inner functions */
             if (unnamed && lit && (dst = find_func(ws, n, lit)) >= 0 && ws->funcs[dst].name != UNNAMED && inner_name(ws->funcs[dst].name)) lit = 0;
+            /* ... and one further in is part of a jump table: beside another one (sll v0,v0,2 is 0x21080, hundreds of times: Sol Divide) */
+            if (lit && (dst = find_func(ws, n, lit)) >= 0 && lit != ws->funcs[dst].start &&
+                (!i || i + 1u == words || (load(image->bytes + 4u * i - 4u) - w + 4096u > 8192u && load(image->bytes + 4u * i + 4u) - w + 4096u > 8192u))) lit = 0;
             lkind = PV2_REF_KUSEG_LITERAL;
         }
         if (lit && (dst = find_func(ws, n, lit)) >= 0 && dst != src) {
@@ -519,7 +526,8 @@ static void layout(const pv2_image *image, const struct pv2_libcd_workspace *dws
                         }
                         if (ws->funcs[in].name == UNNAMED) ws->funcs[in].taken = CUSTOM;   /* step 5 */
                     }
-                    if ((dst = find_func(ws, n, ka)) >= 0) {
+                    /* (An odd address is a number: 0x20943, what the movie library writes to the bus controller. Sol Divide lies there.) */
+                    if (!(ka & 3u) && (dst = find_func(ws, n, ka)) >= 0) {
                         int csrc = find_func(ws, n, image_pc(image, 4u * k));
                         /* Outside libcd only an entry has a symbol, as for
                          * J/JAL above. An address further in is a number (a
@@ -533,7 +541,7 @@ static void layout(const pv2_image *image, const struct pv2_libcd_workspace *dws
                          * a store: no call (Rescue Shot clears 0x1910c). */
                         if (csrc < 0 && (ka != ws->funcs[dst].start ||
                                          (unnamed && (static_name(ws->funcs[dst].name) || (vop >= 40u && vop <= 46u))))) {
-                            if (!(ka & 3u) && !(vop >= 32u && vop <= 38u) && !(kuseg_image && a < 0x00200000u))
+                            if (!(vop >= 32u && vop <= 38u) && !(kuseg_image && a < 0x00200000u))
                                 ws->funcs[dst].taken = 1;
                         } else if (!add_ref(ws, out, image_pc(image, 4u * k), ka, csrc, dst, PV2_REF_ADDR))
                             goto overflow;

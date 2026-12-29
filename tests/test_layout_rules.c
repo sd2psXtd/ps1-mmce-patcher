@@ -72,6 +72,23 @@ int main(void) {
     /* ... and at the end of the function */
     img[21] = JR_RA; assert(!run() && r.dead_ranges == 1);
 
+    /* the same out of a function that stays: an odd address is a number there, too */
+    reset(); img[30] = jal(CW); assert(!run()); const uint32_t dead = r.dead_total;
+    img[CW + 20] = lui(A0, inside); img[CW + 21] = op(ADDIU, A0, inside + 3u); assert(!run() && r.dead_total == dead);
+    img[CW + 40] = lui(A0, AT(INTR) + 3u); img[CW + 41] = op(ADDIU, A0, AT(INTR) + 3u); assert(!run() && r.dead_total == dead);
+
+    /* a program linked at the start of the memory without 0x80000000 (Sol Divide): there a word such as 0x00021080 is an
+     * instruction as well as a place, and a program has more of them than there is room for places. One inside a function
+     * counts only beside another one (a jump table), the function's entry always */
+    reset(); pv2_libcd_layout_kuseg(1); hooked[PV2_LIBCD_CdControl] = 0; img[30] = lui(A0, AT(2000)); img[31] = op(LW, A0, AT(2000));
+    for (uint32_t i = 0; i < 3; ++i) img[2000 + i] = AT(CONTROL + 5 + 3 * i) & 0x1fffffffu;
+    assert(!run() && r.dead_ranges == 2);
+    img[2001] = 0; assert(!run() && r.dead_ranges == 1);
+    for (uint32_t i = 2000; i < 4096; i += 2) img[i] = AT(CONTROL + 5) & 0x1fffffffu;
+    assert(!run() && r.dead_ranges == 1);
+    img[2000] = AT(CONTROL) & 0x1fffffffu; assert(!run() && r.dead_ranges == 2);
+    pv2_libcd_layout_kuseg(0); assert(!run());
+
     /* two copies of a function are both replaced */
     reset(); function(PV2_LIBCD_CdSync, SYNC2, 20); img[30] = jal(SYNC); img[32] = jal(SYNC2);
     assert(!run() && calls(PV2_LIBCD_CdSync) == 2 && replaced(PV2_LIBCD_CdSync) == 2);
@@ -107,6 +124,9 @@ int main(void) {
         const uint32_t use[] = {TEXT, NAMES, SWITCH, NUMBERS};
         for (uint32_t i = 0; i < 4; ++i) { img[CW + 10 + 4 * i] = lui(A0, AT(use[i])); img[CW + 11 + 4 * i] = op(ADDIU, A0, AT(use[i])); }
         assert(!run() && r.dead_total == CODE + 72 + 80 + 80 + 80 + 128 && r.dead_ranges == 6);
+        img[NUMBERS - 1] = 0x1f801803u; assert(!run() && r.dead_ranges == 5);                       /* behind the registers and an empty list */
+        img[NUMBERS - 32] = 1; assert(!run() && r.dead_ranges == 6);                                /* which is none */
+        img[NUMBERS - 1] = img[NUMBERS - 32] = 0;
         img[NUMBERS + 30] = 0; assert(!run() && r.dead_ranges == 5);                                 /* few numbers: variables */
         img[NUMBERS + 30] = 4; img[NUMBERS + 29] = 1; assert(!run() && r.dead_ranges == 5);          /* not all of them small */
         /* the program uses the table: its texts stay, too; a table's tail; a text */

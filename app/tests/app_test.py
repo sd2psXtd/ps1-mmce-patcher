@@ -25,7 +25,7 @@ two = cover.encode(4, 2, bytes((0, 0, 0)) * 4 + bytes((255, 255, 255)) * 4)
 assert [struct.unpack_from('<256H', two, 16)[i] for i in two[528:]] == [0x8000] * 4 + [0x7fff] * 4
 
 # games known not to work
-assert not known.about('SLUS_012.35')['runs'] and known.about('SLUS_012.35')['known'] and known.about('SLUS_002.70')['runs'] and known.about('SLUS_002.70')['known']
+assert not known.about('SLUS_012.35')['runs'] and known.about('SLUS_012.35')['known'] and known.about('SLUS_006.06')['runs'] and known.about('SLUS_006.06')['known']
 assert known.about('SLUS_900.03') == known.about('') == known.about('PSX.EXE') == dict(known='', runs=True)
 assert all(len(s) == 9 and s[:4].isalpha() and s[4:].isdigit() for s in known.GAMES) and len(known.GAMES) == sum(len(s.split()) for _, _, s in known.KNOWN)
 

@@ -216,6 +216,7 @@ int cd_stream_suspend(void) {
     data_done();
     const int was = s->active;
     cd_stream_stop();
+    s->header = 1;   /* the drive reads the directory: Tactics Ogre asks for GetlocL after its first search until it gets an answer */
     return was ? s->next_lba : -1;
 }
 void cd_stream_resume(int lba) { STREAM; s->next_lba = lba; s->active = 1; s->taken_seq = s->vblank_seq; }
@@ -333,7 +334,7 @@ reply:
  * three per VBlank). At one per VBlank loads and movies ran at a third. A movie
  * (libcd's StCdInterrupt puts each sector into a ring for the foreground) also
  * gets more of every VBlank. */
-struct pv2_irq { uint32_t stack_top, next, own[8]; };   /* mmce_pipe.c */
+struct pv2_irq { uint32_t stack_top, next, own[8], *acknowledge; };   /* mmce_pipe.c */
 extern volatile struct pv2_irq pv2_irq;
 /* A ready callback the launcher never saw (StCdInterrupt in an overlay the
  * game loaded itself) may call its own copy of dma_execute, which waits for
@@ -803,8 +804,11 @@ go_on:
 }
 static void fire_held(int from_vblank) {
     STREAM;
-    if (!s->held || mdec_look(1)) return;
-    if (!from_vblank && s->ring == 1u && pv2_in_step && SOUND_TRANSFER) return;
+    /* First of all: a VBlank between here and the callback would tell the program of this sector itself, or read the next one over it
+     * (cd_overlay_check takes 5 ms, and a wait loop with CdReady says `asked`: Men in Black - Crashdown lost a file's first sector). */
+    s->dispatching = 1;
+    if (!s->held || mdec_look(1)) goto out;
+    if (!from_vblank && s->ring == 1u && pv2_in_step && SOUND_TRANSFER) goto out;
 #ifdef PV2_NO_PACE   /* diagnostic: announce where completed (old behaviour) */
     (void)s->held_vblanks;
 #else
@@ -812,7 +816,7 @@ static void fire_held(int from_vblank) {
         /* Maybe the callback only sets a flag, and the program takes the sector itself (Electronic Arts' loader): not before it
          * had the time to clear the flag, else it waits for ever. So 6.4 ms after the last one, as from a drive, or at the next VBlank. */
         s->taken = FLAGGED;
-        return;
+        goto out;
     }
 #endif
     FIRE_DBG(if (!from_vblank) ++pv2_dbg_fire[1];)
@@ -844,6 +848,8 @@ static void fire_held(int from_vblank) {
         }
         data_done();
     }
+out:
+    s->dispatching = 0;
 }
 void cd_stream_tick(unsigned budget) {
     STREAM;
@@ -932,7 +938,7 @@ out:
  * bus guards allow guest code that may issue CD commands. Returns if the program
  * waits for a whole file: libds reads one sector by sector through its ready
  * callback (DsRead), and only that wait sees how fast, as with CdRead. (Without
- * libds the word is one that is never 1.) 2: the sound needs a step now. What
+ * libds the word is one that is never 1.) 4: the screen is interlaced. 0x80: only sound; 0x82: it needs a step now. What
  * plays and what waits is over 5 (PAL) or 6 VBlanks after the last sector. A game that
  * waits in VSync only shortly gave it too few steps, and once a second came a gap (X-Men vs. Street Fighter). */
 int cd_stream_vblank(int may_fire) {
@@ -977,8 +983,8 @@ same:
     FIRE_DBG(if (s->held) { if (s->dispatching || s->pumping) pv2_dbg_fire[1] += 0x10000u; else if (may_fire) pv2_dbg_fire[0] += 0x10000u; else ++pv2_dbg_fire[0]; })
     if (CD_PLAYING && !s->dispatching) cd_stream_play(-1);
     if (s->held && !s->dispatching && !s->pumping) { if (may_fire) fire_held(1); else ++s->held_vblanks; }
-    if (s->sounds) return s->vblank_seq - s->read_seq > 2u ? 6 : 4;
-    return loading;
+    if (s->sounds) return s->vblank_seq - s->read_seq > 2u ? 0x82 : 0x80;
+    return loading | (int)(*(volatile uint32_t *)0xbf801814u >> 20 & 4u);   /* the numbers: irq_work makes the rounds of quiet time of them */
 }
 #ifndef IN_INTERRUPT
 static inline uint32_t status_register(void) { uint32_t sr; __asm__ volatile("mfc0 %0,$12\n\tnop" : "=r"(sr)); return sr; }
@@ -1065,6 +1071,9 @@ unsigned cd_stream_told(void) {
 void cd_stream_late(void) { STREAM; if (!s->active) s->credit = -160; }   /* two VBlanks, or nearly; a drive that reads already goes on */
 unsigned cd_stream_vblanks(void) { return stream_state.vblank_seq; }
 int cd_stream_reading(void) { STREAM; return s->active != 0; }
+#ifdef __mips__
+CD_STATUS_FUNCTION(&stream_state.active)
+#endif
 /* libcd's internal dma_execute(channel, madr, ., words, chcr, sync, .): the
  * kept streaming library (StCdInterrupt) moves each sector from the CD into
  * its ring with channel 3 transfers (header 8 words, then the rest). Served

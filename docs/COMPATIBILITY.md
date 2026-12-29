@@ -5,23 +5,23 @@ game uses it, and finds room for its own code.
 
 ## Figures
 
-3688 discs were examined (USA, Europe, and some from Asia; demo and magazine discs included). Only their programs were
+3695 discs were examined (USA, Europe, and some from Asia; demo and magazine discs included). Only their programs were
 looked at here, with the patcher's own analysis:
 
 | Boot program | Discs |
 |---|---|
-| can be patched, with everything | 2841 |
-| can be patched, without the parts that keep the sound of films whole when the console is too slow for them | 530 |
-| can be patched, but loads more slowly | 30 |
-| can be patched, but without the sound of the disc (films, music), as there is too little room | 48, list below |
+| can be patched, with everything | 3126 |
+| can be patched, without the parts that keep the sound of films whole when the console is too slow for them | 211 |
+| can be patched, but loads a little more slowly | 78 |
+| can be patched, but without the sound of the disc (films, music), as there is too little room | 44, list below |
 | packed, or only a loader for the real program | 110; the companion app unpacks most of them, see below |
-| starts on European consoles only | 42, see below |
-| refused | 87, most of them cheat and magazine discs |
+| starts on European consoles only | 43, see below |
+| refused | 83, most of them cheat and magazine discs |
 
 Of the other programs on these discs (levels, films, bonus games) 5974 can be patched, 653 do not use the CD library,
 and 62 are refused.
 
-"Can be patched" is not "played through". Some 1900 discs ran for one to two minutes in an emulator, with random input, next to
+"Can be patched" is not "played through". Some 3550 discs ran for about a minute in an emulator, with random input, next to
 the unpatched disc. On a real console the following were tried, some for minutes, some for an evening:
 
 > ATV: Quad Power Racing, Ape Escape (demo), Breath of Fire III, Cheesy, Devil Dice, London Racer II, Mega Man Legends, NBA Live 96,
@@ -36,8 +36,8 @@ Please report how others do, see [Reporting a fault](TROUBLESHOOTING.md#reportin
 They stop with `UNSUPPORTED LIBCD USE`, `BOOT EXE LAYOUT UNSUPPORTED` or `NO LIBCD CALLS`, mostly because a part of the game drives the CD
 controller itself.
 
-> Alundra 2, Arc the Lad, Area 51, Baby Universe, Beyond the Beyond, Geom Cube, The Legend of Dragoon, Marvel vs. Capcom,
-> The Misadventures of Tron Bonne, Motor Toon Grand Prix (USA) and 2 (Europe), Myst, Power Play: Sports Trivia, Sol Divide,
+> Alundra 2, Area 51, Baby Universe, Beyond the Beyond, Geom Cube, The Legend of Dragoon, Marvel vs. Capcom,
+> The Misadventures of Tron Bonne, Motor Toon Grand Prix (USA) and 2 (Europe), Myst, Power Play: Sports Trivia,
 > Spyro the Dragon (Japan, first edition)
 
 Cheat discs, swap discs and screen savers talk to the drive to change the disc. They are refused too.
@@ -49,36 +49,40 @@ console (its ROM says so, whatever the game's region) the check ends by itself b
 unchanged. On American and Japanese consoles they are refused. The patcher does not work around the check.
 
 > Arc the Lad III, Ballistic, Capcom vs. SNK Pro, Chase the Express (Japan), Crash Bandicoot Racing (Japan), Crash Bash, The Emperor's New Groove,
-> Grind Session, International Track & Field 2 / 2000, MLB 2002 to 2004, NCAA Final Four 2001, NCAA GameBreaker 2001, NFL GameDay 2001 to 2005,
+> Grind Session, International Track & Field 2 / 2000, MLB 2002 to 2005, NCAA Final Four 2001, NCAA GameBreaker 2001, NFL GameDay 2001 to 2005,
 > NHL Blades of Steel 2000, PoPoLoCrois Monogatari II, Street Fighter EX2 Plus, Tomba! 2 (USA), Vandal Hearts II, Wild Arms 2
 
 ## Games without the sound of the disc
 
 Their programs leave too little room. They run, and sound effects are there, but films and music from the disc are silent:
 
-> Attack of the Saucerman, Beatmania (Europe), Deception III, Demolition Racer, Digimon Rumble Arena, Dinosaur, Kagero: Deception II, Metal Gear Solid (demos),
-> Monster Rancher (Europe), Monster Rancher 2, R/C Stunt Copter, Red Asphalt, SimCity 2000, Spec Ops: Airborne Commando, Wizardry (both Japanese
-> collections), Zoboomafoo
+> Attack of the Saucerman, Beatmania (Europe), Dead or Alive, Deception III, Demolition Racer, Destruction Derby Raw, Digimon Rumble Arena, Dinosaur,
+> Kagero: Deception II, Metal Gear Solid: VR Missions and the VR disc of Integral, Monster Rancher (Europe), Monster Rancher 2, Monster Rancher Battle Card:
+> Episode II, PlayStation Picks, R/C Stunt Copter, Red Asphalt / Rock & Roll Racing 2, Ridge Racer (USA), Ridge Racer Revolution (Europe), SimCity 2000,
+> Spec Ops: Airborne Commando, Wizardry (both Japanese collections), Zoboomafoo
 
-These read slowly as well: Dead or Alive, Demolition Racer (Europe), Destruction Derby Raw, Digimon Rumble Arena, Monster Rancher, Ridge Racer (USA), Ridge Racer
-Revolution (Europe).
+These read slowly as well: Attack of the Saucerman, Destruction Derby Raw, Digimon Rumble Arena, Monster Rancher (Europe), Monster Rancher 2, Monster Rancher Battle Card:
+Episode II, PlayStation Picks, Ridge Racer (USA), Ridge Racer Revolution (Europe). And, with sound: Action Man: Destruction X.
 
 ## Programs that start others in their own way
 
 - **Packed boot programs** (Gran Turismo, Lunar, Rollcage, NBA Live 96 and others) work if the image was made, or brought up to date, by
   the current app or `mmce_disc.py`: it unpacks them on the computer.
 - **A program that unpacks and starts the next one by itself** is not supported yet. The game stops at that point, mostly after its
-  logos: DD Raw, Disney's Donald Duck, Jonah Lomu Rugby, The Jungle Book Groove Party, Rayman 2, Rayman Rush,
-  Rollcage Stage II, Spider, Sydney 2000, Trash It, V.I.P.
+  logos: Ace Combat 3, Destruction Derby Raw, Disney's Donald Duck, Gekido (Europe), Jonah Lomu Rugby, The Jungle Book Groove Party, The Mission,
+  Moto Racer World Tour, Porsche Challenge (Europe), Rayman 2, Rayman Rush, Rollcage (demo), Rollcage Stage II, Spider, Sydney 2000, Time Commando,
+  Trash It, UEFA Challenge, V.I.P., WWF SmackDown! 1 and 2. Asterix & Obelix Take on Caesar goes on after 24 dark seconds.
 
 ## Known faults
 
 | Game | |
 |---|---|
-| Car and Driver, Le Mans 24 Hours | no room for the patcher's code in one of the programs |
 | NBA Fastbreak '98 | its films bring a packed CD library of their own, which the patcher does not see: the game stops there |
 | Devil Dice | short gaps in the sound of the film: the game keeps the interrupts off for too long |
+| Spyro: Year of the Dragon (USA, second pressing "Rev 1", Greatest Hits) | on American and Japanese consoles it stops at the dragon egg in front of the title: Sony's check for modified consoles is in a part of the game that the patcher does not see, and waits for the disc drive, which is empty. The first American pressing has no such stop. European consoles run both |
 | Raiden Project (Europe) | stops |
+| Kingsley's Adventure | reads the disc in a way of its own: stops |
+| Codemasters Demo Disk (Europe) | the demo of Micro Maniacs stops; the full game runs |
 | Striker Pro 2000 | the films are left out |
 | Riven, some compilations | discs of the set cannot be changed, see [Games on several discs](MULTI_DISC.md#results) |
 

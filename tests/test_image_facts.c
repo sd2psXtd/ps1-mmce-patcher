@@ -57,6 +57,17 @@ int main(void) {
         leave_exchanged_part(&im, BASE, BASE + 0x1000, &l);
         assert(l.ranges[0].end == BASE + 0x200 && l.ranges[1].start == BASE + 0x1f00 && l.ranges[1].end == BASE + 0x2000 && l.ranges[2].start == l.ranges[2].end);
     }
+    /* the program copies its data in place again and goes to its start: no place for our code there. A copy to elsewhere does not count */
+    {
+        struct pv2_layout_result l = {.range_count = 2, .ranges = {{BASE + 0x100, BASE + 0x200}, {BASE + 0x1f00, BASE + 0x2100}}};
+        reset(); img[50] = 0x3c040000u | (BASE + 0x2000) >> 16; img[51] = 0x34842000u; img[52] = jal(BASE + 800); img[53] = 0x24066000u;
+        leave_renewed_part(&im, img, 4096, BASE + 0x400, &l); assert(l.ranges[1].end == BASE + 0x2100);   /* does not go there */
+        img[54] = jal(BASE + 0x400); img[50] = 0x3c04801fu;
+        leave_renewed_part(&im, img, 4096, BASE + 0x400, &l); assert(l.ranges[1].end == BASE + 0x2100);
+        img[50] = 0x3c040000u | BASE >> 16;
+        leave_renewed_part(&im, img, 4096, BASE + 0x400, &l);
+        assert(l.ranges[0].end == BASE + 0x200 && l.ranges[1].start == BASE + 0x1f00 && l.ranges[1].end == BASE + 0x2000);
+    }
     /* the other forms of a stub: and t2; ori t2; and t1; then jr and ori t1, or the other way round */
     reset(); stub(100, 0xa0, 0x72); img[50] = jal(BASE + 400);
     img[200] = 0x01405024u; img[201] = 0x354a00c0u; img[202] = 0x01204824u; img[203] = 0x35290008u; img[204] = 0x01400008u;

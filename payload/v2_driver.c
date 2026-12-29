@@ -51,6 +51,9 @@ int pv2_drv_init_volume(void) {
 }
 int pv2_drv_cw(uint8_t cmd, const uint8_t *param, uint8_t *result, int no_wait) {
     if (cmd == 6 || cmd == 0x1b) cd_stream_no_movie();
+    /* Of the commands with a place only Setloc takes one here; CdControl has sent it before the others. The pointer that comes with
+     * them may lead to anything by now (Star Wars Episode I: libds, a stack that is gone). */
+    if ((unsigned)(1 << 3 | 1 << 6 | 3 << 0x15 | 1 << 0x1b) >> (cmd & 31u) & 1u) param = 0;
     if (no_wait) { cd_control_f(cmd, param); return 0; }
     return cd_control(cmd, param, result) ? 0 : -1;
 }

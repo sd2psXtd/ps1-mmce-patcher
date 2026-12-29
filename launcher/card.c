@@ -12,7 +12,7 @@ int read_file(void *context, uint32_t at, void *dst, uint32_t length) {
     }
     return 0;
 }
-int file_size(struct file *f, uint32_t *size) {
+EARLY int file_size(struct file *f, uint32_t *size) {
     uint64_t pos = 0; uint8_t r = 0xff;
     if (mmce_fs_seek_file(f->bus, f->slot, f->fd, 0, 2, &pos, &r) || r || pos > UINT32_MAX) return -1;
     *size = (uint32_t)pos; return 0;

@@ -9,8 +9,8 @@
 #include "image.h"
 #include "families/libcd_names.h"
 
-/* Largest counts seen in the 7,671 programs of the corpus: 1592 and 75. */
-enum { PV2_LIBCD_MAX_HITS = 1920, PV2_LIBCD_MAX_ACCEPTED = 256, PV2_LIBCD_FILTER_BITS = 8192 };
+/* Largest counts seen in the 7,671 programs of the corpus: 2425 (The X-Files; all others up to 1592) and 75. */
+enum { PV2_LIBCD_MAX_HITS = 2496, PV2_LIBCD_MAX_ACCEPTED = 128, PV2_LIBCD_FILTER_BITS = 8192 };
 
 struct pv2_libcd_hit { uint32_t address; uint16_t body; uint16_t accepted; };
 /* words: body length of the accepting signature (minimum if several). */

@@ -411,6 +411,20 @@ static void in_front(unsigned bytes) {
     for (unsigned v = 0; v < 600; ++v) { vblank(12, bytes); if (told) { told = 0; fetch(v); } }
     assert(taken > 200);
 }
+/* The callback takes the data, the program polls CdReady in its wait loop (Men in Black - Crashdown), and a VBlank comes while a sector is
+ * about to be told (cd_overlay_check): it neither tells it again nor reads the next one over it. */
+static unsigned look_bytes;
+static void before_it(uint32_t callback) { (void)callback; const unsigned bytes = look_bytes; look_bytes = 0; if (bytes) vblank(4, bytes); }
+static void polled(unsigned bytes) {
+    start(takes, 9000);
+    cd_stream_config.overlay_check = (uintptr_t)before_it;
+    for (unsigned v = 0; v < 600; ++v) {
+        vblank(4, bytes);
+        for (unsigned i = 0; i < 8; ++i) { (void)cd_ready(1, 0); look_bytes = bytes; cd_stream_tick(bytes); look_bytes = 0; }
+    }
+    cd_stream_config.overlay_check = 0;
+    assert(taken > 300);
+}
 /* The same with the ticks of mmce_pipe.c irq_work: the callback runs first in a VBlank, or after four rounds of quiet time (12 lines
  * each) in which the program could clear its flag, then the program has one to take the sector. A tick ends after 215 lines. */
 static void flagged(void) {
@@ -668,7 +682,7 @@ static void music(unsigned bytes) {
     cd_stream_stop(); cd_stream_config.sound = cd_stream_config.music = 0; cd_state.command_result[8] = 0;
 }
 /* A file search beside the stream (disc_services.c). */
-static void search(void) { int at = cd_stream_suspend(); if (at >= 0) cd_stream_resume(at); }
+static void search(void) { uint8_t p[8]; int at = cd_stream_suspend(); assert(cd_stream_control(0x10, 0, p) == 1); if (at >= 0) cd_stream_resume(at); }
 
 int main(void) {
     pv2_irq.next = 1;
@@ -719,6 +733,7 @@ int main(void) {
         printf(", %u by CdReady\n", taken);
         assert(taken > 200);
         in_front(bytes);
+        polled(bytes);
         if (bytes == 4096) flagged();
         xa(bytes); if (bytes == 4096) sounding(bytes);
         if (bursts && bytes == 4096) song();

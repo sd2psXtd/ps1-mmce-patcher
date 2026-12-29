@@ -20,12 +20,21 @@
  * saves I_MASK meanwhile and restores it later masks the VBlank again, but also turns
  * that counter's interrupt on again, which puts it right. One that turns the VBlank on
  * meanwhile (the BIOS's StartCard: Road Rash Jailbreak) ends the quiet time with it: the
- * VBlank would never have got to the original handler, and the game never on.
+ * VBlank would never have got to the original handler, and the game never on. One that sets that
+ * counter up for itself meanwhile (WCW Backstage Assault) ends it with the next interrupt.
+ *
+ * If the VBlank goes to the original handler first (LATE), the program may be at it for longer than one round. The
+ * kernel would then see that counter's interrupt as well, acknowledge it and return at once (its ChangeClearRCnt
+ * flag): libetc never got to acknowledge the VBlank, which came again, and the program's event for it twice (Kensei).
+ * So the flag is off from there to the first round.
  *
  * $k1 is the game's as well: the kernel gives it back like every other register, only $k0 is lost. A task
  * switcher exchanges it with $sp (Kurt Warner's Arena Football Unleashed). The two entries
  * tell irq_attach's vectors apart, pv2_irq_old is the offset of the one before. */
 #define QUIET_CYCLES 25800           /* also in mmce_pipe.c */
+#define BUSY 96                      /* pv2_irq_busy ... from pv2_irq_save */
+#define QUIET 100
+#define K1 112
 .set noreorder
 .set noat
 .section .text.pv2_exc_entry,"ax",@progbits
@@ -54,18 +63,17 @@ pv2_exc_entry:
     and $k1, $k1, $k0
     andi $k0, $k1, 1
     beqz $k0, 5f                 /* no VBlank */
-0:  lui $k0, %hi(pv2_irq_busy)
-    lw $k1, %lo(pv2_irq_busy)($k0)
+0:  lui $k0, %hi(pv2_irq_save)
+    addiu $k0, $k0, %lo(pv2_irq_save)
+    lw $k1, BUSY($k0)
     nop
     beqz $k1, 1f
     addiu $k1, $k1, -2
     bnez $k1, 9f                 /* nested */
     nop
     b 9f                         /* the same VBlank again */
-    sw $k1, %lo(pv2_irq_busy)($k0)
-1:  sw $k1, %lo(pv2_irq_busy)($k0)
-    lui $k0, %hi(pv2_irq_save)
-    addiu $k0, $k0, %lo(pv2_irq_save)
+    sw $k1, BUSY($k0)
+1:  sw $k1, BUSY($k0)
     sw $at, 0($k0)
     sw $v0, 4($k0)
     sw $v1, 8($k0)
@@ -88,19 +96,16 @@ pv2_exc_entry:
     sw $ra, 76($k0)
     mfhi $t0
     mflo $t1
-    mfc0 $t2, $14                /* EPC */
+    mfc0 $a0, $14                /* EPC */
     mfc0 $t3, $12                /* SR */
     sw $t0, 80($k0)
     sw $t1, 84($k0)
-    sw $t2, 88($k0)
+    sw $a0, 88($k0)
     sw $t3, 92($k0)
-    lui $t4, %hi(pv2_quiet)
-    sw $zero, %lo(pv2_quiet)($t4)
+    sw $zero, QUIET($k0)
     lui $t4, %hi(pv2_irq)
     lw $sp, %lo(pv2_irq)($t4)    /* pv2_irq.stack_top */
-    move $a0, $t2
-    lui $k1, %hi(pv2_irq_k1)
-    lw $k1, %lo(pv2_irq_k1)($k1) /* a nested exception keeps it again */
+    lw $k1, K1($k0)              /* a nested exception keeps it again */
 .globl pv2_tick_call
 pv2_tick_call:                   /* with several discs the launcher writes pv2_change_tick here */
     jal pv2_irq_tick
@@ -112,8 +117,7 @@ pv2_tick_call:                   /* with several discs the launcher writes pv2_c
     lw $t2, 88($k0)
     lw $t3, 92($k0)
     mfc0 $t4, $14
-    lui $t5, %hi(pv2_quiet)
-    lw $t5, %lo(pv2_quiet)($t5)
+    lw $t5, QUIET($k0)
     xor $t4, $t4, $t2
     mthi $t0
     or $t4, $t4, $t5
@@ -126,8 +130,7 @@ pv2_tick_call:                   /* with several discs the launcher writes pv2_c
     nor $t5, $t5, $zero          /* or the tick goes on: rounds & 1 */
     and $t0, $t0, $t5
     sll $t0, $t0, 1
-    lui $at, %hi(pv2_irq_busy)
-    sw $t0, %lo(pv2_irq_busy)($at)
+    sw $t0, BUSY($k0)
 2:  mtlo $t1
     mtc0 $t3, $12
     lw $at, 0($k0)
@@ -155,15 +158,19 @@ pv2_tick_call:                   /* with several discs the launcher writes pv2_c
     lui $k0, %hi(pv2_irq_busy)
     b 9f
     sw $zero, %lo(pv2_irq_busy)($k0)
-5:  andi $k1, $k1, 0x10
-    beqz $k1, 9f
+5:  lui $k0, 0x1f80
+    lhu $k0, 0x1108($k0)         /* root counter 0's target: ours? */
+    andi $k1, $k1, 0x10
+    xori $k0, $k0, QUIET_CYCLES
+    bnez $k0, 4f
     lui $k0, 0x1f80
-    lhu $k1, 0x1108($k0)         /* root counter 0's target: ours? */
-    nop
-    xori $k1, $k1, QUIET_CYCLES
-    bnez $k1, 9f
+    beqz $k1, 9f
     addiu $k1, $zero, ~0x10
     sw $k1, 0x1070($k0)
+    lui $k0, %hi(pv2_irq + 40)
+    lw $k0, %lo(pv2_irq + 40)($k0) /* pv2_irq.acknowledge: any number but 0, as it was */
+    nop
+    sw $k1, 0($k0)
     lui $k0, %hi(pv2_quiet)
     lw $k1, %lo(pv2_quiet)($k0)
     nop
@@ -172,9 +179,15 @@ pv2_tick_call:                   /* with several discs the launcher writes pv2_c
     sw $k1, %lo(pv2_quiet)($k0)
     lui $k0, 0x1f80
     lw $k1, 0x1074($k0)
-    nop
+    b 2f
     andi $k1, $k1, 0xffef
-    ori $k1, $k1, 1
+4:  lui $k1, %hi(pv2_quiet)      /* the program's own, set up in a quiet time: that ends */
+    lw $k1, %lo(pv2_quiet)($k1)
+    nop
+    beqz $k1, 9f
+    lw $k1, 0x1074($k0)
+    nop
+2:  ori $k1, $k1, 1
     b 0b                         /* also without a VBlank: the tick looks */
     sw $k1, 0x1074($k0)
 6:  mfc0 $k0, $14                /* nothing for the original handler: back */
@@ -263,9 +276,15 @@ pv2_thread_tick:
 .globl pv2_irq_save
 pv2_irq_save:
     .space 96
+.if . - pv2_irq_save - BUSY
+.error "BUSY"
+.endif
 .globl pv2_irq_busy
 pv2_irq_busy:
     .space 4
+.if . - pv2_irq_save - QUIET
+.error "QUIET"
+.endif
 .globl pv2_quiet
 pv2_quiet:
     .space 4
@@ -275,6 +294,9 @@ pv2_irq_old:
 .globl pv2_irq_base
 pv2_irq_base:
     .space 4
+.if . - pv2_irq_save - K1
+.error "K1"
+.endif
 pv2_irq_k1:
     .space 4
 

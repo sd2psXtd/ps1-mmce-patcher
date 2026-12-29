@@ -109,7 +109,7 @@ static uint32_t find_stubs(const uint32_t *w, uint32_t words, struct stub *out) 
             else if (x != 0x01405024u && x != 0x01204824u) break;
             first = k;
         }
-        if (table == 0xa0u ? fn - 0x41u > 2u && fn != 0x51u && fn != 0x71u && fn != 0x72u && fn != 0x9cu
+        if (table == 0xa0u ? fn - 0x41u > 2u && fn != 0x34u && fn != 0x51u && fn != 0x71u && fn != 0x72u && fn != 0x9cu
                            : (table != 0xb0u || (fn && fn != 8u)) && (table != 0xc0u || (fn != 2u && fn != 8u))) continue;
         if (n == STUBS) return STUBS + 1u;
         out[n++] = (struct stub){first, (uint8_t)table, (uint8_t)fn};
@@ -253,7 +253,12 @@ static void kernel_use(const pv2_image *im, const uint32_t *w, uint32_t words, c
     __builtin_memset(reach, 0, sizeof reach);
     for (uint32_t i = 0; i < stub_count; ++i) {
         const uint32_t stub = image_pc(im, 4u * stubs[i].at);
-        if (stubs[i].table == 0xa0u) continue;
+        if (stubs[i].table == 0xa0u) {
+            /* A(34h) free(p) marks the word in front of p: the last one of the kernel's memory for a program that gives away its
+             * own start at 0x80010000 (Risk). */
+            if (stubs[i].fn == 0x34u && next_call(w, 0, words, stub) < words) kernel_cut(f, 0x8000fffcu, 0x80010000u, 1);
+            continue;
+        }
         for (uint32_t j = 0; (j = next_call(w, j, words, stub)) < words; ++j) {
             if (stubs[i].table == 0xc0u && stubs[i].fn == 2u) {
                 uint32_t r = 5, chain = argument(w, words, j, &r, &at);
@@ -478,17 +483,32 @@ static uint32_t kept_temps(const pv2_image *im, const uint32_t *w, uint32_t word
     }
     return count;
 }
+static void no_room_from(uint32_t start, struct pv2_layout_result *layout) {
+    for (uint32_t i = 0; i < layout->range_count; ++i) {
+        if (layout->ranges[i].end > start) layout->ranges[i].end = start;
+        if (layout->ranges[i].start > start) layout->ranges[i].start = start;
+    }
+}
+/* A program that goes back to its own start may put its data in place again first: Koudelka reads the second half of its file,
+ * copies it to 0x8009d000 and calls its start, in that order. The call in front of that one says where the copy goes. */
+static void leave_renewed_part(const pv2_image *im, const uint32_t *w, uint32_t words, uint32_t entry, struct pv2_layout_result *layout) {
+    const uint32_t start = next_call(w, 0, words, entry);
+    if (start >= words) return;
+    for (uint32_t k = start; k && start - k < 4u;)
+        if (w[--k] >> 26 == 3u) {
+            uint32_t reg = 4, at;
+            const uint32_t to = argument(w, words, k, &reg, &at);
+            if (!reg && to - im->base < im->size) no_room_from(to, layout);
+            return;
+        }
+}
 /* A program may go on in its file behind the end that its start code knows, where the heap begins: the first of several parts that
  * are loaded there in turn (Darkstalkers 3). Dead code in it is no place for ours. If the library's driver lies there too, it stays. */
 static void leave_exchanged_part(const pv2_image *im, uint32_t entry, uint32_t driver, struct pv2_layout_result *layout) {
     struct pv2_crt0 c;
     if (pv2_crt0_analyse(im, entry, &c)) return;
     const uint32_t heap = pv2_kuseg_fold(c.heap_base);
-    if (heap <= entry || heap <= driver || !driver) return;
-    for (uint32_t i = 0; i < layout->range_count; ++i) {
-        if (layout->ranges[i].end > heap) layout->ranges[i].end = heap;
-        if (layout->ranges[i].start > heap) layout->ranges[i].start = heap;
-    }
+    if (heap > entry && heap > driver && driver) no_room_from(heap, layout);
 }
 /* This takes seconds on the console, whose screen may want to show that it goes on. */
 #ifdef PV2_FACTS_STEP
@@ -510,6 +530,7 @@ void pv2_image_facts(const struct pv2_program *p, const uint8_t hooked[PV2_LIBCD
     f->status = f->layout.status != PV2_LAYOUT_OK ? PV2_FACTS_LAYOUT : f->layout.call_count ? PV2_FACTS_OK : PV2_FACTS_NO_CALLS;
     if (f->status && f->status != PV2_FACTS_NO_CALLS) return;
     leave_exchanged_part(&text, p->entry, f->detected.address[PV2_LIBCD_CD_cw], &f->layout);
+    leave_renewed_part(&text, w, words, p->entry, &f->layout);
     PV2_FACTS_STEP();
     for (uint32_t i = 0; i < f->layout.hooked_count; ++i)
         if (f->layout.hooked[i].name == PV2_LIBCD_CD_cw && !(f->callback_slots = callback_slots(&text, pv2_call_pc(&f->layout.hooked[i])))) {
@@ -526,6 +547,8 @@ void pv2_image_facts(const struct pv2_program *p, const uint8_t hooked[PV2_LIBCD
     uint32_t stub_count = words > 2u ? find_stubs(w, words, stubs) : 0;
     if (stub_count > STUBS) { kernel_cut(f, 0x80000000u, 0x80010000u, 0); stub_count = STUBS; }   /* one may be missing */
     kernel_use(&text, w, words, stubs, stub_count, f);
+    /* Demo discs pass values from one program to the next at 0x8000df00 (up to 0x8000df80). The address is in a variable of theirs. */
+    if (next_word(p->data, 0, words, 0xdfffff83u, 0x8000df00u) < words) kernel_cut(f, 0x8000df00u, 0x8000df80u, 1);
     f->thread_table = thread_table(w, words);
     if (f->callback_slots) { f->own_callbacks = 1; f->ds_reading = ds_reading(w, words); f->ready_slot = f->callback_slots + 4u; }
     else {

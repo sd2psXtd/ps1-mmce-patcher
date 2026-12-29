@@ -49,7 +49,7 @@ struct pv2_payload {
         skip, /* stream: cd_stream_skip (PV2_NEED_SKIP) */
         tick_call, change, /* stream: the call of pv2_irq_tick in v2_irq.S; pv2_change_tick, called there instead (PV2_NEED_CHANGE) */
         whole, /* stream: cd_read_whole (PV2_NEED_WHOLE) */
-        sync_callback, /* CdSyncCallback's variable */
+        sdk, /* struct pv2_sdk: where CdSyncCallback's variable is */
         thread_tick, invoke_call, threads, /* stream: pv2_thread_tick instead of the tick, what is PV2_THREAD_CALL behind it for the program's callbacks, pv2_threads (PV2_NEED_THREADS) */
         card_state; /* the instruction that reads the BIOS's card states (v2_idle.S) */
 };

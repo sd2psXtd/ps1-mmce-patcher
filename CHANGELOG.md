@@ -44,12 +44,17 @@ First release with the game menu and the companion app.
 - **Programs:** all programs of a disc are patched, up to 48, including those in archive files, without a header, or packed. They may start and
   return to one another through LoadExec, Load, Exec or their own loaders.
 - All retail BIOS versions are known now, those of the last SCPH-102 and SCPH-1002 too: games had less room for the patcher's code there.
-- 25 more games on European consoles, among them Crash Bash, Vandal Hearts II and Wild Arms 2: they have Sony's check for modified consoles,
+- 26 more games on European consoles, among them Crash Bash, MLB 2005, Vandal Hearts II and Wild Arms 2: they have Sony's check for modified consoles,
   which is over by itself there.
 - Large programs, programs with their stack or data in the kernel's memory, and those with checksums over themselves.
 - **Saving** while music plays: reads do not get in the way of the BIOS's memory card functions any more (Need for Speed III).
 - Many games' own ways to use the library, see [How the patcher works](docs/DESIGN.md). Among those that stopped in earlier builds and run now: 2002 FIFA World Cup,
-  Asterix & Obelix Take on Caesar, Beast Wars: Transmetals, Casper, Darkstalkers 3, Hot Shots Golf, NBA Shoot Out, NFL GameDay (Europe), Novastorm, Resident Evil 2 Dual Shock, Rise 2, Test Drive 6, The Hive, Wing Commander IV.
+  All Star Racing 2, All Star Tennis '99, Arc the Lad, Asterix & Obelix Take on Caesar, Beast Wars: Transmetals, Car and Driver Presents: Grand Tour Racing '98, Casper, Darkstalkers 3, The Grinch, Hello Kitty's Cube Frenzy, Hot Shots Golf,
+  Kensei, Koudelka, Le Mans 24 Hours, Men in Black: Crashdown, NBA Shoot Out, NFL GameDay (Europe), Novastorm, Resident Evil 2 Dual Shock, Rise 2, Risk (Europe), Silent Hill (USA), Sitting Ducks, Skullmonkeys,
+  Sol Divide, Star Wars Episode I, Tactics Ogre, Test Drive 6, The Hive, TNN Motorsports HardCore TR, TOCA World Touring Cars, Total Drivin, Truck Racing, WCW Backstage Assault,
+  Wing Commander IV, X2: No Relief, The X-Files.
+- Images of the following games must be made again, or brought up to date with the app: Actua Ice Hockey, Dexter's Laboratory, Le Mans 24 Hours, Silent Hill (USA),
+  Star Wars Episode I: Jedi Power Battles, Test Drive Le Mans, TNN Motorsports HardCore TR, Total Drivin.
 - More room for the resident in nearly every game: it also uses the texts and tables that Sony's CD library leaves behind.
 - Films of programs that unpack them without Sony's library keep the pace of a drive (Votoms Gaiden, Phix).
 - Needs ps1-mmce 1.1.0. The build needs LLVM 23.

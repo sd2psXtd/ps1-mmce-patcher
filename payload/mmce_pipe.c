@@ -1459,8 +1459,8 @@ static int cd_read_sync_impl(int mode, uint8_t *result) {
  * After _96_remove nothing of the BIOS runs there: a PC inside is the
  * resident (or a module's code), not the BIOS. */
 #define PV2_IRQ_OWN 4
-struct pv2_irq { uint32_t stack_top, next, own[2 * PV2_IRQ_OWN]; };
-volatile struct pv2_irq pv2_irq;          /* stack_top, own from the launcher */
+struct pv2_irq { uint32_t stack_top, next, own[2 * PV2_IRQ_OWN], *acknowledge; };
+volatile struct pv2_irq pv2_irq;          /* all but next from the launcher */
 static inline __attribute__((always_inline)) int own_pc(uint32_t epc) {
     for (unsigned i = 0; i < PV2_IRQ_OWN; ++i)
         if (epc >= pv2_irq.own[2 * i] && epc < pv2_irq.own[2 * i + 1]) return 1;
@@ -1567,7 +1567,6 @@ void cd_worker_install(void) {
     irq_attach();
 }
 void cd_worker_attach(int fresh) { (void)fresh; irq_attach(); }
-#define IRQ_SPIN_LINES 200u
 #define IRQ_FRAME_MARGIN 40u   /* lines left to a loading or waiting game before the next VBlank */
 #if IRQ_FRAME_MARGIN < PAD_QUIET_LINES
 #undef IRQ_FRAME_MARGIN
@@ -1639,7 +1638,7 @@ __attribute__((noinline)) void pv2_irq_tick(uint32_t epc) {
     worked = irq_work(epc, s, worked & (MORE | LONG | LATE)); KEEP(worked);
     const uint16_t end = T1_COUNT;
     s->end = (uint16_t)(end + 4u * (pv2_quiet & 15u));      /* the VBlank comes back after the quiet time, 12 lines a round */
-    if (!worked) { worked = (uint16_t)(end - start) > 4u; KEEP(worked); }
+    if (!worked) worked = (uint16_t)(end - start) > 4u;
     s->worked = (uint8_t)(worked | RAN);
 back:
     if (!at_vblank) pv2_quiet = 1;                             /* to the program: the original handler has nothing to do */
@@ -1720,7 +1719,8 @@ unsigned pv2_line_clock(void) { return irq_state.clock; }
  * next address and count: with two sectors in one tick it was too late and waited for ever. Guardian of Darkness has one
  * buffer and copies every sector out of it, byte by byte: 14 lines, one round was too short. Then the tick goes on (more).
  * Not if the game uses that counter: a wait for a count beyond the target would never end. */
-static __attribute__((noinline)) int irq_quiet(uint32_t rounds) {
+enum { WITHOUT_VBLANK = 0x11, WITH_VBLANK = 0x10 };   /* what irq_quiet changes in the interrupt mask */
+static __attribute__((noinline)) int irq_quiet(uint32_t rounds, uint32_t change) {
     uint32_t io = 0xbf801000u; KEEP(io);
 #define IO16(r) R16(io + ((uint32_t)&(r) & 0xfffu))
     const uint32_t mask = R16(io + 0x74);
@@ -1729,7 +1729,7 @@ static __attribute__((noinline)) int irq_quiet(uint32_t rounds) {
     IO16(T0_MODE) = 0x58;                           /* from 0: interrupt at the target, again and again; CPU clock */
     R32(io + 0x70) = ~UINT32_C(0x10);
     pv2_quiet = rounds | 2u;                        /* as many as the position of its highest bit: two, or four */
-    R16(io + 0x74) = (uint16_t)(mask ^ 0x11u);      /* the VBlank was on: this is one */
+    R16(io + 0x74) = (uint16_t)(mask ^ change);     /* the VBlank was on: this is one */
     return 1;
 }
 /* ---- a callback that goes on in another thread (PV2_NEED_THREADS: only a program that writes the kernel's current thread) ----
@@ -1777,7 +1777,7 @@ void pv2_thread_work(uint32_t epc, uint32_t *kept) {   /* kept: $s0-$s7, $fp and
     uint32_t *const from = *CURRENT_THREAD;
     idle_state.card_quiet = CARD_QUIET_FRAMES;            /* callbacks from the interrupt only: the idle hook has them off, and nothing returns then */
     if (!t->next) {
-        if (from == t->runs && t->rounds) { --t->rounds; (void)irq_quiet(1); return; }
+        if (from == t->runs && t->rounds) { --t->rounds; (void)irq_quiet(1, WITHOUT_VBLANK); return; }
         t->runs = 0;
         t->kept = kept;
         t->tick(epc);
@@ -1839,7 +1839,7 @@ static unsigned irq_work(uint32_t epc, struct irq_state *s, unsigned worked) {
      * VBlanks (Spyro: Year of the Dragon allows sectors + 120 VBlanks and
      * re-issues the read). The PC sample cannot tell such a loop from real
      * work, so the read gets the spin budget (scanline-bounded). */
-    const int full = spin || (s->starved >= 2u && (read_remaining || file == 1));
+    const int full = spin || (s->starved >= 2u && (read_remaining || file & 1));
 #ifdef PV2_BG_ALWAYS   /* diagnostic A/B build: the old policy */
     const int background = !full && cd_stream_busy();
 #else
@@ -1849,9 +1849,13 @@ static unsigned irq_work(uint32_t epc, struct irq_state *s, unsigned worked) {
     /* Nothing but music: there is time. A program that waits for the VBlank in a loop of its own puts its picture out right after it and
      * draws the next one; with our 5 ms in front of that, the picture was shown before it was finished (Street Fighter EX2 Plus). So
      * the VBlank goes to the program at once, and the work is done when root counter 0 has come round nine times. The bus is
-     * quiet at the next VBlank then, without a wait. */
-    if (file & 4 && !worked && max_steps && !stream && irq_quiet(LATE_QUIET)) {
-        R16(0xbf801074u) |= 1u;
+     * quiet at the next VBlank then, without a wait.
+     * And all work on an interlaced screen, but for films: a program that asks which field it is (GetODE) in its own VBlank handler
+     * waits for the other one if we were first, for a whole picture. Then the next VBlank is pending, and so on: Hello Kitty's Cube
+     * Frenzy and Kensei never came back from it. Four rounds are enough there. */
+    const int idle = !max_steps || (!read_remaining && !cd_stream_busy());
+    if (!idle && !(stream | worked) && file >= 4 && irq_quiet((uint32_t)file << 1, WITH_VBLANK)) {
+        *(volatile uint32_t *)pv2_irq.acknowledge = 0;  /* the kernel leaves that counter's interrupt alone (v2_irq.S) */
         return LATE;
     }
     /* Interrupted inside the BIOS (ROM, or kernel RAM below the game): it may
@@ -2034,14 +2038,14 @@ static unsigned irq_work(uint32_t epc, struct irq_state *s, unsigned worked) {
     }
 #endif
     PV2_STAT(if (spin && game_pc) ++pv2_idle_stats.irq_spin;)
-    if (!game_pc || !max_steps || read_pumping || (!read_remaining && !cd_stream_busy()) || bus_taken()) return 0;
+    if (idle || !game_pc || read_pumping || bus_taken()) return 0;
     uint16_t mode = idle_state.mode;
     if (!mode) mode = T1_MODE;
     /* Within a tick it may also begin again at a target of the program's (RayStorm): too much time seems to have passed then. */
-    int clock = mode & 0x100u && !((mode + 1u) & 6u), always = clock;
-    if (mode & 8u) { const uint32_t target = T1_TARGET; if (target != 0xffffu) always = 0; if (target < 1024u) clock = 0; }
-    s->clock = (uint8_t)always;
-    const int fill = clock && max_steps > 1u;
+    unsigned clock = mode & 0x100u && !((mode + 1u) & 6u);
+    if (mode & 8u) { const uint32_t target = T1_TARGET; KEEP(clock); s->clock = (uint8_t)(clock & (target == 0xffffu)); clock &= target >= 1024u; }
+    else s->clock = (uint8_t)clock;
+    const unsigned fill = clock;
     if (!clock && full) max_steps = 4;
     /* Clocked: steps sized to the room left (step_bytes). A pending CdRead
      * while the game spins or loads, or a stream while it spins, gets the
@@ -2049,8 +2053,8 @@ static unsigned irq_work(uint32_t epc, struct irq_state *s, unsigned worked) {
      * running game gets the background budget. All budgets end at least
      * PAD_QUIET_LINES before the next VBlank. */
     uint32_t frame = (GPUSTAT & (1u << 20)) ? 312u : 262u;
-    uint32_t limit = full ? frame - IRQ_FRAME_MARGIN : background ? IRQ_BACKGROUND_LINES + stream : IRQ_SPIN_LINES;
-    _Static_assert(IRQ_SPIN_LINES <= 262u - PAD_QUIET_LINES && IRQ_BACKGROUND_LINES + 39u <= 262u - PAD_QUIET_LINES &&
+    uint32_t limit = full ? frame - IRQ_FRAME_MARGIN : IRQ_BACKGROUND_LINES + stream;
+    _Static_assert(IRQ_BACKGROUND_LINES + 39u <= 262u - PAD_QUIET_LINES &&
                    IRQ_FRAME_MARGIN >= PAD_QUIET_LINES, "all end before the quiet time");
     const uint16_t start = s->start;
     uint32_t empty = 0, releases0 = bus_releases, most = 2048u, rounds = 0;
@@ -2107,7 +2111,7 @@ go_on:
              * its picture came at half the speed (Need for Speed III) */
             if (!got) { ++empty; KEEP(empty); if (empty > 2u + (stream >> 3)) break; }
         }
-        later = 1; KEEP(later);
+        later = 1;
     }
     burst_end.lines = 0;
     pv2_in_step = 0;
@@ -2117,7 +2121,7 @@ go_on:
     if (!(worked & LATE) && worked | rounds | (bus_releases ^ releases0)) {
         if (!rounds && stream) { rounds = 8; KEEP(rounds); }
         if (rounds) {
-            if (irq_quiet(rounds)) return rounds & 1u ? rounds + 1u : 0;   /* MORE, or MORE | LONG */
+            if (irq_quiet(rounds, WITHOUT_VBLANK)) return rounds & 1u ? rounds + 1u : 0;   /* MORE, or MORE | LONG */
             if (rounds & 1u) goto go_on;            /* the program has that counter: as fast as it comes */
         }
         wait_us(PAD_QUIET_US);

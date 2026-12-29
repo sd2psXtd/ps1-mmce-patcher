@@ -20,7 +20,6 @@ uint8_t entry_module[PV2_MODULES] __attribute__((aligned(4)));   /* words of the
 struct module modules[PV2_MODULES];
 uint32_t module_count;
 enum { PROGRAMS_MAX = 255 };
-struct pv2_range module_text[PV2_MODULES];
 uint32_t module_seg[PV2_MODULES][PV2_SEGMENTS];
 #define value_at VALUES.at
 #define value_behind VALUES.behind
@@ -165,7 +164,17 @@ static void dir_hash_add(uint32_t lba, const uint8_t *p) {
     }
     dir_hash[0] = h1; dir_hash[1] = h2;
 }
-/* Bounded breadth walk of the ISO tree collecting files that may be PS-X EXEs. */
+/* 1 if disc sector `lba` holds data: inside the disc and not on an audio
+ * track.
+ * A directory entry may name CD-DA (Castlevania SotN: /SD/CD1.DA on track 2);
+ * such a file cannot be a PS-X EXE and its sectors are not readable as data. */
+static int data_sector(uint32_t lba) {
+    uint32_t t = 0;
+    while (t + 1u < about.tracks && about.track_lba[t + 1u] <= lba) ++t;
+    return lba < about.leadout && about.track_type[t] != 0;
+}
+/* Bounded breadth walk of the ISO tree collecting files that may be PS-X EXEs. Some directories are said to be longer
+ * than they are, and what follows is of any kind (All Star Racing 2, Truck Racing, MLB 2005): directories in there may lie outside the disc. */
 #define QUEUE 32u
 #define queue ((struct candidate *)(uintptr_t)MODULE_SCRATCH)
 static void walk_directories(void) {
@@ -176,7 +185,7 @@ static void walk_directories(void) {
     while (head < tail && seen < 2048) {
         const uint32_t lba = queue[head].lba, size = queue[head].size, prefix = queue[head].hash;
         ++head;
-        for (uint32_t s = 0; s * 2048u < size && s < 64; ++s) {
+        for (uint32_t s = 0; s * 2048u < size && s < 64 && data_sector(lba + s); ++s) {
             if (read_sectors(lba + s, 2048, dir_buffer)) die("ISO DIRECTORY READ FAILED");
             dir_hash_add(lba + s, dir_buffer);
             for (uint32_t pos = 0; pos < 2048 && dir_buffer[pos]; pos += dir_buffer[pos], ++seen) {
@@ -193,15 +202,6 @@ static void walk_directories(void) {
             }
         }
     }
-}
-/* 1 if disc sector `lba` holds data: inside the disc and not on an audio
- * track.
- * A directory entry may name CD-DA (Castlevania SotN: /SD/CD1.DA on track 2);
- * such a file cannot be a PS-X EXE and its sectors are not readable as data. */
-static int data_sector(uint32_t lba) {
-    uint32_t t = 0;
-    while (t + 1u < about.tracks && about.track_lba[t + 1u] <= lba) ++t;
-    return lba < about.leadout && about.track_type[t] != 0;
 }
 /* The image's list of all programs (blob PEXE, ps1-mmce-image.md; older images have none). Some that no directory names
  * are candidates too: games keep them in archive files (Dead or Alive, Ape Escape). And the header of a file that is not in
@@ -330,7 +330,7 @@ static void find_modules(struct extent boot) {
  * last. A file that became a PS-X EXE without any directory change would be
  * missed: the record carries size and date. */
 #define INDEX_STATE(X) \
-    X(module_count) X(modules) X(redirect) X(entry_module) X(VALUES) X(module_text) X(module_seg) \
+    X(module_count) X(modules) X(redirect) X(entry_module) X(VALUES) X(module_seg) \
     X(pack_warnings) X(boot_room) X(boot_zeros) X(shared_count) X(shared) X(share_kfree_known) X(share_kfree_count) X(share_kfree) X(boot_places)
 static struct pv2_pack_index { uint32_t magic, build, disc_mode, boot_lba, dir_hash[2], kernel_key, sum[2]; } pack_index;   /* sum: of the state behind it */
 #define PART(x) {&x, sizeof x},
@@ -489,6 +489,7 @@ static void set_group(struct pv2_redirect_entry *e) {
  * the card at about 23 KiB/s, so the gap grows in single steps. */
 static void make_runs(uint32_t index, uint32_t sectors, uint32_t pack_off) {
     const struct pv2_redirect_entry *e = &redirect.e[index];
+    while (sectors > e->count) if (sector_sum[--sectors][0]) die("BOOT EXE LAYOUT UNSUPPORTED");
     const uint32_t before = run_count, share = (RUNS - 1u - before) / (module_count - entry_module[index]);
     const uint32_t most = share < MODULE_RUNS ? share : MODULE_RUNS;
     struct raw_program raw;
@@ -710,13 +711,16 @@ static uint32_t pack_module(uint8_t fd, uint32_t m, uint32_t pack_off) {
     base = pv2_kuseg_fold(base);
     /* A file shorter than its header's text (Jumping Flash! stages: the game
      * reads the file, not t_size) is analysed as far as it goes; it may only
-     * be served unchanged (no libcd calls), never patched. */
+     * be served unchanged (no libcd calls), never patched. The BIOS loads the boot
+     * EXE by its header, though, also past the end of the file (All Star Tennis '99):
+     * what follows is another file, which the game reads (Sitting Ducks), so it stays as it is. */
     const struct extent file = {modules[m].lba, modules[m].size};
-    const uint32_t size = program_size(file);
+    uint32_t size = program_size(file);
     const int packed = size != file.size;
+    if (modules[m].boot) size = total;
     const int truncated = tsize < 0x80200000u && total > size + 2047u && size > 2048u;
     if (truncated) { tsize = (size - 2048u) & ~3u; total = 2048 + tsize; }
-    const uint32_t sectors = (total + 2047u) / 2048u, index = redirect.count++;
+    const uint32_t sectors = (total + 2047u) / 2048u, of_file = (file.size + 2047u) / 2048u, index = redirect.count++;
     const int first = modules[m].boot == BOOT_PACKED;
     struct pv2_range hole;
     struct pv2_redirect_entry *e = &redirect.e[index];
@@ -730,12 +734,12 @@ static uint32_t pack_module(uint8_t fd, uint32_t m, uint32_t pack_off) {
             module_forbid[m] = module_forbid[entry_module[i]];
             return pack_off;
         }
-    *e = (struct pv2_redirect_entry){.lba = modules[m].lba, .count = packed ? (file.size + 2047u) / 2048u : sectors, .pack_offset = pack_off,
+    *e = (struct pv2_redirect_entry){.lba = modules[m].lba, .count = packed || of_file < sectors ? of_file : sectors, .pack_offset = pack_off,
                                      .flags = MODULE_REFUSED, .name_hash = modules[m].hash};
     if (base < PV2_PROGRAM_LOW || base >= 0x80200000u || tsize > 0x80200000u - base || (tsize & 3u) || (base & 3u) ||
         total > size + 2047u || (packed && (!g.overlay || (tsize & 2047u))) || load_program(modules[m].lba, sectors, buf, &hole)) {
         if (first) die("BOOT EXE LAYOUT UNSUPPORTED");
-        e->count = (modules[m].size + 2047u) / 2048u;   /* not patchable: no pack data */
+        e->count = of_file;   /* not patchable: no pack data */
         refuse_sectors(e);
         message("MODULE HEADER"); warn(WARN_REFUSED);
         return pack_off;
@@ -819,7 +823,7 @@ static uint32_t pack_module(uint8_t fd, uint32_t m, uint32_t pack_off) {
         /* text only: its trampolines are filled in after the boot placement */
         shared[index] = share_tmp;
         ++shared_count;
-        block = module_file_off(&t, share_tmp.block); block_bytes = SHARE_SLOT * SHARE_NAMES + 8u;
+        block = module_file_off(&t, share_tmp.block); block_bytes = SHARE_SLOT * SHARE_NAMES + 8u + SHARE_COMMON;
         if (block_bytes > base + tsize - share_tmp.block) block_bytes = base + tsize - share_tmp.block;
     }
     /* With an overlay the text is read from the disc, through the window that

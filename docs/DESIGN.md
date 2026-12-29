@@ -64,7 +64,7 @@ refuses a program when it is not sure:
 | `CUSTOM_CD` | code outside the library uses the drive's registers |
 | `OVERLAP`, `OVERFLOW` | contradictory finds, or more of them than there is room for |
 
-Four rules keep `CUSTOM_CD` honest:
+These rules keep `CUSTOM_CD` and the other results honest:
 
 - A store of zero into the index or request register does nothing without a drive. Two common movie players do that at
   their start and end, directly or through the library's pointer table. It does not count.
@@ -74,6 +74,9 @@ Four rules keep `CUSTOM_CD` honest:
 - Words around a "call" that are no instructions mean that it is data (`libcd_layout.h`, `data`).
 - A 16-bit access through a sum with an index is a table of numbers (libspu's notes), even if the address before the sum
   lies in the pointer table (`numbers()`; Power Rangers).
+- An odd address into the library is a number, also in a function of its own (0x20943, what the film library writes to the bus
+  controller). In a program linked at 0x00010000 the word `sll v0,v0,2` is 0x00021080 and so an address, too. One into the middle of
+  a function counts only beside another one, as in a jump table (Sol Divide).
 
 61 boot discs have a CD driver of their own because of one function: Sony's check for modified consoles, which talks to the
 drive's test commands. The patcher does not work around the check. In 54 of them the check itself reads the region in the
@@ -86,8 +89,8 @@ on another one. 12 of the 54, The Legend of Dragoon, still stop: their boot prog
 A driver function (`CD_cw`, `CD_sync` …) is hooked only where kept code calls it; `CD_initvol` always keeps an entry,
 because code loaded later calls it (NASCAR 2000). Code that calls the driver is mostly libds, Sony's second
 library: a command queue on top of the driver, which stays in place (`payload/v2_driver.c`). It stores its callbacks
-straight into the library's variables, and `callback_slots` in `image_facts.c` finds those. A program whose code does that
-never shares its resident. The resident always uses the program's own two variables if it is not shared and they lie side
+straight into the library's variables, and `callback_slots` in `image_facts.c` finds those. Programs whose code does that
+share a resident only among themselves (see [below](#modules-that-need-more-room-than-their-own-code)). The resident always uses the program's own two variables if it is not shared and they lie side
 by side: Sony's check of the disc's subchannel (LibCrypt) sets them too, and that may be in an overlay, where the launcher
 does not see it (Men in Black: Crashdown).
 
@@ -107,12 +110,23 @@ text up to its NUL, a table of pointers to such texts or into dead functions, 32
 table in use points at. In all 3177 boot programs that was the library's data and nothing else.
 
 A few files are longer than the program its start-up code knows: behind the start of the heap lies the first of several parts that are loaded there in turn
-(Darkstalkers 3). Dead code there is no room (`leave_exchanged_part` in `image_facts.c`).
+(Darkstalkers 3). Dead code there is no room (`leave_exchanged_part` in `image_facts.c`). Koudelka puts the second half of its file in place again when it
+goes back to its start; what lies there is no room either (`leave_renewed_part`). Other programs that jump to their start leave their data as it is.
+
+Sony's `CdStatus` changes no register but `$v0`, and an unpacker written in assembler (The Grinch) counts on that. So `cd_status` is written in assembler too
+(`CD_STATUS_FUNCTION` in `payload/libcd/hooks.h`).
 
 The facts say which kernel RAM a program uses itself (`kernel_use` in `image_facts.c`): each address it stores to or reads from
 there is cut out of that room, with some bytes around it. A program that reads the header of its own EXE file at 0x8000f800 (Urban
 Chaos) keeps everything from there to 0x80010000. A program with its stack in the scratchpad gets no VSync idle poll, which
 would need more stack than there is.
+
+The BIOS loads the boot EXE by the length in its header, also past the end of its file (All Star Tennis '99, Sitting Ducks), and so does the launcher. What
+follows there is another file, though, which the game reads: it is never patched (`make_runs` in `pack.c`). Some discs give a directory more sectors than it
+has; what follows may be anything, so entries that lie outside the disc are left out (`walk_directories`; All Star Racing 2, Truck Racing, MLB 2005).
+
+Demo discs pass values from one program to the next in the kernel's memory, at 0x8000df00. 82 programs have that address in a variable, where
+`kernel_use` does not see it; `pv2_image_facts` looks for the pointer itself and keeps the 128 bytes free.
 
 There is a hidden use as well: the kernel calls the handlers of events itself (`OpenEvent` with `EvMdINTR`, timers mostly), with its own `$gp`,
 0x8000f440 or 0x8000f450. A handler compiled with small data then reads and writes its variables in the kernel's memory, not
@@ -124,7 +138,7 @@ of the pad library of 1995 in NBA Shoot Out and X-Men).
 The stack reserve is not free either if the program hands a buffer to a function that reaches through it (Metal Gear Solid: 96 KB of speech from
 0x801e7800; `high_buffer` in `crt0.c`).
 A program may call `CdInit` on a small stack, of a task or in the scratchpad (Mortal Kombat Mythologies: 1056 bytes). The idle poll then runs on the stack of the
-VBlank step (`v2_idle.S`).
+VBlank step (`v2_idle.S`). If `CdInit` itself was called on the scratchpad (Micro Maniacs), it always does.
 
 Which kernel RAM is free was measured on 16 BIOS versions (`tools/kernel_survey.py`). It is the same for all, and retail consoles have only two
 kernels, one up to version 2.0 and one from 2.1 on. The launcher knows them by a hash of these 32 KB of the ROM. With
@@ -499,16 +513,27 @@ controllers. For a movie that time is too good to waste, its decoder needs it. S
 returns to the game; root counter 0 interrupts twice, 24 lines each, and `v2_irq.S` then lets the VBlank through. Two
 interrupts because the counter is 16 bits wide. If the game uses that counter itself, the step waits as before. A game
 that saves I_MASK in that time and restores it later turns the VBlank off again, but the counter with it on, which
-puts it right.
+puts it right. A game that sets the counter up for itself in that time (WCW Backstage Assault) ends it: at the next interrupt
+of any kind `v2_irq.S` sees that the counter's target is not ours any more, and turns the VBlank on.
 
 **Music comes later in the picture.** A program that waits for the VBlank in a loop of its own, not in libetc's `VSync`, has no
 idle poll, so all reads are done in the VBlank step. For music that was 5 ms before the program saw its VBlank: 1.8 to read a sector, 0.6 to
 write it to the CD controller, 2.8 to keep the lines quiet. Street Fighter EX2 Plus draws its character screen for almost a whole picture and shows it at the
-next VBlank, finished or not: parts were missing in two pictures of three. So if a stream has nothing but sound (`cd_stream_vblank` returns 4),
+next VBlank, finished or not: parts were missing in two pictures of three. So if a stream has nothing but sound (`cd_stream_vblank` returns 0x80 or 0x82),
 the step only counts the VBlank, starts root counter 0 (`irq_quiet`, nine rounds, 107 lines) and hands the VBlank on. The counter's last interrupt runs
 the rest of the step (`LATE`). By then the program's own VBlank work is over, the read ends more than 48 lines before the next VBlank, so
 there is no wait, and it returns to the program directly. A program that uses the counter gets the music as before, and so
 does one that turned the counter's interrupt off meanwhile, for that VBlank.
+
+The same is done for everything but films while the screen is interlaced, with four rounds. Hello Kitty's Cube Frenzy and Kensei ask in their own VBlank handlers which field is
+shown (`GetODE`) and wait for the other one. With our step in front that was the wrong one, the handler waited for a whole picture, the next VBlank was pending
+when it was done, and the main program never ran again.
+
+Kensei's handler takes 35 lines, longer than one round of the counter. The BIOS kernel looks at the root counters behind the program's
+events: it acknowledged our counter's interrupt and returned from the exception at once, so libetc behind it never acknowledged the VBlank,
+which came again, and the program's event for it twice. The kernel has a flag for that (`ChangeClearRCnt`). It is off from
+the moment the VBlank is handed on to the counter's first round (`pv2_irq.acknowledge`; the launcher takes the address from the kernel's own function, since the
+oldest consoles have it elsewhere).
 
 **One place on the disc, one format.** The VBlank step and the idle poll of a movie player may ask for the same
 sector within a line of each other. The card prepares three sectors for one format, so readers that disagree
@@ -575,8 +600,13 @@ independent). It runs on the stack and has three entries:
 
 There is one more way: a module that is read with CdRead while the boot EXE stays in RAM may call the boot
 EXE's resident through trampolines (`launcher/share.c`). A module without a `CdInit` of its own is a *part of the boot program* (`part_of_boot`: a menu with a film player in
-FIFA). It has no RAM of its own and always uses that way. A program that puts its own functions into the library's variables cannot share
-(`SHARED: OWN DRIVER CALLBACKS`).
+FIFA). It has no RAM of its own and always uses that way.
+
+A program may put its own functions into the library's callback variables without a call (libds does, and libcd's own `CdControl` clears
+one of them for the time of a command). The resident uses the program's variables then, through two pointers (`pv2_sdk.sync_at`,
+`cd_stream_config.ready_slot`). In a shared resident every trampoline of such programs sets the pointers to those of its own program; as
+that takes more registers, they save the temporary ones too (`share_build`). All programs that share must be of that kind, the boot EXE
+included. Star Wars Episode I needs it: its boot EXE and its film player both have libds.
 
 `mark_readable` (`launcher/patch.c`) decides after the boot EXE is placed which modules can be read: no piece of
 the boot resident outside the boot EXE may lie where the module goes. The others are refused and reported:

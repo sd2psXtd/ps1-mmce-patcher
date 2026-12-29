@@ -27,13 +27,18 @@ def walk(track, lba, size, prefix, out, depth=0):
             continue
         rec = data[pos:pos + length]
         pos += length
+        if len(rec) < 34 or len(rec) < 33 + rec[32]:   # some directories end before their stated size, in anything
+            break
         name = rec[33:33 + rec[32]]
         if name in (b'\0', b'\1'):
             continue
         name = name.decode('ascii', 'replace').split(';')[0]
         elba, esize, isdir = int.from_bytes(rec[2:6], 'little'), int.from_bytes(rec[10:14], 'little'), rec[25] & 2
         if isdir:
-            walk(track, elba, esize, prefix + name + '/', out, depth + 1)
+            try:
+                walk(track, elba, esize, prefix + name + '/', out, depth + 1)
+            except ValueError:
+                pass   # outside the disc: the same
         else:
             out.append((prefix + name, elba, esize))
 

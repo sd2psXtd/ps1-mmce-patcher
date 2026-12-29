@@ -36,7 +36,12 @@ const char SHARE_FAILED[] = "SHARED RESIDENT DOES NOT FIT";
  * Written as placeholders here (jr ra; move v0,zero / the replaced pair) and
  * filled in after the boot placement (share_fixup). t0/t1 are caller-saved at
  * every call site and libcd entry; the idle trampoline keeps every register
- * and ra (the thunk reads the caller's code at ra). */
+ * and ra (the thunk reads the caller's code at ra).
+ *
+ * An image that sets its callback variables itself (own_callbacks: libds; Star Wars Episode I, the boot EXE and its film player)
+ * has the resident use them: it reads them where pv2_sdk and cd_stream_config say. Trampoline k is
+ *   lui at,hi(hook); j common; ori at,at,lo(hook)
+ * then, and `common`, behind them all, a guard (patch.c, plan_guard) that sets these addresses too before the call. */
 uint32_t share_slot(const struct shared_module *s, uint16_t name) {
     for (uint32_t k = 0; k < s->count; ++k) if (s->names[k] == name) return k;
     return NO_SLOT;
@@ -47,7 +52,7 @@ const char *share_module(struct pv2_target *t, const struct pv2_image_facts *f, 
     const struct pv2_idle_site *idle = p->use_idle ? &f->idle : 0;
     struct shared_module *s = &share_tmp;
     const uint32_t n = hooks->sure_count;
-    if (f->own_callbacks) return "SHARED: OWN DRIVER CALLBACKS";
+    if (f->own_callbacks && f->ready_slot != f->callback_slots + 4u) return "SHARED: OWN DRIVER CALLBACKS";
     if (n > SHARE_NAMES) return "SHARED: TOO MANY LIBCD NAMES";
     for (uint32_t k = 0; k < n; ++k) {
         if (hooks->names[k] >= 256u) return "SHARED: LIBCD NAME OUT OF RANGE";
@@ -55,7 +60,8 @@ const char *share_module(struct pv2_target *t, const struct pv2_image_facts *f, 
     }
     s->count = (uint8_t)n; s->idle = idle != 0; s->reset_cb = f->reset_callback; s->file_off = 0;
     s->sector_frame = (uint16_t)f->sector_frame; s->whole = f->whole_reads != 0;
-    const uint32_t code = SHARE_SLOT * n + (idle ? 8u : 0u), bytes = code + 4u;   /* and the word for movie_library */
+    s->slots = f->own_callbacks ? f->callback_slots : 0; s->ds_reading = f->ds_reading;
+    const uint32_t code = SHARE_SLOT * n + (idle ? 8u : 0u) + (s->slots ? SHARE_COMMON : 0u), bytes = code + 4u;   /* and the word for movie_library */
     /* Room: dead libcd code inside the text, minus the libcd entry veneers. */
     enum { CAP = PV2_LAYOUT_MAX_RANGES + PV2_RESIDENT_ENTRY_MAX };
     struct pv2_range r[CAP];
@@ -140,7 +146,8 @@ static int add_name(uint16_t *names, uint32_t *n, uint16_t name) {
  * module, clear of the kernel pieces of LoadExec-only modules. *idle: one of
  * them needs the idle thunk. */
 const char *share_hooks(const struct pv2_image_facts *f, struct placement *p, int *idle) {
-    if (f->own_callbacks) return SHARE_FAILED;   /* one of a kind: its callbacks are the image's variables */
+    for (uint32_t i = 0; i < redirect.count && i < SHARED_MODULES; ++i)   /* all of a kind: who sets no addresses would leave another's */
+        if (shared[i].count && !shared[i].slots != !f->own_callbacks) return SHARE_FAILED;
     struct pv2_resident_hooks *hooks = &p->hooks;
     const struct pv2_payload *const variants_end = pv2_variants + pv2_variant_count;
     for (const struct pv2_payload *v = p->payload;; ++v) {
@@ -188,21 +195,38 @@ const char *share_hooks(const struct pv2_image_facts *f, struct placement *p, in
     return 0;
 }
 
-_Static_assert((SHARE_NAMES * (SHARE_SLOT / 4u) + 2u) * 4u <= sizeof reread, "share_words");
+_Static_assert((SHARE_NAMES * (SHARE_SLOT / 4u) + 2u) * 4u + SHARE_COMMON <= 2048u, "share_words");
 #define share_check ((uint32_t *)(uintptr_t)(reread + 2048u))   /* 64 words after share_words */
+/* lui t0,hi(value); addiu t0,t0,lo(value); lui t1,hi(at); sw t0,lo(at)(t1); at 0: nothing */
+static __attribute__((noinline)) uint32_t *put_store(uint32_t *w, uint32_t value, uint32_t at) {
+    w[0] = at ? 0x3c080000u | ((value + 0x8000u) >> 16) : 0;
+    w[1] = at ? 0x25080000u | (value & 0xffffu) : 0;
+    w[2] = at ? 0x3c090000u | ((at + 0x8000u) >> 16) : 0;
+    w[3] = at ? 0xad280000u | (at & 0xffffu) : 0;
+    return w + 4;
+}
 /* Trampoline words of one image for this placement into share_words; the
  * word count, or 0 if a hook is not placed. */
 uint32_t share_build(const struct placement *p, const struct shared_module *s, uint32_t thunk) {
     const struct pv2_payload *payload = p->payload;
     uint32_t rc = placed_at(p, &payload->reset_callback);
-    uint32_t gp = placed_at(p, &payload->game_gp), n = 0, cb = s->reset_cb;
+    uint32_t gp = placed_at(p, &payload->game_gp), n = 0;
+    const uint32_t sc = placed_at(p, &payload->stream_config), common = s->block + SHARE_SLOT * s->count + (s->idle ? 8u : 0u);
+    if (s->slots && !sc) return 0;
     for (uint32_t k = 0; k < s->count; ++k) {
         const uint32_t hook = placed_hook(p, s->names[k]);
         if (!hook) return 0;
-        share_words[n++] = rc ? 0x3c080000u | ((cb + 0x8000u) >> 16) : 0;   /* lui t0 */
-        share_words[n++] = rc ? 0x25080000u | (cb & 0xffffu) : 0;           /* addiu t0,t0 */
-        share_words[n++] = rc ? 0x3c090000u | ((rc + 0x8000u) >> 16) : 0;   /* lui t1 */
-        share_words[n++] = rc ? 0xad280000u | (rc & 0xffffu) : 0;           /* sw t0,(t1) */
+        put_store(share_words + n, s->reset_cb, s->slots ? 0 : rc);
+        if (s->slots) {
+            const int plain = s->names[k] == PV2_LIBCD_dma_execute;   /* as in own_names: seven parameters */
+            share_words[n] = 0x3c010000u | hook >> 16;                                       /* lui at */
+            share_words[n + 1u] = 0x08000000u | (((plain ? hook : common) >> 2) & 0x03ffffffu);   /* j common */
+            share_words[n + 2u] = 0x34210000u | (hook & 0xffffu);                            /* ori at,at */
+            share_words[n + 4u] = share_words[n + 5u] = share_words[n + 6u] = 0;
+            n += SHARE_SLOT / 4u;
+            continue;
+        }
+        n += 4u;
         share_words[n++] = gp ? 0x3c090000u | ((gp + 0x8000u) >> 16) : 0;   /* lui t1 */
         share_words[n++] = 0x08000000u | ((hook >> 2) & 0x03ffffffu);       /* j hook */
         share_words[n++] = gp ? 0xad3c0000u | (gp & 0xffffu) : 0;           /* sw gp,(t1) */
@@ -210,6 +234,18 @@ uint32_t share_build(const struct placement *p, const struct shared_module *s, u
     if (s->idle) {
         share_words[n++] = thunk ? 0x08000000u | ((thunk >> 2) & 0x03ffffffu) : 0x03e00008u;
         share_words[n++] = thunk ? 0 : 0x8fa20010u;
+    }
+    if (s->slots) {
+        uint32_t *w = share_words + n;
+        guard_part(w, 0); w += GUARD_HEAD;
+        w = put_store(w, s->slots, placed_at(p, &payload->sdk));
+        w = put_store(w, s->slots + 4u, sc + 16u);
+        w = put_store(w, s->ds_reading ? s->ds_reading : sc, sc + 28u);   /* as in install_stream */
+        w = put_store(w, s->reset_cb, rc);
+        *w++ = gp ? 0x3c090000u | ((gp + 0x8000u) >> 16) : 0;
+        *w++ = gp ? 0xad3c0000u | (gp & 0xffffu) : 0;
+        guard_part(w, 1);
+        n += SHARE_COMMON / 4u;
     }
     return n;
 }

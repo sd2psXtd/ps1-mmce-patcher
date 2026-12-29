@@ -219,7 +219,8 @@ extern uint32_t boot_places;       /* where the boot EXE's resident is and what 
 
 /* The resident of one image, planned (patch.c). */
 #define SHARE_NAMES 40u
-struct shared_module { uint32_t block, file_off, reset_cb; uint8_t idle, whole, count, names[SHARE_NAMES]; uint16_t sector_frame; };
+struct shared_module { uint32_t block, file_off, reset_cb, slots, ds_reading;   /* slots: its own callback variables (own_callbacks), side by side */
+    uint8_t idle, whole, count, names[SHARE_NAMES]; uint16_t sector_frame; };
 struct placement {
     const struct pv2_payload *payload;
     struct pv2_resident_hooks hooks;
@@ -272,7 +273,7 @@ extern uint32_t boot_kfree_count, boot_kfree_known;
 void parse_game_conf(const char *cnf_text);
 extern uint32_t cnf_tcb, cnf_event, cnf_stack;
 void apply_game_conf(void);
-uint32_t kernel_key(void), card_state(void);
+uint32_t kernel_key(void), card_state(void), *counter_flag(void);
 void kernel_ranges(const struct pv2_target *t, const struct pv2_image_facts *f);
 void clear_kernel_ram(void);
 void remove_cd_driver(void);                  /* the BIOS's, before a resident lands in its RAM */
@@ -297,8 +298,6 @@ enum { BOOT_AGAIN = 1, BOOT_PACKED };
 struct module { uint32_t lba, size, hash, boot; };
 extern struct module modules[PV2_MODULES];
 extern uint32_t module_count;
-/* Text ranges of every packed module, and its segments. */
-extern struct pv2_range module_text[PV2_MODULES];
 /* The pieces of the residents outside the programs: address / 4 below, words above (32 KiB at most). 0: none. */
 extern uint32_t module_seg[PV2_MODULES][PV2_SEGMENTS];
 static inline uint32_t seg_pack(struct pv2_range a) { return ((a.start & 0x1fffffu) >> 2) | ((a.end - a.start + 3u) >> 2) << 19; }
@@ -321,9 +320,11 @@ struct values {
      * EXE's dead libcd code outside every one of these (Granstream Saga: modules
      * load above the boot EXE and return to it). */
     struct pv2_range forbid[PV2_MODULES];
+    struct pv2_range text[PV2_MODULES];   /* of every packed module */
 };
 _Static_assert(sizeof(struct values) <= 0xe00u, "the BIOS' stack is behind it");
 #define module_forbid VALUES.forbid
+#define module_text VALUES.text
 void build_pack(struct extent boot);
 int read_program(void *extent, uint32_t at, void *dst, uint32_t bytes);   /* struct reader over a program of the disc; what is */
 uint32_t program_size(struct extent e);                                   /* inside, if the image has it (blob UEXE) */
@@ -358,6 +359,10 @@ int part_of_boot(const struct pv2_target *t, const struct pv2_image_facts *f);  
 extern int share_off;                         /* set after a failed shared placement: repack without sharing */
 extern struct pv2_range share_window;         /* the boot's stack window: never shared */
 #define SHARE_SLOT 28u
+#define SHARE_COMMON (45u * 4u)               /* behind them if the callbacks are the image's variables */
+#define GUARD_HEAD 12u                        /* words of a guard before the call, and with it and behind it */
+#define GUARD_TAIL 15u
+void guard_part(uint32_t *to, int tail);      /* patch.c: plan_guard */
 #define share_words ((uint32_t *)(uintptr_t)reread)   /* free once the boot EXE is verified */
 #define NO_SLOT 0xffffffffu
 uint32_t share_slot(const struct shared_module *s, uint16_t name);
