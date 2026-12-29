@@ -74,17 +74,15 @@ typedef enum {
     PATCH_JUMP_RANGE
 } patch_result;
 
-/* Validate a complete staged plan without writing memory. No game is authorized
- * merely by passing this structural validator. This implementation supports
- * direct words and J/JAL fixups only; veneers and trampolines are unsupported.
- * The overwritten instruction and its predecessor must be in the conservative
- * relocatable subset. A J/JAL requires an unmodified in-range NOP delay slot.
- * This structural check does not prove entry safety, incoming edges, displaced
- * instruction semantics or whether a delay slot is reached from another path.
- * Callers must independently prove all of these before any game use.
- * A same-generation repeat is accepted only with an exact recorded plan and
- * every applied word still present. The record must be retained by trusted code
- * and invalidated before the generation can be reused. */
+/* Checks a complete plan without writing memory. Direct words and J/JAL only. The overwritten instruction and its
+ * predecessor must be among those that could be moved (plan.c); a J/JAL needs an untouched NOP in its delay slot,
+ * inside the range.
+ *
+ * It checks the structure only. That an entry is safe, that nothing leads into it, what the displaced instructions
+ * mean and whether a delay slot is reached from elsewhere is for the caller to prove.
+ *
+ * A plan of the same generation passes again only with an exact record of it and every word still applied. Trusted
+ * code keeps the record and invalidates it before that generation is used again. */
 patch_result patch_plan_validate(const patch_image *image, const patch_plan *plan,
                                  const patch_record *record);
 

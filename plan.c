@@ -30,10 +30,9 @@ static uint32_t image_word(const patch_image *image, uint32_t index)
     return index - image->hole_at < image->hole ? 0u : image->words[index - image->hole];
 }
 
-/* Conservative subset of instructions that do not transfer control or encode
- * a PC-relative address. No coprocessor, trap, privileged, or unknown opcode is
- * admitted. This is necessary, not sufficient, for relocating an instruction:
- * no trampoline is emitted by this implementation. */
+/* Instructions that neither transfer control nor encode an address relative to the PC. No coprocessor, trap,
+ * privileged or unknown opcode is among them. Needed, but not enough, to move an instruction; nothing here emits a
+ * trampoline. */
 static int supported_original(uint32_t word)
 {
     uint32_t op = word >> 26;

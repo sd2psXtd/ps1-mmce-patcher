@@ -3,15 +3,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* A loaded executable image: its bytes and the guest address of the first.
+/* A program in memory: its bytes and the address of the first.
  *
- * It may have a hole: `hole` zero bytes from guest offset hole_at on that are not
- * in memory; the bytes behind it follow at once. That is how a program of up
- * to 2 MB is analysed beside the launcher (launcher/pack.c): most of it is
- * working memory that was linked as zeros. At least PV2_HOLE_EDGE zero bytes before
- * and behind the hole are in memory, more than any look ahead or back of the analysis, so it
- * finds the same with and without the hole (tests/image_facts_tool.c checks).
- * size: guest bytes, with the hole. */
+ * It may have a hole: `hole` zero bytes from offset hole_at on that are not in memory; the bytes behind it follow at
+ * once. So a program of up to 2 MB can be analysed beside the launcher (launcher/pack.c), as most of it is working
+ * memory that was linked as zeros. At least PV2_HOLE_EDGE zero bytes before and behind the hole are in memory, more
+ * than any look ahead or back of the analysis: it finds the same with and without the hole (tests/image_facts_tool.c
+ * checks). size: with the hole. */
 typedef struct { const uint8_t *bytes; size_t size; uint32_t base, hole_at, hole; } pv2_image;
 #define PV2_HOLE_EDGE 2048u
 

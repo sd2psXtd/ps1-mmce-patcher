@@ -1,16 +1,10 @@
 /* SPDX-License-Identifier: MIT
  *
- * libcd's internal dma_execute, recognised at run time (stream payload). The
- * streaming library (StCdInterrupt -> dma_execute) may sit in an overlay the
- * game loads itself (Silent Hill's movie player): the launcher never sees it,
- * and its dma_execute waits for the CD data FIFO (0x1f801800 bit 6), which
- * never fills without a drive.
- *
- * There are at least twelve builds of it, some only in overlays (Twisted Metal
- * 4), so it is known by what it does: it is called with channel 3 as its first
- * argument, is short, and computes the registers of a DMA channel (0x1f801080 +
- * 16 * channel). In 9662 programs nothing else does all that.
- */
+ * libcd's dma_execute, recognised at run time (stream variant). A film player in an overlay that the game loads
+ * itself (Silent Hill) has its own copy, which the launcher never sees and which waits for the drive's data for ever.
+ * There are at least twelve builds of it, so it is known by what it does: it is called with channel 3 as its first
+ * argument, is short, and computes the registers of a DMA channel (0x1f801080 + 16 * channel). In 9662 programs
+ * nothing else does all that. */
 #ifndef PV2_ST_DMA_MATCH_H
 #define PV2_ST_DMA_MATCH_H
 #include <stdint.h>

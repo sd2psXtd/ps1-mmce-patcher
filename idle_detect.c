@@ -1,15 +1,12 @@
 #include "idle_detect.h"
 #include "load_word.h"
 
-/* Structural match of the Psy-Q libetc VSync wait helper (v_wait), all SDK
- * variants seen in the corpus. The function is 0x48 bytes up to its wait
- * loop; the loop polls the VBlank counter, a forward CHECK block re-reads it
- * and branches back to the hook at +0x28, an EXIT epilogue follows CHECK.
- * The instruction words themselves are not stored: the fixed words (with the
- * address fields masked) and the two timeout-setup variants are compared by
- * FNV-1a hashes. The thunk relies on: a0 = target count during the loop, the
- * counter's lui/lw pair at +0x0c/+0x10 (ra-36/-32 at the hook), and the stack
- * slot load at the hook, which is replaced by "jal cd_idle_poll_thunk". */
+/* Structural match of libetc's VSync wait helper (v_wait), all versions of the corpus. The function has 0x48 bytes up
+ * to its wait loop. The loop polls the VBlank counter, a CHECK block further on reads it again and branches back to
+ * the hook at +0x28, an EXIT epilogue follows. The instruction words are not stored: the fixed ones (address fields
+ * masked) and the two ways to set up the timeout are compared by FNV-1a hashes. The thunk counts on: a0 = target
+ * count during the loop, the counter's lui/lw pair at +0x0c/+0x10 (ra-36/-32 at the hook), and the load from the
+ * stack at the hook, which becomes "jal cd_idle_poll_thunk". */
 static const uint8_t fixed_at[16] = {0x00, 0x0c, 0x10, 0x14, 0x18, 0x1c, 0x20, 0x24,
                                      0x28, 0x2c, 0x30, 0x34, 0x38, 0x3c, 0x40, 0x44};
 #define LOW16_MASKED(at) ((at) == 0x0c || (at) == 0x10 || (at) == 0x1c || (at) == 0x40)

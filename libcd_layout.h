@@ -1,17 +1,14 @@
 #ifndef MMCE_GAME_PATCHER_LIBCD_LAYOUT_H
 #define MMCE_GAME_PATCHER_LIBCD_LAYOUT_H
-/* Hook-set completeness and resident-region analysis for a detected libcd.
+/* What may be replaced in a program whose libcd functions are known.
  *
- * Given detected libcd function bodies and the set of names an adapter
- * implements ("hooked"), decide which libcd code stays reachable from the
- * game, which direct callers must be retargeted, and which libcd bytes are
- * dead and may host the resident payload. Fails closed with a reason.
+ * From the function bodies and the names the resident implements ("hooked") this decides which libcd code the game
+ * still reaches, which callers are led to the resident, and which libcd bytes are dead and may hold it. Not sure:
+ * refused, with a reason.
  *
- * References considered (bounded raw scan of the supplied image): direct
- * J/JAL, conditional branches, aligned KSEG0/KSEG1 literal words, and
- * LUI + I-type address constructions within a short window. Computed or
- * out-of-image references are outside this analysis (documented limit).
- */
+ * References are found by a scan of the image: J/JAL, conditional branches, aligned words that are KSEG0/KSEG1
+ * addresses, and addresses built with LUI and another instruction shortly after. Computed ones, and those from
+ * outside the image, are not seen. */
 #include "libcd_detect.h"
 
 enum { PV2_LAYOUT_MAX_FUNCS = 192, PV2_LAYOUT_MAX_REFS = 1536, PV2_LAYOUT_MAX_CALLS = 352,

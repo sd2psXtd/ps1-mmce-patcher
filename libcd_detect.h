@@ -1,9 +1,8 @@
 #ifndef MMCE_GAME_PATCHER_LIBCD_DETECT_H
 #define MMCE_GAME_PATCHER_LIBCD_DETECT_H
-/* Guest-side Psy-Q libcd function locator. Freestanding, allocation-free; the
- * caller owns the image view and the bounded workspace. Recognition is not
- * authorization: a resolved address names an SDK function body, it does not
- * prove that the hook set is complete or that patching is safe. */
+/* Finds the functions of Psy-Q's libcd in a program. Freestanding, no allocation: the caller owns the image and the
+ * workspace. An address that is found names a function; it does not prove that all are found or that patching is safe
+ * (libcd_layout.h). */
 #include <stdint.h>
 #include <stddef.h>
 #include "image.h"

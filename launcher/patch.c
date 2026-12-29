@@ -1,10 +1,11 @@
-/* One program image, from its facts (image_facts.c) to the installed resident:
+/* One program, from its facts (image_facts.c) to the installed resident:
+ *
  *   plan_resident   what the resident must contain and where it goes
  *   plan_patches    the call sites and libcd entries that lead to it
  *   install         payload chunks, their configuration, the patches
- * The plan depends on the other images of the disc (module ranges, sharing,
- * modules) and on the console (free kernel RAM); nothing is written to
- * the image before it stands. */
+ *
+ * The plan depends on the other programs of the disc and on the console (free kernel RAM). Nothing is written to the
+ * program before it stands. */
 #include "launcher.h"
 #include "mmce_disc.h"
 #include "payload_blob.h"
@@ -19,22 +20,18 @@ const char REPACK[] = "MODULE KERNEL RAM NOT FREE FOR BOOT EXE";
 static const char NO_ROOM[] = "NO ROOM FOR RESIDENT";
 static const char HOOKS_BAD[] = "HOOK TABLE INCONSISTENT";
 
-/* The detection workspace (21.5 KiB) lives between the fallback window and the
- * launcher stack (top 0x801ff000). Only the analysis uses it, and that needs 4 KiB of stack; what comes
- * later needs 7.7 KiB, and may write over it. The layout
- * workspace (~27 KiB) in the high window the resident may use afterwards
- * (below the launcher stack, above the launcher image). Game text/BSS are
- * header-validated to end below 0x801c0000, and nothing runs here until the
- * game starts. */
+/* The detection workspace (21.5 KiB) lies between the fallback window and the launcher stack (top 0x801ff000). Only
+ * the analysis uses it, with 4 KiB of stack; what comes later needs 7.7 KiB and may write over it. The layout
+ * workspace (~27 KiB) lies in the high window, which the resident may use afterwards. Programs end below 0x801c0000,
+ * and nothing runs here until the game starts. */
 #define DETECT_WS_ADDR 0x801f8000u
 #define detect_ws ((struct pv2_libcd_workspace *)(uintptr_t)DETECT_WS_ADDR)
 #define layout_ws ((struct pv2_layout_workspace *)(uintptr_t)PV2_STACK_WINDOW_BASE)
 _Static_assert(sizeof(struct pv2_libcd_workspace) <= 0x801fd600u - DETECT_WS_ADDR, "detect workspace window");
 _Static_assert(sizeof(struct pv2_layout_workspace) <= DISC_SECTOR - PV2_STACK_WINDOW_BASE, "layout workspace window");
 
-/* Not in the detection workspace window (0x801f8000): without kernel RAM the
- * boot resident goes into the high window, which overlaps it, and installing
- * it overwrote the plan before the guarded commit (PLAN_REJECTED). */
+/* Not in the detection workspace: without kernel RAM the boot resident goes into the high window, which overlaps it,
+ * and installing it wrote over the plan before the guarded commit (PLAN_REJECTED). */
 PLANNED patch_plan plan;
 /* The facts of the image being patched. Those of the boot EXE are kept in the
  * disc image (blob PV2F), so only its first start with a build analyses it. */
@@ -98,10 +95,9 @@ static struct pv2_range piece(const struct placement *p, uint32_t i) {
 }
 
 /* ---- what a placement must keep clear of ---- */
-/* The boot EXE: what sharing keeps clear of; the texts of the modules whose entry
- * leads to the starter, which are read while the boot resident runs: outside
- * the boot EXE (keep_texts), for modules that return also inside (keep_home).
- * (mark_readable) */
+/* What the boot EXE's resident keeps clear of (mark_readable): keep_texts: outside the boot EXE, the texts of the
+ * modules whose entry leads to the starter, which are read while it runs. keep_home: for modules that return also
+ * inside. */
 static int keep_texts, keep_home, sharing;
 static uint32_t boot_reserve(void *ctx, struct pv2_range *r, uint32_t n, uint32_t cap) {
     const struct pv2_target *t = ctx;
@@ -146,13 +142,9 @@ static int outside_text(const struct pv2_target *t, const struct placement *p) {
     return 0;
 }
 
-/* pv2_resident_place, with the burst read path (PV2_NEED_BURST in
- * request->mode on return) if that costs neither the LoadExec hook nor (a
- * module) a place inside its text. It may cost the VSync idle poll and take the
- * stack window: a sector takes ~60 scanlines in bursts and ~230 without, whether
- * the game waits or not (Spyro 1, PAL: 328 KiB/s with bursts alone, 99 with the
- * idle poll alone). Without them a movie runs at a quarter of its speed
- * (Devil Dice). Bursts alone are smaller than the path under them (PV2_NEED_BASE). */
+/* pv2_resident_place, with bursts (PV2_NEED_BURST in request->mode on return) if they cost neither the LoadExec hook
+ * nor a module's place inside its text. They may cost the idle poll and take the stack window: a sector takes about
+ * 60 lines in bursts and 230 without. Bursts alone are smaller than the path under them (PV2_NEED_BASE). */
 static int place_resident(struct pv2_resident_request *request, struct placement *p, struct pv2_resident_result *result) {
     const struct pv2_target *t = request->context;
     const int bursts = g.burst && request->payload->burst_step.chunk < request->payload->chunk_count;
@@ -297,9 +289,12 @@ static int own_names(struct placement *p, int guard) {
     }
     return 0;
 }
-/* A program that keeps something in temporary registers over calls (image_facts.h kept_temps): its calls of libcd go through
- * a guard, which saves them. Trampoline k: lui at,hi(hook); j guard; ori at,at,lo(hook). The guard, in front of them:
+/* A program that keeps something in temporary registers over calls (image_facts.h, kept_temps): its calls of libcd go
+ * through a guard, which saves them. Trampoline k: lui at,hi(hook); j guard; ori at,at,lo(hook). The guard, in front
+ * of them:
+ *
  *   addiu sp,sp,-64; sw ra,16(sp); sw t0..t9,20..56(sp); jalr at; nop; lw ra,16(sp); lw t0..t9; jr ra; addiu sp,sp,64
+ *
  * dma_execute has none: it takes seven parameters, and only the movie library calls it, from the interrupt. */
 enum { GUARD_BYTES = 27u * 4u, GUARD_SLOT = 12u, GUARD_FEW = 3u, GUARD_MANY = 512u };
 static void plan_guard(struct pv2_resident_request *request, struct placement *p) {
@@ -330,11 +325,9 @@ static void install_guard(struct pv2_target *t, const struct placement *p) {
     }
 #undef PUT
 }
-/* Sharing: the boot's own calls go through trampolines of their own (they
- * lead the extra block), but only if the boot can run again after a module:
- * some module that runs leaves its text alone (Bushido Blade 2's movie
- * overlay). A boot every module loads over (Real Bout Fatal Fury) keeps the
- * room (its idle poll). */
+/* Sharing: the boot EXE's own calls go through trampolines too, which lead the extra block. Only if it can run again
+ * after a module, that is if some module leaves its text alone (Bushido Blade 2's film player). Else the room is
+ * better used, for the idle poll. */
 static int plan_own_trampolines(const struct pv2_target *t, struct placement *p) {
     int returns = 0;
     for (uint32_t m = 0; m < module_count; ++m)
@@ -369,13 +362,12 @@ _Static_assert(HALT_BYTES == 8u, "text_room");
 static int entry_patchable(const struct pv2_target *t) {
     return t->entry >= t->base && t->entry + 8u <= t->base + t->size && !(t->entry & 3u);
 }
-/* Should a module call the boot resident instead of carrying its own? Only if
- * its own needs room outside its text (or finds none), and only while the
- * shared one can still fit: a stream resident never fits in kernel RAM alone,
- * so every analysed module must leave RAM below its text alone (boot libcd
- * room); no earlier module keeps segments of its own (they take kernel RAM:
- * NHL 98); without boot libcd room the common kernel RAM holds at least this
- * module's resident (Namco Museum 3). */
+/* Should a module call the boot EXE's resident instead of having its own? Only if its own needs room outside its text
+ * or finds none, and only while the shared one can still fit:
+ *
+ *   - every analysed module must leave RAM below its text alone, as a stream resident never fits in kernel RAM alone,
+ *   - no earlier module has segments of its own, which take kernel RAM (NHL 98),
+ *   - without room in the boot EXE's libcd the common kernel RAM holds at least this module's resident (Namco Museum 3). */
 static int want_sharing(const struct pv2_target *t, const struct placement *p, int placed, uint32_t need, int part) {
     uint32_t low = 0x80200000u, room = 0;
     for (uint32_t m = 0; m < module_count; ++m)
@@ -419,14 +411,16 @@ static const char *plan_segments(struct pv2_target *t, const struct placement *p
     for (uint32_t k = 0; k < t->seg_count; ++k) bytes += t->seg[k].end - t->seg[k].start;
     return bytes > t->record_room && t->module ? "NO ROOM FOR THE MODULE'S RECORD" : 0;
 }
-/* The boot resident again, placed so that modules can be read and may return, as far
- * as there is room without losing LoadExec:
- *   TEXTS    clear of the texts of the modules whose entry leads to the starter.
- *            Bursts and idle poll may go: a program that cannot be loaded is worse.
- *   HOME     its data inside the boot EXE: the module starter can bring the rest
- *            again when a module returns
+/* The boot EXE's resident again, placed so that modules can be read and may return, as far as that does not cost
+ * LoadExec:
+ *
+ *   TEXTS    clear of the texts of the modules whose entry leads to the starter. Bursts and idle poll may go for it:
+ *            a program that cannot be loaded is worse.
+ *   HOME     its data inside the boot EXE: the module starter can bring the rest again when a module returns
  *   ALL      the same for modules that lie inside the boot EXE (Breath of Fire III)
- * A loader (facts: no calls of libcd) needs nothing of its data again: it comes back as it was at the start (King's Field). */
+ *
+ * A loader (facts: no calls of libcd) needs none of its data again: it comes back as it was at the start (King's
+ * Field). */
 static int loader(void) { return facts.status == PV2_FACTS_NO_CALLS; }
 static void place_for_modules(struct pv2_target *t, struct placement *p, struct pv2_resident_request *request, struct pv2_resident_result *result) {
     enum { TEXTS = 1, HOME = 2, ALL = 4 };
@@ -470,13 +464,10 @@ static void place_at_home(struct pv2_target *t, struct placement *p, struct pv2_
         request->mode = mode; place_resident(request, p, result);
     }
 }
-/* Which modules with segments can be read into RAM (module_readable): their
- * entry leads to the starter, and no piece of the boot resident outside the boot
- * EXE is in the way of the module's text (it runs until the game jumps into
- * the module). A module loaded over the boot EXE's own libcd code, where the rest
- * of the resident is, is not the boot EXE's to read, patched or not: another
- * module loads it. One that is started neither that way nor by name
- * (LoadExec) is reported. */
+/* Which modules with segments can be read into RAM (module_readable)? Their entry leads to the starter, and no piece
+ * of the boot EXE's resident outside it lies where the text goes: that resident runs until the game jumps into the
+ * module. A module that lies over the boot EXE's own libcd code is loaded by another module, not by the boot EXE. One
+ * that can be started neither this way nor by name (LoadExec) is reported. */
 static void mark_readable(const struct pv2_target *t, const struct placement *p) {
     int by_name = p->load_exec & PV2_NEED_LOAD_EXEC;
     for (uint32_t i = 0; i < redirect.count; ++i) by_name |= redirect.e[i].flags & MODULE_LOADS;
@@ -494,9 +485,8 @@ static void mark_readable(const struct pv2_target *t, const struct placement *p)
         if (!by_name) warn(WARN_MODULE_ROOM);
     }
 }
-/* IRQ_STACK: the VBlank worker's stack, game callbacks included. Deepest
- * use measured in Redux 2026-12-05: NFS III 720, Primal Rage 428, PO'ed /
- * Discworld 368 bytes (was 1536; 256 bytes mattered for Spyro YotD). */
+/* The stack of the VBlank tick, callbacks of the game included. The deepest use measured was 720 bytes (Need for
+ * Speed III); a larger one cost other games their room. */
 enum { STREAM_BUFFER = 2352u, IRQ_STACK = 1280u };
 
 /* Does the start-up code end with "jr ra" after main? Then the program goes back to the one that started it with BIOS Exec.
@@ -558,9 +548,9 @@ static int starts_others(const struct pv2_target *t, int mode) {
     for (uint32_t i = 0; i < facts.exec_sites; ++i) needs |= facts.exec_function[i] > 0x42u ? PV2_NEED_LOAD_EXEC : PV2_NEED_LOAD;
     return needs;
 }
-/* What the resident needs, by the way the program reads. Stream variant (CdReady, CdGetSector, ready callbacks): sectors come from
- * the raw image, in disc mode from the data track's own file, so that the modes with 2340 and 2328 bytes have real headers. Its
- * sector buffer is the extra block placed with the resident. */
+/* What the resident needs for the way the program reads. Stream variant (CdReady, CdGetSector, ready callbacks):
+ * sectors come from the raw image, in disc mode from the data track's own file, so the modes with 2340 and 2328 bytes
+ * have real headers. Its sector buffer is the extra block placed with the resident. */
 static int read_needs(struct placement *p, int mode) {
     if (p->stream) {
         if (g.disc_mode && g.data_fd != 0xff) mode &= ~PV2_NEED_DISC;
@@ -806,15 +796,15 @@ static const char *plan_patches(struct pv2_target *t, struct placement *p) {
 }
 
 /* ---- install ---- */
-/* Sony's movie library, which stays, selects and requests each sector on the CD controller itself. That would stop the
- * film's sound there (payload v2_stream.c), so its pointers to the four registers, words side by side, get another
- * place, four bytes that nobody needs. All other code that uses them is replaced, or only clears (libcd_layout.c). */
+/* Sony's movie library, which stays, selects and requests each sector on the CD controller itself. That would stop
+ * the sound of the film (payload/v2_stream.c), so its pointers to the four registers, words side by side, get another
+ * place: four bytes nobody needs. All other code that uses them is replaced, or only clears (libcd_layout.c). */
 void movie_library(struct pv2_target *t, uint32_t to, uint32_t buffer) {
     uint32_t *w = (uint32_t *)(uintptr_t)t->data, *const end = w + (t->size - t->hole) / 4u;
     for (int was = 0, is; w < end; ++w, was = is) {
-        /* In the whole-sector mode it reads the sector's place from the data register, four bytes onto its stack, and copies
-         * them from there, with lwl, lwr, a pause, swl and swr, into the frame's header in its ring (StHEADER.loc). London
-         * Racer II and Wipeout 3 end their films by it: here it comes from the sector buffer. */
+        /* In the whole-sector mode it reads the sector's place from the data register, four bytes onto its stack, and
+         * copies them with lwl, lwr, a pause, swl and swr into the frame's header in its ring (StHEADER.loc). Some
+         * games end their films by it (Wipeout 3): here it comes from the sector buffer. */
         const uint32_t r = *w & 0x1f0000u;
         if (buffer && *w - r == 0x8ba0002bu && (w[3] & 0xfc1fffffu) == (0xa800001fu | r)) {
             w[0] = 0x3c000000u | r | (buffer + 0x8000u) >> 16;                  /* lui */

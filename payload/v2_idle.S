@@ -1,14 +1,10 @@
-/* From the Crash 2 proof of concept's idle_poll.S: calls cd_idle_poll on every
- * pass while IRQs are enabled (not only while a CdRead is pending), so the
- * C side also serves streams and keeps its VBlank anchor fresh.
- * Called from the SDK VSync foreground wait, replacing lw v0,16(sp); nop.
- * Preserve every live caller-saved integer register and HI/LO. The original
- * loop owns the IRQ policy. Never run a wire read from an IRQ.
- * The loop counts its passes down (16(sp), 0x8000 or n * 0x8000) and gives up
- * at the end. One pass with this call takes as long as about 14 of the
- * original (478 against 33 cycles), so IDLE_PASSES more are taken off here:
- * Rayman waits 200 times while the BIOS swallows every VBlank (InitCARD,
- * StartPAD) and lives on this timeout, 0.5 s a time instead of 0.03 s. */
+/* Calls cd_idle_poll on every pass of the wait loop of Psy-Q's VSync while interrupts are on; the jump here replaces
+ * "lw v0,16(sp); nop". Keeps every register a caller may have in use, HI and LO. From the Crash 2 proof of concept's
+ * idle_poll.S.
+ *
+ * The loop counts its passes down (16(sp), 0x8000 or n * 0x8000) and gives up at the end. One pass with this call
+ * takes as long as about 14 of the original, so IDLE_PASSES more are taken off here: some programs live on that
+ * timeout (Rayman, while the BIOS swallows every VBlank). */
 #define IDLE_PASSES 12
 .abicalls
 .option pic0
@@ -142,13 +138,11 @@ cd_idle_poll_thunk:
     nop
 .end cd_idle_poll_thunk
 
-/* A pad or card transfer is going on: a selection (2), or the SIO interrupt armed by the BIOS card driver (0x80). Or
- * the BIOS has a sector of a card to read (2) or to write (4), a byte for each card: it begins with
- * that in the next VBlank, needs 9 ms and must be done before the one after, when the program looks at the pads. After a tick
- * of ours there was not enough time left (Need for Speed III: "save failed"). A program that stops the card
- * driver (StopCARD) in the middle of that leaves the state as it is for good, so the state counts only while the
- * driver runs: a word of the BIOS 0xac before it, 0 or 1. The launcher corrects the
- * addresses, which are those of all but the first BIOS versions. */
+/* Is a pad or card transfer going on? A selection (2), or the SIO interrupt armed by the BIOS card driver (0x80). Or
+ * the BIOS has a sector of a card to read (2) or to write (4), a byte for each card: it begins with that in the next
+ * VBlank and must be done before the one after (Need for Speed III: "save failed"). StopCARD in the middle leaves
+ * that state for good, so it counts only while the driver runs: a word 0xac before it, 0 or 1. The launcher corrects
+ * the addresses, which are those of all but the first BIOS versions. */
 .section .text.pv2_bus_taken,"ax",@progbits
 .globl pv2_bus_taken
 .ent pv2_bus_taken

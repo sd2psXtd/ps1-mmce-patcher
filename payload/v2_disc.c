@@ -1,9 +1,8 @@
 /* SPDX-License-Identifier: MIT
  *
- * CdSearchFile wrapper (disc variant): the PoC search reads ISO directory
- * sectors into cd_disc_config.scratch. That buffer only lives for one call:
- * the sector buffer of the stream, or a block that the launcher reserves next
- * to the resident if it costs nothing else. */
+ * CdSearchFile, CdRead of whole sectors, CdReadFile and CdReadExec. A search reads directory sectors into
+ * cd_disc_config.scratch, a buffer for the time of one call: the sector buffer of the stream, or a block that the
+ * launcher reserves beside the resident if it costs nothing else. */
 #include "pv2_stub.h"
 #include <stdint.h>
 #include "disc_services.h"
@@ -53,12 +52,9 @@ struct cd_file *cd_search_file(struct cd_file *out, const char *path) {
     /* The library copies the entry even to address 0, which is RAM, and returns its own one: The Hive finds it there. */
     if (!out) out = (struct cd_file *)(uintptr_t)0x80000000u;
 #ifdef MMCE_STREAM
-    /* The stream's sector buffer (the extra block placed with the resident):
-     * idle during a search, which stops the stream first and holds
-     * read_pumping so the VBlank worker leaves it alone; cd_stream_stop()
-     * clears `available`, so nothing hands its contents out afterwards. A
-     * 2 KiB buffer on the caller's stack overran My Disney Kitchen's thread
-     * stack (sp 0x800f1fb8) into its thread data at 0x800f1870. */
+    /* The stream's sector buffer: a search stops the stream first and holds read_pumping, so the VBlank tick leaves
+     * it alone; cd_stream_stop() clears `available`, so nothing hands its contents out afterwards. Not 2 KB on the
+     * caller's stack, which may be a small one of a thread (My Disney Kitchen). */
     /* the launcher always fills it (2352 bytes) or refuses the game */
     if (!cd_stream_config.buffer) { PV2_STAT(++pv2_search_dbg.fails;) return 0; }
     cd_disc_config.scratch = (uint32_t)cd_stream_config.buffer;
@@ -75,10 +71,10 @@ struct cd_file *cd_search_file(struct cd_file *out, const char *path) {
 }
 
 #ifdef MMCE_STREAM
-/* CdRead in a program that has it bring whole sectors somewhere (PV2_NEED_WHOLE; the launcher lets the program's calls end
- * here then): CdlModeSize1, 2340 bytes from the header on. Film players take the first sector of a film that way for
- * the size of its pictures (Sheep Raider, Danger Girl). They come at once; what is left is the data of the last one once
- * more, as the ordinary read of a sector with all that belongs to its end. */
+/* CdRead of whole sectors (PV2_NEED_WHOLE; the launcher leads the program's calls here then): CdlModeSize1, 2340
+ * bytes from the header on. Film players take the first sector of a film that way for the size of its pictures (Sheep
+ * Raider). They come at once; what is left is the data of the last one once more, as an ordinary read with all that
+ * belongs to its end. */
 int cd_read_whole(int count, uint8_t *to, int mode) {
     if (mode & 0x30 && !(read_remaining | (uint32_t)read_pumping)) {
         cd_stream_stop();
@@ -98,11 +94,9 @@ int cd_read_whole(int count, uint8_t *to, int mode) {
 }
 #endif
 
-/* CdReadFile (Psy-Q CDREAD.OBJ), same behaviour as the 4.x library: the name
- * is upper-cased and gets ";1" unless it has a version; NULL continues
- * where the last call stopped; nbyte 0 or beyond the file means the rest of
- * the file; the read is asynchronous (CdReadSync). Like libcd it subtracts
- * the sector count from the remaining size. */
+/* CdReadFile as in the 4.x library: the name in capitals, with ";1" unless it has a version; NULL goes on where the
+ * last call stopped; nbyte 0 or beyond the file means the rest of it. The read is asynchronous (CdReadSync). Like
+ * libcd it subtracts the sector count from the remaining size. */
 int cd_control(uint8_t command, const uint8_t *parameter, uint8_t *result);
 int cd_read(int sectors, void *destination, int mode);
 uint8_t *cd_lba_to_pos(int lba, uint8_t *pos);
@@ -129,11 +123,9 @@ int pv2_cd_read_file(const char *file, void *destination, int nbyte) {
     return nbyte;
 }
 
-/* CdReadExec: the header sector goes to the caller's stack (as in libcd), then
- * the program to its load address, both through CdReadFile. Returns the EXEC
- * structure (header 0x10..0x4b, stack fields cleared for Exec()), 0 on failure.
- * A program the launcher packed arrives patched: the sector redirect lies
- * below CdRead. */
+/* CdReadExec: the header's sector goes to the caller's stack (as in libcd), the program to its load address, both
+ * through CdReadFile. Returns the EXEC structure (header 0x10..0x4b, stack fields cleared for Exec()), 0 on failure.
+ * A program the launcher packed arrives patched, as the redirect lies below CdRead. */
 int cd_read_sync(int mode, uint8_t *result);
 static uint32_t read_exec[15];
 uint32_t *pv2_cd_read_exec(const char *file) {

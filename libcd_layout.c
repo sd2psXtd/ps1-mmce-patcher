@@ -68,10 +68,9 @@ static int writes_reg(uint32_t w, unsigned r) {
     return 0;
 }
 
-/* The next instruction to look at for uses of register r, loaded at word i, after
- * the one at word k (k = i: the first one); `words`: the value is gone. An
- * unconditional jump is followed (code behind it is not reached: its registers hold
- * something else), after a call only the registers it keeps still count. */
+/* The next instruction to look at for uses of register r, loaded at word i, after the one at word k (k = i: the first
+ * one); `words`: the value is gone. An unconditional jump is followed, as the code behind it is not reached that way;
+ * after a call only the registers it keeps still count. */
 static uint32_t follow(const pv2_image *image, uint32_t words, uint32_t i, uint32_t k, unsigned r) {
     uint32_t w = k ? load(image->bytes + 4u * (k - 1u)) : 0, pc = image_pc(image, 4u * k), to = 0;   /* k: its delay slot */
     if (w >> 26 == 2u) to = (pc & 0xf0000000u) | ((w & 0x03ffffffu) << 2);
@@ -103,10 +102,9 @@ static int next_built(const struct analysis *an, struct built *b) {
     return 0;
 }
 
-/* The next word from p on that can matter to the reference scan outside libcd
- * ([lo, end) holds all of its functions): a J/JAL or an address in there, or
- * a LUI in reach of it or of the CD hardware. A few words more than that do no
- * harm. Of its own: this loop sees every word of the program. */
+/* The next word from p on that can matter to the reference scan outside libcd ([lo, end) holds all of its functions):
+ * a J/JAL or an address in there, or a LUI in reach of it or of the CD hardware. A few words more than that do no
+ * harm. This loop sees every word of the program. */
 static const uint8_t *__attribute__((noinline)) next_reference(const uint8_t *p, const uint8_t *stop, uint32_t lo, uint32_t end) {
     for (const uint32_t span = end - lo; p < stop; p += 4) {
         uint32_t w = load(p);
@@ -124,10 +122,9 @@ static int add_ref(const struct analysis *an, uint32_t pc, uint32_t to, int src,
     return 0;
 }
 
-/* A live libcd function may remain if it is a transparent wrapper: no
- * address construction, only sp-relative memory access, no indirect jumps,
- * syscalls or coprocessor access, internal branches only, and every call
- * targets a hooked entry or another live libcd function (checked itself). */
+/* A live libcd function may stay if it only passes on: it builds no address, uses memory through $sp only, has no
+ * indirect jump, syscall or coprocessor access, branches only inside itself, and calls nothing but hooked entries or
+ * other live libcd functions, which are checked themselves. */
 static int transparent(const struct analysis *an, const struct pv2_layout_func *f) {
     const struct pv2_layout_func *const funcs = an->ws->funcs;
     uint32_t pc;
@@ -155,12 +152,10 @@ static int transparent(const struct analysis *an, const struct pv2_layout_func *
     return 1;
 }
 
-/* Streaming library (Psy-Q libcd St* + CdRead2): kept in place when present.
- * The boot EXE often never calls it; FMV players loaded later do, by absolute
- * address (NFS III). It manages its ring in libcd's own variables and reaches
- * the hardware only through hooked functions (CdControl, CdReady,
- * dma_execute, ...), so it may stay although it is not a transparent
- * wrapper; it must not touch I/O registers itself. */
+/* The streaming library (St* and CdRead2) stays if it is there. The boot EXE often never calls it, but film players
+ * loaded later do, by address (Need for Speed III). Its ring is in libcd's own variables, and it reaches the hardware
+ * only through hooked functions (CdControl, CdReady, dma_execute), so it need not be one that only passes on. It must
+ * not touch I/O registers itself. */
 /* CD controller (1F801800-3) or its DMA channel (1F8010B0-BF); physical address. */
 static int cd_register(uint32_t a) { return (a >= 0x1f801800u && a < 0x1f801804u) || (a >= 0x1f8010b0u && a < 0x1f8010c0u); }
 /* A program that stores 0 in the index and the request register (EA's start of a movie, Sony's end of one)
@@ -239,11 +234,10 @@ static int touches_io(const pv2_image *image, const struct pv2_layout_func *f) {
     return 0;
 }
 
-/* Sony's check for modified consoles in the games of 2000 and later: 794 instructions, the same in every one of
- * them but for addresses. It drives the CD controller by itself, which is why such a program is refused. But its first
- * function reads the region of the console's ROM, and on a European console ('E') it ends the check there, before the
- * first command. There the program runs as it is, check included. It is recognised as a whole or not at all, by a sum
- * that leaves out what the linker fills in. */
+/* Sony's check for modified consoles in the games of 2000 and later (docs/MODCHIP_CHECK.md): 794 instructions, the
+ * same in all of them but for addresses. It drives the CD controller by itself, so such a program is refused. On a
+ * European console ('E' in the ROM) it ends before the first command: there the program runs as it is, check
+ * included. Recognised as a whole or not at all, by a sum that leaves out what the linker fills in. */
 #ifndef CONSOLE_CHECK
 #define CONSOLE_CHECK 0x22f1343bu
 #endif
@@ -268,9 +262,9 @@ static void find_check(const pv2_image *image, uint32_t words) {
     }
 }
 
-/* The code between the known functions, cut behind every return: functions of the same library that no
- * signature covers. Whatever the game does not reach there does not count either (Resident Evil, Crash
- * Bandicoot in Europe: CdRead's own interrupt callback is unknown, the retry it calls is known). */
+/* The code between the known functions, cut behind every return: functions of the same library without a signature.
+ * What the game does not reach there does not count (Resident Evil: CdRead's own interrupt callback is unknown, the
+ * retry it calls is known). */
 enum { UNNAMED = 0xffff, GAP = 16384, CUSTOM = 2 };
 static int instruction(uint32_t w) {
     const uint32_t op = w >> 26, rt = w >> 16 & 31u;
@@ -326,10 +320,10 @@ static void add_range(struct pv2_layout_result *out, uint32_t start, uint32_t en
     }
     out->ranges[small].start = start; out->ranges[small].end = end;
 }
-/* Data of libcd's driver: the names of the commands, texts of errors, tables of both and of the parameters of each
- * command (1 to 1.5 KB in most programs). Where the dead functions alone use it, it is as dead as they are. Only what
- * shows its own end counts: a text (to its NUL), a table of pointers to such texts or into dead functions (switch), at
- * most 32 numbers below 4 (one for each command). Whatever anything else points at, or behind it, stays. */
+/* Data of libcd's driver: names of commands, texts of errors, tables of both and of each command's parameters. What
+ * only dead functions use is dead as well. Only what shows its own end counts: a text (to its NUL), a table of
+ * pointers to such texts or into dead functions (switch), at most 32 numbers below 4 (one for each command). Whatever
+ * anything else points at, or behind it, stays. */
 struct spots {
     const struct analysis *an;
     uint32_t count, near;   /* near: bit n for the LUIs that reach a spot with n in their low bits */
@@ -398,9 +392,9 @@ static void dead_data(const struct analysis *an) {
     }
 }
 
-/* Step 1: the functions, from the accepted bodies. A name in conflict is still a known libcd body: never hooked, but it
- * may be dead. Several copies of a function (libcd linked twice; libds has some of them) are all hooked, but the driver
- * has one state: it must be there once. The same range under several names becomes one body that is not hooked. */
+/* Step 1: the functions, from the accepted bodies. A name in conflict is still a libcd body: never hooked, but it may
+ * be dead. Several copies of a function are all hooked, but the driver has one state: it must be there once. The same
+ * range under several names becomes one body that is not hooked. */
 static int insert_function(struct analysis *an, struct pv2_layout_func f) {
     struct pv2_layout_func *const funcs = an->ws->funcs;
     uint32_t i, merged = 0;
@@ -448,9 +442,9 @@ static int collect_functions(struct analysis *an, const struct pv2_libcd_accept 
 
 /* Step 2: what refers to these functions. Each of the next three looks at word i, which lies in function `src` (-1: none). */
 
-/* The word as an address: a pointer. In a program for KSEG0 exact addresses only: words 0xa0... and 0x802... to 0x807... are
- * often sb/lb instructions, and count only where code builds them. Aligned ones only: libcd's bodies are instructions, not
- * bytes, and no function begins elsewhere (a number 0x8005405d kept CD_cw alive in 20 programs). */
+/* The word as an address, a pointer. In a program for KSEG0 exact addresses only: words 0xa0... and 0x802... to
+ * 0x807... are often sb/lb instructions and count only where code builds them. Aligned ones only, as no function
+ * begins elsewhere. */
 static int pointer_reference(struct analysis *an, uint32_t i, int src) {
     const uint8_t *const p = an->image->bytes + 4u * i;
     const uint32_t w = load(p);
@@ -507,11 +501,10 @@ static int built_references(struct analysis *an, uint32_t i) {
             if (an->ws->funcs[src].name == UNNAMED) an->ws->funcs[src].taken = CUSTOM;   /* step 5 */
         }
         if (dst < 0) continue;
-        /* From outside libcd only an entry has a symbol, as for a jump. An address further in is a number (a factor such as
-         * 0x80020009; 0x7efe8 in a KUSEG image) or a table's address less the smallest index; or the game changes the function
-         * there: it may stay replaced or dead, but its place is not free. The same with the start of one that only its own file
-         * can name: the end of the code before it (a loop copies a BIOS patch up to there: Ninja), and with a store: no call
-         * (Rescue Shot clears 0x1910c). */
+        /* From outside libcd only an entry has a symbol. An address further in is a number, or a table's address less
+         * the smallest index; or the game changes the function there. So the function may stay replaced or dead, but
+         * its place is not free. The same for the start of one that only its own file can name: the end of the code
+         * before it (a loop copies a BIOS patch up to there: Ninja), and for a store, which is no call. */
         struct pv2_layout_func *const d = &an->ws->funcs[dst];
         const int store = b.op >= 40u && b.op <= 46u, reads = b.op >= 32u && b.op <= 38u;
         if (src < 0 && (to != d->start || (an->unnamed && (static_name(d->name) || store)))) {
@@ -579,10 +572,10 @@ static void count_table_users(const struct analysis *an, struct table *t, uint32
 static int table_alive(const struct analysis *an, const struct table *t) {
     if (!t->live && t->dead) return 0;
     if ((t->live || t->dead) && !(an->unnamed && t->hi - t->lo < 12u)) return 1;
-    /* No user to be seen: only the entry of a function can be used so. A pointer further in belongs to a jump table, and code
-     * builds the address of that. Second pass: nor do the entries of functions count that a program has no name for (one word in
-     * 1 MB of pictures is enough), and one or two pointers further in are numbers even where code reads them: no jump table
-     * is so short. */
+    /* No user to be seen: only the entry of a function can be used so. A pointer further in belongs to a jump table,
+     * and code builds the address of that. Second pass: nor do entries count that a program has no name for (one word
+     * in 1 MB of pictures is enough), and one or two pointers further in are numbers even where code reads them, as
+     * no jump table is so short. */
     for (uint32_t k = 0; k < an->out->ref_count; ++k) {
         const struct pv2_layout_ref *r = &an->ws->refs[k];
         const struct pv2_layout_func *d = &an->ws->funcs[r->dst];
@@ -692,10 +685,10 @@ static int judge_live(struct analysis *an) {
     return 0;
 }
 
-/* Step 5b: tables of the drive's registers (words 1F801800-3 or 1F8010B0-BF, in any segment). Only libcd code that is replaced
- * may use one; anything else is a CD driver that the hooks do not serve, such as a libcd we do not know.
- * Up to HW_TABLES of them share a scan of the program (there are some 50 such words in a game: 45 s for 1 MB on the PS1 with a scan
- * for each). The first one with a bad user is reported, with the first of those. */
+/* Step 5b: tables of the drive's registers (words 1F801800-3 or 1F8010B0-BF, in any segment). Only libcd code that is
+ * replaced may use one; anything else is a CD driver that the hooks do not serve. Up to HW_TABLES of them share a
+ * scan of the program: one scan for each took 45 s for 1 MB on the PS1. The first one with a bad user is reported,
+ * with the first of those. */
 enum { HW_TABLES = 64 };
 struct hw_tables { uint32_t count, lo, hi; struct { uint32_t lo, hi, user; } at[HW_TABLES]; };
 static uint32_t register_at(const pv2_image *image, uint32_t a) { return load(image_at(image, a)) & 0x1fffffffu; }

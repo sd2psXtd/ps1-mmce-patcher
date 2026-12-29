@@ -6,17 +6,14 @@
  * link); this file installs only the chunks a game needs, at any addresses. */
 #include <stdint.h>
 
-/* Chunk indices are bytes in struct pv2_payload.needs (hard maximum 256). The
- * launcher's per-chunk arrays scale with this limit (~12 bytes per chunk).
- * 2026-12-25: the stream payload has 227 chunks, some 13 more with PV2_DEBUG. */
+/* Chunk indices are bytes in struct pv2_payload.needs (hard maximum 256). The launcher's arrays per chunk grow with
+ * this limit (~12 bytes each). The stream payload has some 230 chunks, a dozen more with PV2_DEBUG. */
 enum { PV2_MAX_CHUNKS = 256 };
 
-/* A relocation: the word at `word` of its chunk refers to off in `chunk`. A
- * LO16 must complement the new high half of its HI16, which refers to hi_off
- * in hi_chunk. The relocations are in chunk order, those of a chunk start at
- * its first_reloc. They are in the payload file, not in the launcher, which has only what every chunk
- * needs: the chunks its relocations refer to, from its first_need on. payload/build.py asserts that
- * every value fits. */
+/* A relocation: the word at `word` of its chunk refers to off in `chunk`. A LO16 must complement the new high half of
+ * its HI16, which refers to hi_off in hi_chunk. They are in chunk order, those of a chunk start at its first_reloc.
+ * The payload file has them, not the launcher, which has only the chunks that each chunk's relocations refer to, from
+ * its first_need on. payload/build.py asserts that every value fits. */
 enum { PV2_RELOC_32, PV2_RELOC_26, PV2_RELOC_HI16, PV2_RELOC_LO16 };
 struct pv2_reloc { uint32_t word : 11, kind : 2, chunk : 9, hi_chunk : 9; int16_t off, hi_off; };
 _Static_assert(sizeof(struct pv2_reloc) == 8, "the relocations are in a file");
@@ -93,10 +90,9 @@ void pv2_payload_tracks(const struct pv2_payload *p, uint32_t tracks);
 uint32_t pv2_payload_needed(const struct pv2_payload *p, const uint16_t *names, uint32_t count,
                             int mode, uint8_t needed[PV2_MAX_CHUNKS]);
 
-/* First-fit decreasing placement of the needed chunks plus one extra block
- * (extra_size bytes, 4-aligned; 0 = none) into the ranges, which are
- * consumed. Ties break on lower chunk index. home (0: none): the data chunks go
- * into ranges inside it, before everything else. Returns 0 if everything fits. */
+/* Places the needed chunks, largest first, plus one extra block (extra_size bytes, 4-aligned; 0 = none) into the
+ * ranges, which are consumed. Ties: the lower chunk index first. home (0: none): the data chunks go into ranges
+ * inside it, before everything else. Returns 0 if everything fits. */
 int pv2_payload_place(const struct pv2_payload *p, const uint8_t needed[PV2_MAX_CHUNKS],
                       struct pv2_range *ranges, uint32_t range_count, const struct pv2_range *home, uint32_t extra_size,
                       uint32_t addr[PV2_MAX_CHUNKS], uint32_t *extra_addr);

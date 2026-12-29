@@ -12,17 +12,15 @@ static inline uint32_t load(const uint8_t *p) {
     return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
 #endif
 }
-/* Can the register loaded by w = "lui r,hi" reach [lo, end) with a 16-bit
- * offset? Compared as physical addresses with the RAM mirrors folded: a cheap
- * test before the LUI's consumers are searched; 1 may be a false alarm. */
+/* Can the register loaded by w = "lui r,hi" reach [lo, end) with a 16-bit offset? As physical addresses, mirrors of
+ * the RAM folded. A cheap test before its users are searched; 1 may be a false alarm. */
 static inline int lui_reaches(uint32_t w, uint32_t lo, uint32_t end) {
     uint32_t a = (w & 0x1fffu) << 16;
     if (a >= 0x00200000u && a <= 0x00800000u && !(a &= 0x001fffffu)) return 1;
     return a + 0x10000u > (lo & 0x1fffffffu) && a < (end & 0x1fffffffu) + 0x8000u;
 }
-/* The first word from i on with (word & mask) == value; `words` if none. The
- * analysis goes over a whole program with it again and again: on the PS1 four
- * words a turn, written out, which is 8 cycles a word instead of 15. */
+/* The first word from i on with (word & mask) == value; `words` if none. The analysis goes over a whole program with
+ * it again and again, so it takes four words a turn: 8 cycles a word instead of 15. */
 uint32_t __attribute__((weak, noinline)) next_word(const uint8_t *text, uint32_t i, uint32_t words, uint32_t mask, uint32_t value) {
     const uint8_t *p = text + 4u * i, *stop = text + 4u * words;
 #ifdef __mips__

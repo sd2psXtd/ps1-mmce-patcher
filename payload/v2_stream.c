@@ -1,10 +1,8 @@
-/* Fork of the Crash 2 proof of concept's sdk_stream.c (image-backed libcd streaming: CdlReadN /
- * CdlReadS, CdReady, CdGetSector, ready/data callbacks), unchanged except:
- *   - cd_stream_busy() tells the VSync idle hook (mmce_pipe.c) that a stream
- *     has work (the PoC keeps that state private).
- * Ticks come from the PoC VBlank worker (packet_worker.c, BIOS IRQ variant)
- * and from the idle hook. Sectors are read from the raw image (stride 2352)
- * so 2340/2328-byte modes return real headers. */
+/* Streams: CdlReadN / CdlReadS, CdReady, CdGetSector, the ready and data callbacks, the sound of the disc and films.
+ * docs/DESIGN.md, Streams, has the reasons. From the Crash 2 proof of concept's sdk_stream.c.
+ *
+ * Called from the VBlank tick and the idle poll (mmce_pipe.c). Sectors come from the raw image (stride 2352), so the
+ * modes with 2340 and 2328 bytes have real headers. */
 #include "pv2_stub.h"
 #include "sdk_stream.h"
 #include "hooks.h"
@@ -15,9 +13,8 @@ extern void worker_invoke_callback(cd_stream_callback_t, int, uint8_t *);
 void pv2_sdk_deliver(void (*invoke)(void (*)(int, uint8_t *), int, uint8_t *));   /* v2_sdk.c */
 #include "disc_services.h"
 
-/* The state in one block, reached through one register the compiler cannot see
- * through: with a variable of its own for each it builds every address again
- * (the resident is short of room). */
+/* The state in one block, behind one register the compiler cannot see through: else it builds the address of every
+ * variable again, and the resident is short of room. */
 struct stream {
     cd_stream_callback_t ready_callback;
     cd_stream_data_callback_t data_callback;
@@ -33,10 +30,9 @@ struct stream {
     int audio_lba, audio_gap;   /* the last XA audio sector; how far behind the one before it */
     unsigned vblank_seq, fired_seq, held_vblanks;
     uint32_t st_checked, st_site, st_jump;   /* cd_overlay_check */
-    /* Setmode bit 6 (XA-ADPCM): the drive sends real-time audio sectors (submode
-     * Audio | Real-time) to the SPU and does not report them as data, like
-     * DuckStation. cd_stream_sound plays them, or they are skipped. In the
-     * 2048/2328-byte modes the headers are read too (raw image only). */
+    /* Setmode bit 6 (XA-ADPCM): the drive plays real-time audio sectors (submode Audio | Real-time) and does not
+     * report them as data. cd_stream_sound plays them, or they are skipped. In the modes with 2048 and 2328 bytes the
+     * headers are read too then (raw image only). */
     uint8_t xa_enable;
     uint8_t cost;          /* of a sector: 64, at double speed 32 */
     /* Not 0: sectors at the drive's rate (fire_held). RING: a movie, the lines it gets
@@ -120,11 +116,9 @@ PV2_STUB_PRIO(CdDataCallback, cd_data_callback, 1)
 PV2_STUB_PRIO(CdReadBreak, cd_read_break, 1)
 PV2_STUB(dma_execute, pv2_dma_execute)
 int pv2_dma_execute(int channel, void *madr, int unused, int words, uint32_t chcr, int sync, int extra);
-/* 1995-era CdRead2 (learned object SYS_95): it drives the CD controller
- * through CD_cw itself, so unlike the SDK 3.3+ CdRead2 (CdControl only, kept
- * in place) it is replaced. Same steps: Setmode; with the stream bit (0x100)
- * the stream library's data_ready_callback becomes the data callback and
- * StCdInterrupt the ready callback; then ReadS. 1 on success, 0 on failure. */
+/* CdRead2 of 1995 (learned object SYS_95) drives the CD controller through CD_cw itself, so it is replaced; later
+ * ones use CdControl and stay. Same steps: Setmode; with the stream bit (0x100) the stream library's
+ * data_ready_callback becomes the data callback and StCdInterrupt the ready callback; then ReadS. 1: done, 0: failed. */
 PV2_STUB(CdRead2_95, pv2_cd_read2)
 int cd_control(uint8_t cmd, const uint8_t *param, uint8_t *result);
 int pv2_cd_read2(long read_mode) {
@@ -148,9 +142,8 @@ __attribute__((noinline)) cd_stream_callback_t cd_ready_callback(cd_stream_callb
     s->ring = 0;
     return old;
 }
-/* CdReadBreak: every library version ends in a CdlPause, which cancels the read here; no read callback follows. CdRead keeps
- * the callbacks in place, but a film does not, and the library puts back what CdRead found: the disc system of libds needs its
- * ready callback again after one (Grudge Warriors). */
+/* CdReadBreak: every version ends in a CdlPause, which cancels the read here; no read callback follows. After a film
+ * the library puts back the callbacks that CdRead found: libds needs its ready callback again (Grudge Warriors). */
 int cd_control_f(uint8_t command, const uint8_t *parameter);
 int cd_read_break(void) {
     cd_stream_callback_t *p = (cd_stream_callback_t *)cd_stream_config.ready_slot;
@@ -198,9 +191,9 @@ static __attribute__((noinline)) void call_program(cd_stream_callback_t callback
     volatile uint8_t *cd = (volatile uint8_t *)(uintptr_t)0xbf801800; __asm__("" : "+r"(cd));
     CD_PUT(0, 0); CD_PUT(3, 0x20);
 }
-/* The data callback. A drive's transfer ends at once: its interrupt is served when the ready callback returns, or before
- * the program's next instruction, and never within a read started since (Croc counts its sectors there). The callback
- * may fetch the rest of its sector (header first, then the data: Army Men 3D), which ends in the same way. */
+/* The data callback comes when the ready callback has returned, or before the program's next instruction, as a
+ * drive's transfer ends at once; never within a read started since (Croc). It may fetch the rest of its sector, which
+ * ends in the same way (Army Men 3D). */
 static void data_done(void) {
     STREAM;
     while (s->data_pending && !s->dispatching) {
@@ -255,11 +248,8 @@ int cd_stream_control(uint8_t command, const uint8_t *p, uint8_t *result) {
     case 0x0e:
         if (!p || ((p[0] & 0x30) && mmce_config.stride != 2352)) event = ERROR;
         else {
-            /* A drive keeps reading through Setmode; the new mode applies
-             * from the sector it reads next. Lilo & Stitch switches to XA
-             * with the filter (0xc8) in the middle of its ReadS stream and
-             * then waits for its ring buffer: stopping here stalled it. The
-             * partial sector is read again in the new size. */
+            /* A drive keeps reading through Setmode; the new mode counts from the next sector on (Lilo & Stitch
+             * changes it in a running stream). A sector that is there in part is read again in the new size. */
             int was = s->active;
             if (!cd_playing) cd_stream_stop();
             unsigned new = p[0], bytes = 2048; KEEP(new);
@@ -297,9 +287,8 @@ int cd_stream_control(uint8_t command, const uint8_t *p, uint8_t *result) {
     case 0x11:
         if (!cd_disc_location(head(), response)) event = ERROR; else goto reply;
         break;
-    /* GetlocL: header and subheader of the last sector the drive read, whatever the sector size, and also
-     * for audio: games watch it for the end of a clip (Syphon Filter 3). It is there after a Pause as well, and after a
-     * SeekL, which reads them to find the place (Math on the Move asks until it gets one). */
+    /* GetlocL: header and subheader of the last sector the drive read, whatever the sector size, for audio too: games
+     * watch it for the end of a clip (Syphon Filter 3). It is there after a Pause and after a SeekL as well. */
     case 0x10:
         if (!s->header) event = ERROR;
         else {
@@ -322,26 +311,17 @@ reply:
     cd_copy_reply(result, response); return event != ERROR;
 }
 
-/* Ready events with a registered callback are paced like a drive feeding a
- * game that polls between sectors: a completed sector is announced from a
- * VBlank tick, at most one per VBlank, and the next sector is not read
- * before that. The game's foreground then runs between two events (NHL
- * 2000 consumes a sector in its main loop and drops the read if another
- * sector event arrives first). Without the VBlank worker, or after three
- * VBlanks whose guards blocked it, the event is announced where it is.
- * Not so if the callback itself takes the data: then sectors come as fast as the card
- * gives them, up to the drive's rate (credit; 150 per second at double speed,
- * three per VBlank). At one per VBlank loads and movies ran at a third. A movie
- * (libcd's StCdInterrupt puts each sector into a ring for the foreground) also
- * gets more of every VBlank. */
+/* When a ready callback hears of a sector (docs/DESIGN.md, Streams). One that only notes it: from a VBlank tick, and
+ * the next sector is not read before that, so the main program runs between two (NHL 2000). Without the tick, or
+ * after three VBlanks whose guards refused, it is told at once.
+ *
+ * One that takes the data itself: as fast as the card gives sectors, up to the drive's rate (credit; three a VBlank
+ * at double speed). A film (libcd's StCdInterrupt) also gets more of every VBlank. */
 extern volatile struct pv2_irq pv2_irq;
-/* A ready callback the launcher never saw (StCdInterrupt in an overlay the
- * game loaded itself) may call its own copy of dma_execute, which waits for
- * the CD data FIFO. Before the first call of each new callback, its calls are
- * scanned for dma_execute (st_dma_match.h); a match gets
- * "j pv2_dma_execute; nop". The patch lands before that copy ever runs (the
- * game flushed the i-cache after loading the overlay), so no flush is needed.
- * A reloaded overlay (jump overwritten) is scanned again. */
+/* A ready callback the launcher never saw (a film player in an overlay) may call its own copy of dma_execute, which
+ * waits for the drive's data for ever. So before the first call of a new callback its calls are searched for one
+ * (st_dma_match.h), which then gets "j pv2_dma_execute; nop". That copy never ran since the program flushed the
+ * cache, so no flush is needed. An overlay loaded again is searched again. */
 PV2_COLD void cd_overlay_check(uint32_t callback) {
     STREAM;
     if (s->st_site && *(volatile uint32_t *)(uintptr_t)s->st_site != s->st_jump) s->st_checked = s->st_site = 0;
@@ -363,10 +343,9 @@ static int tell(uint8_t *result) {
     cd_copy_reply(result, s->report);
     return s->told;
 }
-/* CD audio from this track on (0: from here), or below 0: another VBlank of it. cd_stream_music plays it, if it can. Programs
- * go by what the drive tells: its position, every ten sectors, in report mode (Setmode bit 2; Rascal starts when it
- * has heard of its track), and the end of the track (bit 1) or of the disc. CdPlay's list goes on there. Of a track with
- * data it tells nothing: a menu that asks for a track the disc does not have (Pandemonium) would ask again at every report. */
+/* CD audio from this track on (0: from here), or below 0: another VBlank of it. cd_stream_music plays it, if it can.
+ * Programs go by what the drive tells: its position every ten sectors in report mode (Setmode bit 2; Rascal), the end
+ * of the track (bit 1) or of the disc. CdPlay's list goes on there. A track with data tells nothing (Pandemonium). */
 extern const int *pv2_play_list;   /* v2_sdk.c */
 extern int pv2_play_next(void), pv2_cd_mode(void);
 PV2_COLD void cd_stream_audio(int track) {
@@ -399,28 +378,24 @@ play:
     s->play_seq = s->vblank_seq; s->play_track = 0; cd_playing = CD_AUDIO;
     s->sound = cd_stream_config.music;
 }
-/* A drive leaves the program time between two sectors, and its interrupts are served
- * then. A ready callback may wait for the end of the transfer to sound RAM that the
- * last one started: in a step (pv2_in_step: interrupts are masked) it waited in vain
- * (Soul Reaver: 0.25 s for each sector, till it gave up). Such a sector is kept until
- * that interrupt was served. Not served here: a handler may switch threads (Metal
- * Gear Solid does). */
+/* A ready callback may wait for the end of the transfer to sound RAM that the last one started. From a drive its
+ * interrupt is served between two sectors; in a step (pv2_in_step) interrupts are masked, and it waits in vain (Soul
+ * Reaver). So the sector is kept until that interrupt was served. Not served here: a handler may switch threads
+ * (Metal Gear Solid). */
 extern volatile uint8_t pv2_in_step;   /* mmce_pipe.c */
 /* DICR: channel 4's flag; or it still runs (no DMA beside a piece, burst_rx.S) */
 #define SOUND_TRANSFER ((*(volatile uint32_t *)0xbf8010f4u & 1u << 28) | (*(volatile uint32_t *)0xbf8010c8u & 1u << 24))
-/* A movie player with one buffer for the MDEC's input unpacks the next frame over the one that the MDEC still reads
- * (Syphon Filter 2, real PS1: blocks in wrong colours). A drive brings that frame long after, but our steps take the
- * time from the MDEC. So the last sector of a frame waits until the one before went through the MDEC: DMA channel 0 was
- * seen at work, or its address is another, and it is done. A frame may be as long as the one before and through between
- * two looks: its address would end where it was, so bit 0 marks that one (the DMA does without it). A player with two
- * buffers must not wait (BursTrick: 89 sectors a second instead of 148). It has them if three transfers ended farther from
- * the one before than the longest one is, and none shared anything with it. Not all of them are seen at work, a short one
- * may begin and end between two looks (Street Sk8er: always the same buffer's), but then its end is still in the register.
- * The channel may move a block between the two reads of its registers: an end 0x80 bytes off is the same transfer.
- * Nor may one wait that waits for the frame itself (MDEC_WAIT): it gets all of them till a transfer was made.
- * held: 0 for the look at every VBlank, 1 for the sector that is due, 2 from CdReady: a player in 24 bits
- * leaves a sector alone while the MDEC puts out, and takes it itself in the interrupt after that. Returns 1 if the sector
- * waits. Not in a program that is short of room (PV2_NEED_MDEC). */
+/* The last sector of a frame waits until the frame before it went through the MDEC, for a film player with one buffer
+ * (Syphon Filter 2; docs/DESIGN.md, Films with a player of their own). Done means: DMA channel 0 was seen at work, or
+ * its address is another, and it is idle. Bit 0 of the address marks an old one; the DMA ignores it.
+ *
+ * A player with two buffers must not wait. It has them if three transfers ended farther from the one before than the
+ * longest is, and none shared anything with it. The channel may move a block between the two reads of its registers:
+ * an end 0x80 bytes off is the same transfer. At most MDEC_WAIT VBlanks; all of them till a transfer was made.
+ *
+ * held: 0 the look at every VBlank, 1 the sector that is due, 2 from CdReady (a player in 24 bits takes the sector
+ * itself, in the interrupt after the MDEC's output). Returns 1 if the sector waits. PV2_NEED_MDEC: not in a program
+ * that is short of room. */
 enum { MDEC_WAIT = 12, MDEC_BLOCK = 0x80 };
 static struct {
     uint32_t from, to, at;   /* the last transfer; the address since the last frame went out, 0: it moved */
@@ -428,10 +403,10 @@ static struct {
     int apart, gave;         /* transfers in a row that show two buffers; waited in vain */
     int lba;                 /* the sector that went out last: the player may refuse it, then it comes again */
 } mdec_state;
-/* The drive's pace, for a program with a player of its own (PV2_NEED_PACE): 1 if the frame has to wait. That player waits for the
- * MDEC's output only a short time (2000 looks, Votoms Gaiden), and takes it for done then: the slices of two frames get mixed, and the
- * output waits for ever. So its ring must not hold a frame that no drive would have brought yet, counted from the first one; and while
- * the MDEC works, frames that are late come at the drive's rate too, less an eighth. since: sectors from the last frame's end. */
+/* The drive's pace, for a program with a film player of its own (PV2_NEED_PACE): 1 if the frame has to wait. Such a
+ * player waits for the MDEC's output only a short time (Votoms Gaiden), so its ring must not hold a frame that no
+ * drive would have brought yet, counted from the first one. While the MDEC works, late frames come at the drive's
+ * rate too, less an eighth. since: sectors from the last frame's end. */
 static struct { unsigned when, due; } pace_state;   /* the time (stream_state.clock) when that went out, and when a drive would have brought it */
 PV2_COLD int cd_stream_pace(unsigned since, uint32_t works, uint32_t frame) {
     STREAM;
@@ -485,19 +460,19 @@ PV2_COLD int cd_stream_mdec(int held) {
     return 0;
 }
 static inline int mdec_look(int held) { return cd_stream_config.mdec && ((int (*)(int))cd_stream_config.mdec)(held); }
-/* The sound of the disc (XA-ADPCM). The drive's own controller plays it: its "Sound Map" takes sound sectors from the
- * CPU and puts them out where the drive's would come, so the game's volumes hold and nothing of the sound chip is
- * used up. Only the real console has this (the launcher looks). It has three buffers of one sector. BFWRDY (HINTSTS bit 4)
- * tells of a free one: after a sector was taken as the first or the second, but after the third only when the one that
- * plays is through. Some sectors are lost without a sign, two to ten in a hundred, and all of them if the last byte comes at an odd CPU cycle, or
- * at an even one, it depends on how the clocks came up at power-on. The baud timer of the serial port, which nothing uses,
- * counts CPU cycles (the launcher starts it: find_sound_map); its lowest bit (SIO_STAT bit 11) shows which it is, and which
- * one is right shows the first try. So a third sector is `open` until its time has come: then it was taken, or it is lost.
- * cd_stream_skip can read it again; without that there are only two, and the sector stays in the stream's buffer while it is open.
- * (Bit 4 comes also whenever the program has switched the Sound Map off, and call_program on: a movie library that still
- * reaches the controller, from an overlay, gets two only.)
- * The stream's sector is sound, and `have` bytes of it are there. Returns 0: done with it, played or not to be played;
- * else (stream.sound too) 1: the rest is wanted, 2: it is there and waits for its turn. have 0: CdInit; 1: only a look. */
+/* The sound of the disc (XA-ADPCM), played by the drive's own controller: its Sound Map takes sound sectors from the
+ * CPU, and the program's volumes hold. Only the real console has it (the launcher looks). docs/DESIGN.md, The sound
+ * of the disc, has what was measured.
+ *
+ * It has three buffers of one sector. BFWRDY (HINTSTS bit 4) tells of a free one; after the third sector only when
+ * the one that plays is over. Some sectors are lost without a sign, all of them if the last byte comes in the wrong
+ * one of two CPU cycles. The lowest bit of the serial port's baud timer (SIO_STAT bit 11) tells the cycles apart, the
+ * first try which is right. So a third sector is `open` until its time has come: then it was taken, or it is lost.
+ * cd_stream_skip can read it again; without that only two are used, and the sector stays in the stream's buffer while
+ * it is open. Two also if a movie library in an overlay still reaches the controller.
+ *
+ * The stream's sector is sound, and `have` bytes of it are there; 0: CdInit, 1: only a look. Returns 0: done with it,
+ * played or not to be played; else (stream.sound too) 1: the rest is wanted, 2: it is there and waits for its turn. */
 static struct {
     uint8_t queued, ahead, tries, parity;          /* sectors taken, and OPEN or HERE; one may be read again; how often one may be lost in a row, PROVEN after one that was taken */
     uint32_t end, until, length;                   /* of the one that plays, not too early; then the open one is lost; what a sector takes */
@@ -554,9 +529,9 @@ PV2_COLD int cd_stream_sound(unsigned have) {
     const uint8_t bank = CD_GET(0);
     CD_PUT(0, 1);
     const unsigned busy = CD_GET(0) & BUSY, ready = CD_GET(3) & busy << 2;   /* READY; it comes also when the last one is over */
-    /* The time in 1/16 lines (cd_stream_vblank). It must not be behind when an end is seen and catch up later: the next end would seem to be
-     * over too early, and a sector that was taken would seem lost. Written again, it is the fourth: then the controller's count of
-     * sectors is wrong, it tells of room that is not there, and sound is missing until it is through (Vagrant Story: every 20th sector). */
+    /* The time in 1/16 lines (cd_stream_vblank). It must not be behind when an end is seen and catch up later: a
+     * sector that was taken would seem lost, and would be written again as the fourth, which spoils the controller's
+     * count (Vagrant Story). */
     unsigned length = cd_stream_config.sector_lines[*(volatile uint32_t *)0xbf801814u >> 20 & 1u];   /* of one: a little more than it takes */
     const unsigned since = (uint16_t)(*(volatile uint16_t *)0xbf801110u - s->vblank_line);
     unsigned now = s->clock;
@@ -611,8 +586,9 @@ again:
         const unsigned coding = sector[7];
         length = length << (~coding & 1u) << (coding >> 2 & 1u) >> (coding >> 4 & 1u);
         p->length = length;
-        /* The controller loses bytes, without a sign, if a sector comes in 0.41 ms (0.50 is good). That is the bus as the BIOS sets it, 0x20843.
-         * Sony's movie library switches between that and this value, which takes 0.55 to 0.68: one sector of five was full of gaps. */
+        /* The controller loses bytes, without a sign, if a sector comes in 0.41 ms: that is the bus as the BIOS sets
+         * it, 0x20843. This value takes 0.55 to 0.68. Sony's movie library changes between the two, so it is set
+         * before each sector. */
         CD_DELAY = 0x20943;
         CD_PUT(0, 2); CD_PUT(1, coding);        /* each buffer keeps its own format */
         CD_PUT(0, 1); CD_PUT(3, READY);
@@ -624,7 +600,7 @@ again:
             CD_PUT(1, w); CD_PUT(1, w >> 8); CD_PUT(1, w >> 16); CD_PUT(1, w >> 24);
         }
         uint32_t w = *from;
-        /* A transfer of the MDEC's between the look at the cycle and the byte moves it: one sector of seven was lost in films, one of 40 without. */
+        /* A transfer of the MDEC's between the look at the cycle and the byte would move the byte. */
         volatile uint32_t *const channels = CHANNELS;
         const uint32_t running = *channels;
         *channels = 0;
@@ -655,10 +631,8 @@ done:
         SOUND_DBG(++pv2_dbg_sound[0];)
         p->gap = s->next_lba - p->lba; p->lba = s->next_lba;
         s->sound = 0;
-        /* Sound sets the pace, its sectors wait for their turn: the VBlanks' credit only must not be less. And a film's pictures keep to
-         * what is heard, as from a disc: they are due (credit) 17 sectors before their time, or 11 with two
-         * buffers (as far as the sound may be ahead). Else they are a little faster than the
-         * sound, wait for its next sector, and come at three to six VBlanks instead of four. */
+        /* Sound sets the pace; the credit of the VBlanks only must not be less. A film's pictures keep to what is
+         * heard: they are due 17 sectors before their time, or 11 with two buffers, as far as the sound may be ahead. */
         int more = 8;
         if (s->ring > 1u) {
             /* it begins at until - 2000 + length */
@@ -677,9 +651,9 @@ out:
     SOUND_DBG(if (s->sound) ++pv2_dbg_sound[3];)
     return s->sound;
 }
-/* In front of cd_stream_sound on a disc with audio tracks. While one plays (cd_playing; no stream then, and stream.sound is always 2) every
- * step comes here. The card makes sound sectors of the track, each has four of the disc's (ps1-mmce-burst.md, sound of audio
- * tracks), and cd_stream_sound plays them like any other. */
+/* In front of cd_stream_sound on a disc with audio tracks. While one plays (cd_playing; no stream then, stream.sound
+ * is always 2) every step comes here. The card makes sound sectors of the track, four of the disc's in each
+ * (ps1-mmce-burst.md, Sound of audio tracks), and cd_stream_sound plays them. */
 enum { SOUND_WINDOW = 0x60000, AHEAD = 12 };
 static int music_next;
 PV2_COLD int cd_stream_music(unsigned have, unsigned budget) {
@@ -711,13 +685,13 @@ PV2_COLD int cd_stream_music(unsigned have, unsigned budget) {
     if (s->sounds && sound_state.queued && lead > 4) { s->next_lba = at + lead - 4; s->play_seq = s->vblank_seq; }
     return 1;
 }
-/* A film whose player is slower than its sound (all of the CPU does not do: Wipeout, Breath of Fire III and Syphon Filter 2 take
- * 110 to 125 of the 150 sectors a second; a drive's transfers cost it nothing, ours a third of the time). With a drive the
- * sound goes on, and pictures that find no place in the ring are lost. So the two go their own ways here: a sound sector whose
- * turn has come is read ahead of the pictures in front of it (they do not see it again), and when the pictures are late a whole
- * frame is left out, before anything of it was read; more if that is not enough. Not the last one, which the program may wait
- * for: the next one must be where it is expected. If not, the sound waits for the pictures again.
- * Called first in every step; 1: that was the step, 0: next_lba is the sector to read. */
+/* Films whose player is slower than their sound (Wipeout; docs/DESIGN.md, Films the CPU is too slow for). From a
+ * drive the sound goes on, and pictures without a place in the ring are lost. So the two go their own ways: a sound
+ * sector whose turn has come is read ahead of the pictures in front of it, which do not see it again. When the
+ * pictures are late, a whole frame is left out before anything of it was read, or more. Never the last one, which the
+ * program may wait for: the next one must be where it is expected, else the sound waits for the pictures.
+ *
+ * Called first in every step. 1: that was the step, 0: next_lba is the sector to read. */
 enum { HEAD = 412, LOOK_SOUND = 1, READ_SOUND, LOOK_FRAME, LOOK_NEXT };
 PV2_COLD int cd_stream_skip(void) {
     STREAM;
@@ -830,10 +804,10 @@ static void fire_held(int from_vblank) {
         DBG(if (s->stream_error) pv2_dbg_get_refused += 0x100u;   /* debug: error events (bits 8..) */)
         call_program(callback, event, result);
         s->taken = s->ring <= 1u;
-        /* StCdInterrupt with no free place in its ring leaves without a look at the sector, or after one at the header of a
-         * frame's first sector, when the rest of the ring is too short for it and the beginning is not free. A drive goes on
-         * and the frame is lost, maybe the last one, for which the program waits (Mortal Kombat Trilogy); here the card
-         * waits, and the time goes to the decoder instead. Not for ever: a program may let a stream run without reading it. */
+        /* StCdInterrupt without a free place in its ring leaves without a look at the sector, or after one at a
+         * frame's header. A drive goes on, and the frame is lost, maybe the last one, for which the program waits
+         * (Mortal Kombat Trilogy). Here the card waits. Not for ever: a program may let a stream run without reading
+         * it. */
         if (s->ring > 1u) {
             const unsigned start = (s->available & 4u) * 3u;   /* 12 with the headers of the sector */
             const uint32_t *header = (const uint32_t *)(const void *)((const uint8_t *)cd_stream_config.buffer + start);
@@ -933,13 +907,12 @@ play:
 out:
     s->pumping = 0;
 }
-/* Called first thing in every VBlank interrupt tick; may_fire = the tick's
- * bus guards allow guest code that may issue CD commands. Returns if the program
- * waits for a whole file: libds reads one sector by sector through its ready
- * callback (DsRead), and only that wait sees how fast, as with CdRead. (Without
- * libds the word is one that is never 1.) 4: the screen is interlaced. 0x80: only sound; 0x82: it needs a step now. What
- * plays and what waits is over 5 (PAL) or 6 VBlanks after the last sector. A game that
- * waits in VSync only shortly gave it too few steps, and once a second came a gap (X-Men vs. Street Fighter). */
+/* Called first in every VBlank tick. may_fire: the bus is free for a callback that sends CD commands.
+ *
+ * Returns 1 if the program waits for a whole file: libds reads one sector by sector (DsRead), and only that wait
+ * wants all speed. (Without libds that word is never 1.) 4: the screen is interlaced. 0x80: only sound; 0x82: it
+ * needs a step now, as the last sector is over two VBlanks old. A program that waits in VSync only shortly gives too
+ * few steps (X-Men vs. Street Fighter). */
 int cd_stream_vblank(int may_fire) {
     STREAM;
     s->taken = 0;                                                /* the program had time since then */
@@ -948,9 +921,9 @@ int cd_stream_vblank(int may_fire) {
      * card in every other VBlank only: 90 sectors a second of 150.) */
     int most = 130;
     if (s->ring > 1u || s->xa_enable) { most = MOST; KEEP(most); }   /* a VBlank has the time of up to three, two at single speed */
-    /* A VBlank that comes while libetc serves another interrupt is served there too, without a tick: every tenth of a movie (its
-     * decoder has five interrupts a VBlank), every sixth in Wipeout. The program's own count tells, if it is known (cd_idle_poll),
-     * else root counter 1, which counts the lines, or something. A movie is held back if its player cannot follow. */
+    /* libetc serves a VBlank that comes during another interrupt itself, without a tick: every sixth in Wipeout. The
+     * program's own count tells, if it is known (cd_idle_poll), else root counter 1. A film is held back if its
+     * player cannot follow. */
     unsigned line = *(volatile uint16_t *)0xbf801110u; KEEP(line);
     unsigned lines = (uint16_t)(line - s->vblank_line), passed = (lines + 40u) >> 8;   /* right up to three of 314 lines, or seven of 263 */
     const unsigned clocked = pv2_line_clock() << 12;   /* more than the controller's three sectors: after that long it is empty, whatever the time is */
@@ -998,9 +971,9 @@ int cd_ready(int mode, uint8_t *result) {
     if (s->held) s->held_vblanks = 3u;   /* a blocking/polling reader takes it now */
     if (!s->ready_event) {
         s->asked = 1;
-        /* While the MDEC puts out a film in 24 bits, StCdInterrupt only notes that a sector is there (StCdIntrFlag), and the program calls it
-         * from the interrupt after that, unseen by us. Then the next sector may be there in part, or sound that was read ahead; only an error
-         * stops it. It took pictures with the end of a sound sector, and the MDEC stood still (Breath of Fire III, Wipeout). */
+        /* While the MDEC puts out a film in 24 bits, StCdInterrupt only notes that a sector is there (StCdIntrFlag),
+         * and the program calls it from the next interrupt, unseen by us. The next sector may be there in part by
+         * then, or sound that was read ahead: only an error stops it (Breath of Fire III). */
         if (s->ring > 1u && IN_INTERRUPT) {
 not_yet:
             if (result) *result = 4;   /* a disc error, also in the reply: the older library looks only there (Wipeout) */
@@ -1048,57 +1021,47 @@ int cd_get_sector(void *destination, int words) {
 int cd_get_sector2(void *destination, int words) { return cd_get_sector(destination, words); }
 int cd_stream_busy(void) { STREAM; return (int)s->active | s->data_pending | s->sound; }
 void cd_stream_no_movie(void) { stream_state.ring = 0; }
-/* Lines of a busy game's VBlank on top of IRQ_BACKGROUND_LINES. 1: it loads through its ready callback. More: a movie, also
- * one with a player of its own (Final Fantasy VIII), as the end of the MDEC's output interrupts (DICR, channel 1); or without that,
- * if sound comes with data that the program takes, and the stream is four sectors behind (Star Gladiator, Power Diggerz: the idle
- * poll had some steps, and the film only two thirds of its sectors). */
+/* Lines of a busy program's VBlank on top of IRQ_BACKGROUND_LINES. 1: it loads through its ready callback. More: a
+ * film, also one with a player of its own, known by the end of the MDEC's output interrupts (DICR, channel 1; Final
+ * Fantasy VIII), or by sound that comes with data the program takes while the stream is four sectors behind (Star
+ * Gladiator). */
 unsigned cd_stream_extra_lines(void) {
     STREAM;
     unsigned lines = s->ring | (*(volatile uint32_t *)0xbf8010f4u >> 12 & 32u);
     if (s->xa_enable && s->credit > 128 && (uint8_t)(s->vblank_seq - s->got) < 8u) lines |= 32u;
     return lines;
 }
-/* Rounds of quiet time (irq_quiet) that the program needs now: 1, which irq_quiet makes two, after it was told of a sector, to use it; or four before it is told. */
+/* Rounds of quiet time (irq_quiet) that the program needs now: 1 (irq_quiet makes two of it) after it was told of a
+ * sector, to use it; 4 before it is told. */
 unsigned cd_stream_told(void) {
     STREAM;
     const unsigned taken = s->taken;
     s->taken = 0; s->held_vblanks += taken & 8u;
     return taken;
 }
-/* A read that the program only started (CdControlF): the main program sees that it is on its way at its next look, once a picture, and the first sector must come after that. From a drive it takes far longer. Beast Wars Transmetals notes "reading"
- * then: three sectors were in before, and "done" was overwritten. */
+/* A read that the program only started (CdControlF): its main loop sees that at its next look, once a picture, and
+ * the first sector must come after that, as from a drive (Beast Wars: Transmetals). */
 void cd_stream_late(void) { STREAM; if (!s->active) s->credit = -160; }   /* two VBlanks, or nearly; a drive that reads already goes on */
 unsigned cd_stream_vblanks(void) { return stream_state.vblank_seq; }
 int cd_stream_reading(void) { STREAM; return s->active != 0; }
 #ifdef __mips__
 CD_STATUS_FUNCTION(&stream_state.active)
 #endif
-/* libcd's internal dma_execute(channel, madr, ., words, chcr, sync, .): the
- * kept streaming library (StCdInterrupt) moves each sector from the CD into
- * its ring with channel 3 transfers (header 8 words, then the rest). Served
- * from the current stream sector like CdGetSector; the data callback (CD DMA
- * completion in libcd) runs on the next tick, before the next sector. */
+/* libcd's dma_execute(channel, madr, ., words, chcr, sync, .): the streaming library, which stays, moves each sector
+ * into its ring with channel 3, 8 words of header and then the rest. Served from the stream's sector like
+ * CdGetSector. The data callback runs on the next tick, before the next sector. */
 int pv2_dma_execute(int channel, void *madr, int unused, int words, uint32_t chcr, int sync, int extra) {
     STREAM;
     (void)channel; (void)unused; (void)chcr; (void)extra;   /* every program calls it for channel 3 only, and none looks at the result */
-    /* In the whole-sector mode (2340 bytes) StCdInterrupt reads the 12 bytes
-     * of header and subheader byte by byte from the CD data register before
-     * its DMA (the data FIFO hands out the sector in order); only the 2048
-     * user bytes go through DMA. Without a drive those register reads
-     * consume nothing here, so the first DMA of a sector starts after them
-     * (Tony Hawk's Pro Skater 2: every sector's 8-word STR header check failed
-     * on the header bytes). What it makes of them: launcher/patch.c, movie_library. */
+    /* In the whole-sector mode (2340 bytes) StCdInterrupt reads the first 12 bytes from the CD data register before
+     * its DMA. Without a drive that consumes nothing here, so the first DMA starts behind them (Tony Hawk's Pro
+     * Skater 2). What it makes of them: launcher/patch.c, movie_library. */
     if (s->sector_bytes == 2340 && s->consumed == 0) s->consumed = 12;
     cd_get_sector(madr, words);
     s->ring = RING;   /* only StCdInterrupt moves sectors this way */
-    /* The sixth argument enables the DMA3 completion interrupt (libcd sets
-     * channel 3's DICR enable bit only when it is 1): only then does the
-     * data callback (StCdInterrupt's data_ready_callback, which marks the
-     * ring slot complete) run. The 8-word header read passes 0; raising the
-     * callback there marked a rejected header's slot as filled, so the ring
-     * stayed "full" and the movie decoder ran on an unassembled frame (NFS
-     * III: decoder output wrapped past the end of RAM). The data's has 1. The callback of the
-     * sector before has run by then (data_done). */
+    /* The sixth argument turns on the interrupt at the end: only then does the data callback run, which marks the
+     * place in the ring as filled. The header's read passes 0. Raised there, it marked the place of a rejected header
+     * (Need for Speed III). The callback of the sector before has run by then (data_done). */
     s->data_pending = sync;
     return 0;
 }

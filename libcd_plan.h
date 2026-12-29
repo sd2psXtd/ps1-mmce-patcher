@@ -19,9 +19,8 @@ enum pv2_libcd_plan_status {
     PV2_PLAN_REJECTED           /* detail = patch_result from validation */
 };
 
-/* Reject a direct J/JAL/branch target, an exact KSEG0 literal word, or a
- * LUI-built address (any KSEG0/KSEG1/mirror alias) in [start + 4, end). Returns 1 when clear. Bounded raw-word screen over the
- * supplied image; not a proof about computed or out-of-image references. */
+/* 1 if nothing leads into [start + 4, end): no J/JAL/branch, no word that is a KSEG0 address, no address built with
+ * LUI (KSEG0, KSEG1, mirrors). A scan of the image; it does not see computed references or those from outside. */
 int pv2_screen_interior(const pv2_image *image, uint32_t start, uint32_t end);
 
 enum pv2_libcd_plan_status pv2_libcd_make_plan(

@@ -1,12 +1,8 @@
 /* SPDX-License-Identifier: MIT
  *
- * What the patcher knows about one program image (the boot EXE or a module),
- * derived from its bytes and header alone: no console state, no other image,
- * no placement. Same image, same facts: they can be computed once, kept
- * (launcher/patch.c caches the boot EXE's in the disc image) and tested on a
- * PC. Everything that depends on the console or on the other programs of the
- * disc is decided from them in launcher/patch.c.
- */
+ * What the patcher knows about one program (the boot EXE or a module) from its bytes and header alone: no console, no
+ * other program, no placement. Same program, same facts: so they can be kept in the disc image and tested on a PC.
+ * launcher/patch.c decides from them whatever depends on the console or on the other programs of the disc. */
 #ifndef PV2_IMAGE_FACTS_H
 #define PV2_IMAGE_FACTS_H
 #include "libcd_layout.h"

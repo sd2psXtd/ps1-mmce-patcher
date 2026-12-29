@@ -1,18 +1,10 @@
-/* MMCE Game Patcher libcd state/compat hooks layered over the unchanged PoC payload.
+/* CD commands and what the library remembers of them, around the functions of the proof of concept (payload/libcd).
+ * Those are compiled as poc_cd_init, poc_cd_control ... (payload/build.py renames them), so every command comes
+ * through here. This keeps the state that CdMode, CdLastCom and CdLastPos report, and delivers the sync callback.
  *
- * The PoC's cd_init / cd_control / cd_control_f / cd_control_b are compiled
- * under the names poc_* (payload/build.py renames them), so every command the
- * game issues passes through these wrappers. They record the state that
- * CdMode / CdLastCom / CdLastPos report and deliver CdSyncCallback.
- *
- * Callbacks run in the caller's context (the game's foreground thread, game
- * GP intact: this payload is built -G0 and never touches $gp). Real libcd
- * delivers them from the CD interrupt shortly after the command; here every
- * command completes synchronously, so the callback runs before CdControl*
- * returns. CdReadyCallback / CdDataCallback are stored but never invoked:
- * streaming reads (CdlReadN/ReadS) are rejected by the PoC backend and fail
- * visibly, and CdGetSector stays unhooked (refused at launch if reachable).
- */
+ * A command is over at once, so its callback runs in the caller's context before CdControl returns, not from an
+ * interrupt. $gp is the program's: the payload is built with -G0 and never touches it. Ready and data callbacks:
+ * v2_stream.c; the variant without streams stores them only. */
 #include "pv2_stub.h"
 #include "pv2_event.h"
 #include <stdint.h>
@@ -81,16 +73,11 @@ static void record(uint8_t cmd, const uint8_t *param, int accepted) {
         __builtin_memcpy(s->position, param, 4);
 }
 
-/* A command issued from inside the sync callback (Legend of Legaia chains
- * Setloc -> Setmode -> read from it) completes after that callback returns,
- * as libcd's next CD interrupt would: one queued completion, delivered in
- * a bounded loop. */
-/* CdControlF does not wait: libcd reports its completion from the next CD
- * interrupt, after CdControlF returned. A game that arms its state machine
- * only after the call (Spyro: Setloc, then wait for the callback) never sees
- * a completion delivered inside the call. Such completions are queued and
- * delivered by pv2_sdk_deliver: from the VBlank tick, the VSync idle hook,
- * or before the game's next command at the latest. */
+/* A command sent from the sync callback (Legend of Legaia) is over after that callback returns, as at libcd's next
+ * interrupt: one completion waits, delivered in a bounded loop. */
+/* CdControlF does not wait: libcd reports its completion from the next interrupt. A program may arm its state machine
+ * only after the call (Spyro), so the completion is kept, and pv2_sdk_deliver reports it: from the VBlank tick, the
+ * idle poll, or at the latest before the next command. */
 typedef void (*pv2_invoke_fn)(pv2_cd_callback, int, uint8_t *);
 #ifdef PV2_DEBUG
 volatile uint32_t pv2_dbg_delivered, pv2_dbg_queued;
@@ -112,11 +99,9 @@ static void run_queued(pv2_invoke_fn invoke) {
     s->status = 0;
     s->in_callback = 0;
 }
-/* CD_flush drops what the drive reported and nobody took. That can only be so while interrupts are off: else a drive's report
- * was taken before, or is still to come (Resident Evil 2, Dual Shock version: libds sends a command from the VBlank callback, and the
- * program flushes right after that; the library waited for the answer for ever). But the drive drops it if a command
- * comes in between: Street Skater sends Pause, flushes and sends Pause again. Told of the first one then, libds sent the
- * next read, and the second Pause ended that. */
+/* CD_flush drops what the drive reported and nobody took. That can only be while interrupts are off; else a report
+ * was taken before or is still to come, so it stays (Resident Evil 2). But a command after the flush drops it, as in
+ * the drive (Street Skater). */
 void pv2_sdk_forget(void) {
     SDK;
     uint32_t status;
@@ -138,12 +123,9 @@ void pv2_sdk_queue_complete(int status) {
     s->status = status;
     s->command = 9;   /* CdlPause, which CdLastCom tells the sync callback */
 }
-/* The queued completion carries the command's whole result (GetTN, GetTD,
- * GetlocL/P, GetID ...), as the drive's interrupt delivers it to the sync
- * callback: Gran Turismo 2 issues GetTD by CdControlF and sizes its reads
- * from the result its callback receives (it read 0 and never finished).
- * Queued without a callback too: Parasite Eve II sets its callback right
- * after the command. Whoever is registered at the delivery gets it. */
+/* The kept completion has the command's whole result, as the drive's interrupt gives it to the callback (Gran Turismo
+ * 2 takes the length of its reads from GetTD's). Kept without a callback too: it may be set right after the command
+ * (Parasite Eve II). */
 static void complete_deferred(int accepted, const uint8_t *result) {
     SDK;
     cd_copy_reply(s->reply, result);
@@ -160,22 +142,14 @@ static void complete(int accepted, uint8_t *result) {
     if (s->status) run_queued(0);
 }
 
-/* libetc ResetCallback of this image (written by the launcher, found as the
- * first call in libcd's CD_initintr / CD_init). The original CdInit calls it
- * before installing the CD interrupt: it sets up libetc's interrupt
- * dispatcher and enables interrupts. A game whose first libetc
- * initialisation is CdInit (no ResetGraph before) otherwise runs with
- * interrupts off: no VBlank, no VSync. Repeated calls are harmless (games
- * call it from ResetGraph and CdInit). */
+/* libetc's ResetCallback in this program, from the launcher. The original CdInit calls it first: it sets up the
+ * interrupt dispatcher and turns interrupts on. A program whose first libetc call is CdInit would otherwise run
+ * without VBlanks. Calling it again does no harm. */
 volatile uint32_t pv2_reset_callback;
-/* libcd's default sync callback (def_cbsync, installed by CdInit) is not a
- * no-op: it posts DeliverEvent(HwCdRom 0xf0000003, EvSpCOMP 0x20). Games that
- * wait for command completion with WaitEvent depend on it (Wipeout: CdlSeekL
- * by CdControlF, then WaitEvent). The original lies in replaced libcd code,
- * so the payload posts the event itself (BIOS B0:07). The default read
- * callback is emulated in the stream variant (libcd/hooks.c); the default ready
- * callback (EvSpDR 0x40) is not: a registered ready callback changes how the
- * stream variant paces sectors. */
+/* libcd's default sync callback (def_cbsync, set by CdInit) posts DeliverEvent(HwCdRom 0xf0000003, EvSpCOMP 0x20),
+ * and some programs wait for it with WaitEvent (Wipeout). It lies in replaced code, so the event is posted here. The
+ * default read callback: libcd/hooks.c, stream variant. The default ready callback (EvSpDR 0x40) is not imitated, as
+ * a ready callback changes the pace of a stream. */
 static void default_sync(int status, uint8_t *result) {
     (void)status; (void)result;
     pv2_deliver_event(0xf0000003u, 0x20u);
@@ -248,10 +222,9 @@ int pv2_cd_play(int play_mode, const int *tracks, int offset) {
     return play_index;
 }
 
-/* libcd waits for the command before, whose completion is reported then. Not so if this one has a position: libcd sends
- * Setloc first, with no callback set. That matters after a command that takes the drive a while: Blast Radius
- * pauses in its ready callback and seeks at once, and took the end of the Pause for that of its CdlSeekL. Or right after setting
- * a callback: Armored Core (Master of Arena) sets one between its Setmode and its CdlSeekL, for the seek. */
+/* libcd waits for the command before, whose completion is reported then. Not if this one has a position: libcd sends
+ * Setloc first, with no callback set. Else the end of a Pause is taken for that of the CdlSeekL after it (Blast
+ * Radius). */
 int cd_sync(int mode, uint8_t *result);
 enum { SLOW = 7 << 8 | 3 << 0x15 };   /* Stop, Pause, Init, seeks */
 #ifdef MMCE_STREAM
@@ -297,10 +270,9 @@ int cd_control_b(uint8_t cmd, const uint8_t *param, uint8_t *result) { return co
 int cd_control_f(uint8_t cmd, const uint8_t *param) { return control(cmd, param, 0, FORGET); }
 
 int pv2_cd_mode(void) { return pv2_sdk.mode; }
-/* libcd's CdRead sets the drive's mode, with whole sectors (0x20) whatever the program asks for, unless it is that already.
- * Early libraries add nothing (image_facts.c, plain_read_mode).
- * CdMode tells, and the drive stays that way: Tobal 2 finds its own speed bit there after a CdSearchFile, else it
- * waits for three pictures, which it does not count yet. */
+/* libcd's CdRead sets the drive's mode, with whole sectors (0x20) whatever the program asks for, unless it is that
+ * already. Early libraries add nothing (image_facts.c, plain_read_mode). The drive stays that way, and CdMode tells
+ * (Tobal 2). */
 int pv2_read_mode(unsigned value) {
     SDK;
 #ifdef MMCE_STREAM

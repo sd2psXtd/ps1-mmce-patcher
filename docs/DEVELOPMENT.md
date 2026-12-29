@@ -20,7 +20,8 @@
 | `menu/tests/`, `app/tests/` | tests of the menu and the app |
 | `tools/` | packing (`mkapp.py`, `mkdist.py`), learning of signatures, statistics over many games |
 
-[DESIGN.md](DESIGN.md) explains `launcher/` and `payload/`; read it before a change there.
+[DESIGN.md](DESIGN.md) explains `launcher/` and `payload/`; read it before a change there. [GAME_NOTES.md](GAME_NOTES.md) has
+the games and measurements behind single rules.
 
 Names inside begin with `pv2`/`PV2`, the project's working name: `PV2PAYLD.BIN`, the blobs `PV2P`, `PV2I`, `PV2F`, and the C symbols. They are
 part of the format on the card and stay.

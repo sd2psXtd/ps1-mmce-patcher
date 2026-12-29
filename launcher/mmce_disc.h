@@ -1,9 +1,7 @@
 #ifndef PV2_MMCE_DISC_H
 #define PV2_MMCE_DISC_H
-/* Launcher adapters over the ps1-mmce reference library (mmce/mmce_fs.h,
- * mmce/mmce.h): the experimental disc image commands and two MMCE controls, with the
- * launcher's return conventions. The library applies the per-slot payload
- * rate and ACK policy (mmce_fs_set_baud / mmce_fs_set_read_ack). */
+/* The ps1-mmce library's disc image commands and two MMCE controls (mmce/mmce_fs.h, mmce/mmce.h) with the launcher's
+ * return conventions. The library applies rate and ACK policy of the slot (mmce_fs_set_baud, mmce_fs_set_read_ack). */
 #include <stdint.h>
 #include "sio/transport.h"
 

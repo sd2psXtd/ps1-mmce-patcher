@@ -1,34 +1,27 @@
 /* SPDX-License-Identifier: MIT */
-/*
- * int burst_rx(uint32_t *data, uint32_t bytes, uint32_t seed, unsigned speed);
+/* int burst_rx(uint32_t *data, uint32_t bytes, uint32_t seed, unsigned speed);
  *
- * One piece of a READ_SECTORS_BURST answer (sd2psx doc/ps1-mmce-burst.md), after
- * its status byte: the data and two checksum words, then the /ACK that ends it.
- * speed: bits 0-11 the reload, 12-15 the clock mode; its bits 12, 13: a zero word comes
- * first, which the card's sums leave out.
- * The card is selected, interrupts and DMA are off. The reload before the call is restored.
- * Returns 0 if the two words are a and b, where a starts at seed and every data
- * word w does a += w, b += a, and the /ACK came. bytes: a multiple of 4, at least 16.
- * Wrong sums return at once: a card that missed clock pulses waits for them and never sends
- * the /ACK (it took 7 ms per bad piece, half a frame).
+ * One piece of a READ_SECTORS_BURST answer (sd2psx doc/ps1-mmce-burst.md) after its status byte: the data, two words
+ * of sums, then the /ACK that ends it. The card is selected, interrupts and DMA are off. speed: bits 0-11 the reload
+ * (the one before is restored), 12-15 the clock mode; its bits 12, 13: a zero word comes first, which the sums leave
+ * out. bytes: a multiple of 4, at least 16.
  *
- * The PS1's receiver takes a phantom bit, without an SCK pulse, if SCK pauses
- * for exactly one bit between two bytes. No pause, and pauses of two bits or
- * more, are fine (measured at reload 4 to 0a).
+ * Returns 0 if the two words are a and b, where a starts at seed and every data word w does a += w, b += a, and the
+ * /ACK came. Wrong sums return at once: a card that missed clock pulses never sends the /ACK.
  *
- * So a byte has to be written between TXRDY and the end of the byte in the shifter, a window of one byte's
- * time: 8 * reload CPU cycles, 24 at reload 3. A status read costs 5, and to wait for TXRDY before each byte
- * takes too long there. So only one byte of four waits for it, 6 to 13 cycles into its window, and the
- * other three keep that place: each is written 8 * reload cycles after the one before it.
- * Four bytes are taken by one 32-bit read. Word g is read after 4g + 7 bytes were written: at least 4g + 5
- * have arrived, and the FIFO never holds more than seven.
+ * The receiver takes a bit nobody sent if SCK pauses for exactly one bit between two bytes. So a byte has to be
+ * written between TXRDY and the end of the byte in the shifter: 8 * reload CPU cycles, 24 at reload 3. A status read
+ * costs 5, too many for each byte. Only one byte of four waits for TXRDY, 6 to 13 cycles into its window; the other
+ * three are each written 8 * reload cycles after the one before. Four bytes are taken by one 32-bit read. Word g is
+ * read after 4g + 7 bytes were written: at least 4g + 5 have arrived, and the FIFO never holds more than seven.
  *
- * A cache miss is enough to be late, and a miss loads only from that word to the end of its
- * line. So all of it runs once before, with the buffer in place of SIO0.
+ * A cache miss is enough to be late, and a miss loads only from that word to the end of its line. So all of it runs
+ * once before, with the buffer in place of SIO0.
  *
- * a0 data  a1 bytes left, below 0: only the last byte is left to write  a2 a  v1 b  t0 SIO0 or the buffer  t1 status
- * t2 SIO0  t4 word  t5 bytes to write without a look, less one  t7 rounds of the wait between them, and 3  at rounds left  t8 reload before  t9 t3 v0 data, bytes, seed for the second pass
- */
+ *   a0 data   a1 bytes left, below 0: only the last byte is left to write   a2 a   v1 b
+ *   t0 SIO0 or the buffer   t1 status   t2 SIO0   t4 word   t5 bytes to write without a look, less one
+ *   t7 rounds of the wait between them, and 3   at rounds left   t8 reload before
+ *   t9 t3 v0 data, bytes, seed for the second pass */
 .abicalls
 .option pic0
 .set noreorder

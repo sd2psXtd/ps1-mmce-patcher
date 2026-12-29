@@ -96,11 +96,9 @@ static int find(struct cd_file *out,const char *path){
                 const uint8_t *p=directory_sector+pos;unsigned n=p[0];if(!n)break;
                 if(n<34||n>limit-pos||33u+p[32]>n)return 0;
                 if(equal_name(p+33,p[32],path,length)){
-                    /* A file may lie in a later (CD-DA) track, as libcd
-                     * allows (Tekken 2: TEKKEN2.DA): bound it by the disc's
-                     * lead-out (always set by the launcher; set above for a
-                     * one-track disc); sector() still refuses data reads
-                     * there. Directories stay inside the volume. */
+                    /* A file may lie in an audio track, as libcd allows (Tekken 2): so the limit is the lead-out,
+                     * which the launcher always sets. sector() still refuses data reads there. Directories stay
+                     * inside the volume. */
                     /* The last name may be a directory's: libcd keeps every entry (16 Tales looks up "\\MOVIES"). */
                     if((*end&&!(p[25]&2))||record(p,&e,*end?sectors:cd_disc_config.lead_out))return 0;
                     found=1;break;

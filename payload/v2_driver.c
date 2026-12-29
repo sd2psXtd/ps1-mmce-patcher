@@ -1,15 +1,11 @@
 /* libcd's own driver level (CD_cw, CD_sync ...), stream variant only.
  *
- * Sony's extended CD library (libds) is a command queue of its own on top of
- * these functions, driven from the VBlank callback; some games call one or two
- * of them directly. The launcher hooks a driver function only where kept code
- * calls it (libcd_layout.c, driver_name). libds stores its two callbacks
- * straight into the library's variables, which are the resident's too then
- * (image_facts.h, callback_slots).
+ * libds, Sony's extended CD library, is a queue of commands on top of these functions, driven from the VBlank
+ * callback. The launcher hooks one of them only where kept code calls it (libcd_layout.c). libds stores its two
+ * callbacks straight into the library's variables, which are the resident's too then (image_facts.h, callback_slots).
  *
- * A command without waiting completes at the next interrupt, as on the drive
- * (v2_sdk.c complete_deferred): libds arms its state machine after CD_cw
- * returned. */
+ * A command without waiting is over at the next interrupt (v2_sdk.c, complete_deferred): libds arms its state machine
+ * after CD_cw returned. */
 #include "pv2_stub.h"
 #include "hooks.h"
 #include "disc_services.h"

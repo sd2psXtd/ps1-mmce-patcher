@@ -55,9 +55,9 @@ int calibrate_image(const struct reader *image, const sio_bus_t *bus, unsigned s
             return -1;
     }
     pv2_disc_use_bursts(0, 0, 0); /* from here on it is about the acknowledged bytes */
-                                  /* Test every even reload. In particular, 0x12 must not be skipped between
-                                     failing 0x10 and passing 0x22. A rate that is too fast fails in its first sectors; one that
-                                     fails later gets a second chance: that may have been something else. */
+                                  /* Every even reload is tested: 0x12 must not be skipped between a failing 0x10 and
+                                   * a passing 0x22. A rate that is too fast fails in its first sectors; one that
+                                   * fails later gets a second chance, as that may have been something else. */
 #ifdef PV2_TEST_RELOAD
     for (uint32_t rate = PV2_TEST_RELOAD; rate; rate = next_read_baud(rate)) {
 #else

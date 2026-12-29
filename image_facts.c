@@ -6,10 +6,9 @@ static pv2_image image_of(const struct pv2_program *p) { return (pv2_image){p->d
 static uint32_t word_at(const pv2_image *im, uint32_t a) { return load(image_at(im, a)); }
 static uint32_t jump_target(uint32_t pc, uint32_t w) { return ((pc + 4u) & 0xf0000000u) | ((w & 0x03ffffffu) << 2); }
 
-/* libetc ResetCallback for the payload's CdInit (payload/v2_sdk.c), which the
- * game may rely on: the original CdInit calls it two functions down (CdReset,
- * CD_init), after puts and printf. It is the fourth entry of libetc's table:
- * lui v0; lw v0,..(v0); addiu sp,sp,-24; sw ra,16(sp); lw v0,12(v0). */
+/* libetc's ResetCallback, for the resident's CdInit (payload/v2_sdk.c). The original CdInit calls it two functions
+ * down (CdReset, CD_init), after puts and printf. It is the fourth entry of libetc's table: lui v0; lw v0,..(v0);
+ * addiu sp,sp,-24; sw ra,16(sp); lw v0,12(v0). */
 static uint32_t reset_callback(const pv2_image *im, uint32_t function, unsigned deeper) {
     for (unsigned level = 0; level <= deeper; ++level)
         for (uint32_t pc = function; pc >= im->base && pc - im->base < im->size - 20u && pc < function + 1024u; pc += 4u) {
@@ -145,9 +144,9 @@ static uint32_t argument(const uint32_t *w, uint32_t words, uint32_t call, uint3
     *reg = r; *at = k;
     return value;
 }
-/* Handlers of events that the kernel calls itself (OpenEvent with EvMdINTR: timers mostly) run with the kernel's $gp, which is
- * 0x8000f440 in the first BIOS versions and 0x8000f450 in all others. A handler compiled with small data reads and writes there
- * then instead of in the program's own data: the timer of Battle Stations counts at 0x8000f7ec. 1 disc in 17 has such a one. */
+/* Handlers of events that the kernel calls itself (OpenEvent with EvMdINTR: timers mostly) run with the kernel's $gp:
+ * 0x8000f440 in the first BIOS versions, 0x8000f450 in all others. A handler compiled with small data then uses the
+ * kernel's memory there instead of the program's own (Battle Stations' timer). 1 disc in 17 has one. */
 #define KERNEL_GP 0x8000f440u
 struct reach { uint32_t low, high; };   /* one for each KB of 0x80008000-0x8000ffff */
 static void kernel_gp_use(const pv2_image *im, struct reach *r, uint32_t function, uint32_t deeper) {
@@ -168,9 +167,9 @@ static void kernel_gp_use(const pv2_image *im, struct reach *r, uint32_t functio
         if (a > part->high) part->high = a;
     }
 }
-/* The same for a program that puts itself into the kernel's chain of interrupts (SysEnqIntRP; some have a copy of the pad library of 1995
- * that is built with small data: NBA Shoot Out, X-Men, Poy Poy, Rally Cross). The second and the third word of the element at `chain`
- * are its functions, there from the start or stored by the program. */
+/* The same for a program that puts itself into the kernel's chain of interrupts (SysEnqIntRP; the pad library of 1995
+ * in NBA Shoot Out). The second and the third word of the element at `chain` are its functions, there from the start
+ * or stored by the program. */
 static void kernel_chain_use(const pv2_image *im, struct reach *r, const uint32_t *w, uint32_t words, uint32_t chain) {
     for (uint32_t a = chain + 4u; a <= chain + 8u; a += 4u) {
         if (!(a & 3u) && a - im->base < im->size) kernel_gp_use(im, r, pv2_kuseg_fold(word_at(im, a)), 4);
@@ -216,10 +215,9 @@ static void kernel_use(const pv2_image *im, const uint32_t *w, uint32_t words, c
         /* or it only starts the next program, and with the BIOS's LoadExec, which is replaced (Rise 2) */
         if ((stubs[s].fn == 0x72u || (stubs[s].fn == 0x51u && f->status == PV2_FACTS_NO_CALLS)) && next_call(w, 0, words, image_pc(im, 4u * stubs[s].at)) < words) f->removes_cd_driver = 1;
     if (!f->removes_cd_driver) return;   /* no kernel RAM is ever used then */
-    /* The program's own accesses to 0x80008000-0x8000ffff: lui 0x8001/0xa001
-     * with a negative offset (Wing Commander IV writes 0xa000f700). A range it
-     * writes is not free at all; one it only reads (some demo discs) cannot
-     * hurt a resident, only the bytes read are left alone. */
+    /* The program's own accesses to 0x80008000-0x8000ffff: lui 0x8001/0xa001 with a negative offset (Wing Commander
+     * IV). A range it writes is not free at all. One it only reads cannot hurt a resident; only the bytes read are
+     * left alone. */
     for (uint32_t i = 0; (i = next_word((const uint8_t *)w, i, words, 0xfc00dfffu, 0x3c008001u)) < words; ++i) {
         uint32_t rt = (w[i] >> 16) & 31u;
         if (!rt) continue;
@@ -239,15 +237,10 @@ static void kernel_use(const pv2_image *im, const uint32_t *w, uint32_t words, c
      * programs it starts. Only if it is the base of an access, 0x8000ff00 and the like are colour masks (Syphon Filter). */
     for (uint32_t i = 0; (i = next_word((const uint8_t *)w, i, words, 0xffe0dfffu, 0x3c008000u)) < words; ++i)
         kernel_register_use(w, words, i, im->base, f);
-    /* C(08h) SysInitMemory(addr, size): the game (re)creates the kernel heap
-     * there and the BIOS allocates from it at run time (B(00h)
-     * alloc_kernel_memory: Metal Gear Solid, 0xA000E800 + 0x1000). The
-     * address is only an argument, never a load/store base, so the scan above
-     * misses it. Constant
-     * arguments of every caller are excluded; a caller whose arguments do not
-     * resolve excludes the whole upper kernel area (fail closed). So does one that
-     * allocates from the heap that is there: it goes on behind the BIOS's tables
-     * (Monster Rancher makes a new thread table). */
+    /* C(08h) SysInitMemory(addr, size): the program makes the kernel's heap there, and the BIOS allocates from it
+     * (Metal Gear Solid). The address is only an argument, so the scan above does not see it. The arguments of every
+     * caller are cut out. If one cannot be resolved, or a caller allocates from the heap that is there already
+     * (Monster Rancher), the whole upper kernel area is. */
     uint32_t heap = 0, allocates = 0, at;
     struct reach reach[32];
     __builtin_memset(reach, 0, sizeof reach);
@@ -288,9 +281,8 @@ int pv2_overlay_entry(const struct pv2_program *p) {
     return (word_at(&im, p->entry) >> 16) == 0x3c1cu && (word_at(&im, p->entry + 4u) >> 16) == 0x279cu &&
            (word_at(&im, p->entry + 8u) >> 26) == 2u && !word_at(&im, p->entry + 12u);
 }
-/* Lowest RAM address in [0x80010000, below) the code builds (lui + addiu/ori/
- * load/store, or a bare lui): KSEG0/KSEG1 constants, and KUSEG ones only in a
- * KUSEG-linked module (elsewhere 0x0001xxxx is a plain number). */
+/* Lowest RAM address in [0x80010000, below) that the code builds (lui + addiu/ori/load/store, or a lui alone): KSEG0
+ * and KSEG1; KUSEG only in a module linked there, as elsewhere 0x0001xxxx is a number. */
 static uint32_t low_reference(const struct pv2_program *p, const uint32_t *w, uint32_t words, uint32_t below) {
     uint32_t found = 0;
     for (uint32_t i = 0; (i = next_lui(p->data, i, words, 0x80000000u, below)) < words; ++i) {
@@ -318,9 +310,9 @@ static uint32_t writes_from(const struct pv2_program *p, const pv2_image *im, co
     return below ? below & ~3u : lo;
 }
 
-/* A piece of code that the program copies somewhere to load the next program over itself, with BIOS stubs of its own (the
- * pinball games of Wildfire, a sampler of Square): a stub of LoadExec with a jump beside it to where a copy would have it,
- * and one of _96_init or _96_remove that is called just as far off. That stub of _96_init. */
+/* A piece of code that the program copies somewhere to load the next program over itself, with BIOS stubs of its own
+ * (the pinball games of Wildfire): a stub of LoadExec with a jump beside it to where a copy would have it, and one of
+ * _96_init or _96_remove that is called just as far off. Returns that stub of _96_init. */
 static uint32_t copied_loader(const pv2_image *im, const uint32_t *w, uint32_t words, const struct stub *stubs, uint32_t stub_count, uint32_t *init) {
     enum { REACH = 96 };
     for (uint32_t i = 0; i < stub_count; ++i) {
@@ -342,9 +334,10 @@ static uint32_t copied_loader(const pv2_image *im, const uint32_t *w, uint32_t w
     return 0;
 }
 
-/* J/JAL sites calling the Psy-Q BIOS stubs (li t2,0xa0; jr t2; li t1,fn) of
- * LoadExec (A0h:51h) and Load (42h); of LoadTest (41h) the stub itself, if it has just this form; the stubs of _96_init (71h) in use; is there a call of Exec (43h)? One of SetConf
- * (9Ch) makes the kernel's tables again, maybe larger (Space Hulk: 16 threads), and they grow into what is free behind them. */
+/* The calls (J/JAL) of Psy-Q's BIOS stubs (li t2,0xa0; jr t2; li t1,fn) of LoadExec (A0h:51h) and Load (42h); of
+ * LoadTest (41h) the stub itself, if it has just this form; the stubs of _96_init (71h) in use; is there a call of
+ * Exec (43h)? One of SetConf (9Ch) makes the kernel's tables again, maybe larger, and they grow into what is free
+ * behind them (Space Hulk: 16 threads). */
 static void exec_sites(const pv2_image *im, const uint32_t *w, uint32_t words, const struct stub *stubs, uint32_t stub_count,
                        struct pv2_image_facts *f) {
     uint32_t inits = 0;
@@ -377,10 +370,9 @@ static void exec_sites(const pv2_image *im, const uint32_t *w, uint32_t words, c
     if (init && inits < 2u) f->cd_init[inits] = init;
 }
 
-/* A program that takes the address of the kernel's thread table from its place
- * (0x110) and writes the status register of a thread (0x94 in an entry) soon
- * after. Capcom's games (Mega Man, Dino Crisis, Breath of Fire) count from 1 and write
- * one entry too far. */
+/* A program that takes the address of the kernel's thread table from its place (0x110) and writes the status register
+ * of a thread (0x94 in an entry) soon after. Capcom's games count from 1 there and write one entry too far (Mega
+ * Man). */
 static uint32_t thread_table(const uint32_t *w, uint32_t words) {
     for (uint32_t i = 1; (i = next_word((const uint8_t *)w, i, words, 0xfc00feffu, 0x8c000010u)) < words; ++i) {   /* lw 0x10 or 0x110 */
         const uint32_t imm = w[i] & 0xffffu, base = (w[i] >> 21) & 31u;
@@ -402,9 +394,9 @@ static uint32_t frame_of(const pv2_image *im, uint32_t call, uint32_t *start) {
     }
     return 0;
 }
-/* libcd's callbacks run on libetc's interrupt stack, which has 4 KiB; the resident's has less. Some programs take
- * a sector into a local array in their ready callback (V.I.P., Rayman 2, Tobal 2, Gran Turismo 2): the largest frame that
- * holds one, of a function that calls CdGetSector itself or through one that only passes it on. */
+/* libcd's callbacks run on libetc's interrupt stack, which has 4 KiB; the resident's has less. Some programs take a
+ * sector into a local array in their ready callback (Gran Turismo 2): the largest frame that holds one, of a function
+ * that calls CdGetSector itself or through one that only passes it on. */
 static uint32_t sector_frame(const pv2_image *im, const uint32_t *w, uint32_t words, const struct pv2_layout_result *layout) {
     enum { SECTOR = 2048u, STACK = 4096u, SMALL = 128u, PASSING = 8u };
     uint32_t best = 0, passing[PASSING], n = 0, start = 0;
@@ -442,9 +434,9 @@ static uint32_t whole_reads(const pv2_image *im, const struct pv2_layout_result 
     }
     return 0;
 }
-/* CdRead of the libraries up to about 1996 sets the mode it is asked for; later ones add CdlModeSize1 to it, and it stays
- * so. Who reads sectors itself after a CdSearchFile, without a mode of its own, depends on that (Off-World Interceptor
- * Extreme). CdRead has the words of a sector in its three sizes, 0x200, 0x246, 0x249, and the "or" a little behind them. */
+/* CdRead of the libraries up to about 1996 sets the mode it is asked for; later ones add CdlModeSize1, and it stays
+ * so. A program may read on with it (Off-World Interceptor Extreme). CdRead has the words of a sector in its three
+ * sizes, 0x200, 0x246, 0x249, and the "or" a little behind them. */
 static uint32_t plain_read_mode(const uint32_t *w, uint32_t words) {
     enum { NEAR = 20u, FAR = 60u };
     uint32_t found = 0;
@@ -460,9 +452,9 @@ static uint32_t plain_read_mode(const uint32_t *w, uint32_t words) {
     }
     return found;
 }
-/* The caller of a function may not rely on $t3-$t9, and compiled code does not. The compiler of Sony's libraries did
- * not use them in libcd, though, and programs in assembler that keep something there over every call ran with it
- * (Mortal Kombat Trilogy: the current process). Compiled programs have none of these calls, or a few: in assembler parts. */
+/* A caller may not count on $t3-$t9 after a call, and compiled code does not. But the compiler of Sony's libraries
+ * did not use them in libcd, so programs in assembler that keep something there over every call ran with it (Mortal
+ * Kombat Trilogy). Compiled programs have none of these calls, or a few in assembler parts. */
 static uint32_t kept_temps(const pv2_image *im, const uint32_t *w, uint32_t words) {
     enum { TEMPS = 0x0300f800u, BEHIND = 12u };
     static const uint32_t plain[2] = {0x0005ff00u, 0x04044f7fu}, special[2] = {0x0f0f00ddu, 0x00000cffu};   /* instructions, no jumps */

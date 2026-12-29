@@ -1,36 +1,24 @@
-/* VBlank interrupt entry for the stream variant (payload/mmce_pipe.c).
- * The payload points the RAM exception vector (0x80000080) here instead of
- * the BIOS handler. For an interrupt with VBlank pending and enabled, it
- * saves the registers a C function may change plus EPC/SR/HI/LO, runs
- * pv2_irq_tick(epc) on a private stack (pv2_irq.stack_top, from the launcher)
- * and restores them. Then, and for every other exception, it continues at the
- * original handler (pv2_irq.next): the VBlank stays pending for the game/BIOS.
+/* VBlank interrupt entry for the stream variant (mmce_pipe.c). The exception vector (0x80000080) leads here. For a
+ * VBlank that is pending and enabled this saves the registers a C function may change, EPC, SR, HI and LO, runs
+ * pv2_irq_tick(epc) on a private stack (pv2_irq.stack_top) and restores them. Then, and for every other exception, it
+ * goes on at the original handler (pv2_irq.next), which still sees the VBlank pending.
  *
- * An exception inside the tick (a game's callback called the kernel, or the tick
- * let the MDEC's DMA interrupt in) went straight to the original handler and
- * changed EPC, which is read only on the R3000A: the original handler would now
- * return into the tick. So this returns to the game itself, and the VBlank, still
- * pending, comes again at once with the right EPC; pv2_irq_busy = 2 lets it through
- * to the original handler. Like the BIOS it steps over a GTE command there: the
- * interrupted one was carried out already.
+ * EPC is read-only on the R3000A. An exception inside the tick (a kernel call in a callback, the MDEC's DMA
+ * interrupt) went straight to the original handler and changed it, so that handler would now return into the tick.
+ * Then this returns to the program itself, one instruction further if that is a GTE command, as the BIOS does. The
+ * VBlank comes again at once with the right EPC, and pv2_irq_busy = 2 lets it through.
  *
- * The same way the game gets the quiet time after a tick (mmce_pipe.c irq_quiet): the
- * VBlank stays masked till root counter 0 has come round, for each bit of pv2_quiet once. Once only: then
- * the tick goes on, else the VBlank goes to the original handler. A game that
- * saves I_MASK meanwhile and restores it later masks the VBlank again, but also turns
- * that counter's interrupt on again, which puts it right. One that turns the VBlank on
- * meanwhile (the BIOS's StartCard: Road Rash Jailbreak) ends the quiet time with it: the
- * VBlank would never have got to the original handler, and the game never on. One that sets that
- * counter up for itself meanwhile (WCW Backstage Assault) ends it with the next interrupt.
+ * The same way the program gets the quiet time after a tick (mmce_pipe.c, irq_quiet): the VBlank stays masked till
+ * root counter 0 has come round, once for each bit of pv2_quiet; then the tick goes on, or the VBlank goes to the
+ * original handler. It ends early if the program turns the VBlank on (Road Rash Jailbreak) or sets the counter up for
+ * itself (WCW Backstage Assault).
  *
- * If the VBlank goes to the original handler first (LATE), the program may be at it for longer than one round. The
- * kernel would then see that counter's interrupt as well, acknowledge it and return at once (its ChangeClearRCnt
- * flag): libetc never got to acknowledge the VBlank, which came again, and the program's event for it twice (Kensei).
- * So the flag is off from there to the first round.
+ * LATE: the VBlank goes to the original handler first. If the program takes longer than one round there, the kernel
+ * would acknowledge that counter's interrupt and return at once, before libetc acknowledged the VBlank. So the
+ * kernel's flag for that (ChangeClearRCnt) is off until the first round (Kensei).
  *
- * $k1 is the game's as well: the kernel gives it back like every other register, only $k0 is lost. A task
- * switcher exchanges it with $sp (Kurt Warner's Arena Football Unleashed). The two entries
- * tell irq_attach's vectors apart, pv2_irq_old is the offset of the one before. */
+ * $k1 is the program's as well; only $k0 is lost. The two entries tell irq_attach's vectors apart, pv2_irq_old is the
+ * offset of the one before. */
 #include "shared_config.h"
 #define BUSY 96                      /* pv2_irq_busy ... from pv2_irq_save */
 #define QUIET 100

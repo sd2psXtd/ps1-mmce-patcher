@@ -1,10 +1,8 @@
 #include "launcher.h"
 #include "util/time.h"
-/* Kernel RAM reclaimed from the BIOS CD driver, and the kernel configuration.
- * Ranges from the survey, for the kernels surveyed, plus the space
- * above the kernel TCB/EvCB tables sized from the game's SYSTEM.CNF. Used only
- * if the EXE calls _96_remove, minus anything the EXE addresses itself, and
- * only where kernel RAM is still all-zero at launch. */
+/* Kernel RAM that is free without the BIOS CD driver, and the kernel's configuration. The ranges were measured
+ * (kernel_ranges.h); above the kernel's thread and event tables they depend on SYSTEM.CNF. Used only if the program
+ * calls _96_remove, less anything it uses itself, and only where the RAM is still zero at the start. */
 #include "kernel_ranges.h"
 _Static_assert(KERNEL_RANGES == PV2_KERNEL_RANGES + 1 + 4, "kernel RAM ranges");
 /* Each segment of 16 modules may cut a range in two; with more, range_cut may have to give up the part behind a cut. */
@@ -83,10 +81,8 @@ void apply_game_conf(void) {
     bios_a0(0x9d, (uint32_t)(uintptr_t)&ev, (uint32_t)(uintptr_t)&tcb, (uint32_t)(uintptr_t)&stack);
     if (ev != cnf_event || tcb != cnf_tcb) {
         bios_a0(0x9c, cnf_event, cnf_tcb, want_stack);
-        /* SetConf reinitialises the kernel, root counters included: on a real
-         * BIOS the next MMCE reads then failed (MiSTer .150: every game stopped
-         * at ISO VOLUME DESCRIPTOR READ FAILED). Timer 2 is the MMCE library's
-         * clock (util_time: CPU/8); set it up again, and mask interrupts as at start. */
+        /* SetConf sets the kernel up again, root counters included. Timer 2 is the MMCE library's clock (util_time:
+         * CPU/8): without this the next card reads failed. Interrupts are masked as at the start. */
         util_time_init();
         *(volatile uint16_t *)0xbf801074 = 0; *(volatile uint32_t *)0xbf801070 = 0;
         hex_message("KERNEL CONF SET, EVENT ", cnf_event);
@@ -119,10 +115,8 @@ uint32_t *counter_flag(void) {
     const uint32_t *w = *(const uint32_t *const *)(uintptr_t)(0x80000674u + 4u * 0x0au);
     return (uint32_t *)(uintptr_t)(((uint32_t)(uintptr_t)w & 0x1fff0003u) || w[0] != 0x3c0f0001u ? 0x80000008u : 0x80010000u + (uint32_t)(int16_t)w[1]);
 }
-/* Pack index key part: the kernel ranges this BIOS gives (module residents may
- * sit there), not the ROM hash: a pack built under another BIOS with the same
- * ranges stays valid (a MiSTer's in-place patched ROM vs its file), any other
- * BIOS rebuilds. 0: unknown BIOS (no kernel RAM). */
+/* Part of the index's key: the kernel ranges this BIOS gives, not the hash of its ROM, so a pack stays valid under
+ * another BIOS with the same ranges (a MiSTer patches its ROM in place). 0: unknown BIOS, no kernel RAM. */
 uint32_t kernel_key(void) {
     uint32_t h = 2166136261u ^ card_state() ^ (uint32_t)(uintptr_t)counter_flag();
     if (!kernel_known()) return 0;
@@ -142,9 +136,8 @@ void kernel_ranges(const struct pv2_target *t, const struct pv2_image_facts *f) 
     if (!kernel_known()) return;
     if (!f->removes_cd_driver && !part_of_boot(t, f)) { message("KERNEL RAM: GAME KEEPS BIOS CD DRIVER"); return; }
     for (uint32_t i = 0; i < PV2_KERNEL_RANGES; ++i) {
-        /* Psy-Q libcard/libapi patch the kernel at 0x8000DF80 (9 words of
-         * card SIO code, game-side copy: Spyro YotD); the BIOS-only survey
-         * never sees it. */
+        /* Psy-Q's libcard and libapi patch the kernel at 0x8000DF80 (9 words of card code), from the game's side, so
+         * the survey of the BIOS does not have it (Spyro: Year of the Dragon). */
         struct pv2_range r = pv2_kernel_ranges[i];
         if (r.end > PV2_KERNEL_PATCH_LO && r.start < 0x8000e000u) r.end = PV2_KERNEL_PATCH_LO;
         if (r.end > r.start) kernel_free[kernel_free_count++] = r;
@@ -166,10 +159,8 @@ void kernel_ranges(const struct pv2_target *t, const struct pv2_image_facts *f) 
     }
     if (t->module && boot_kfree_known)
         kernel_free_count = range_and(kernel_free, kernel_free_count, boot_kfree, boot_kfree_count, KERNEL_RANGES);
-    /* Still untouched at launch (whatever loaded the launcher may use some).
-     * Started by the MMCE Suite, the kernel was restored from ROM and nothing
-     * stays resident there: contents are leftovers of the BIOS CD driver's
-     * buffers (real drive activity), so the check is skipped. */
+    /* Still untouched? Whatever started the launcher may use some. After the MMCE Suite the kernel is fresh from ROM
+     * and nothing stays there but leftovers of the BIOS CD driver's buffers, so nothing is checked. */
     uint32_t total = 0;
     for (uint32_t i = 0; i < kernel_free_count; ++i) {
         for (uint32_t a = kernel_free[i].start; a < kernel_free[i].end && !launched_by_suite; a += 4)
@@ -181,10 +172,8 @@ void kernel_ranges(const struct pv2_target *t, const struct pv2_image_facts *f) 
             }
         total += kernel_free[i].end - kernel_free[i].start;
     }
-    /* The ranges are free only without the BIOS CD driver; the game removes
-     * it in libcd's CdInit, which is replaced: remove it now, before any of
-     * the resident lands there (its interrupt handler and buffers would
-     * otherwise stay live under the resident). */
+    /* The ranges are free only without the BIOS CD driver. The game removes it in libcd's CdInit, which is replaced:
+     * so it is removed now, before any of the resident lands on its interrupt handler and buffers. */
     if (t->module) { hex_message("MODULE KERNEL RAM, BYTES ", total); return; }
     if (total) remove_cd_driver();
     hex_message("KERNEL RAM RECLAIMED, BYTES ", total);

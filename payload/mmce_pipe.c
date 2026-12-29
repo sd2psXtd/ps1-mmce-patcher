@@ -1,21 +1,11 @@
 /* SPDX-License-Identifier: MIT
  *
- * MMCE Game Patcher resident MMCE read transport: pipeline-with-ACK only.
+ * Everything the resident reads from the card, and when: SIO ownership, the MMCE file protocol, bursts of disc
+ * sectors, the pack of modules, the idle poll in VSync and the tick in the VBlank interrupt.
  *
- * A specialised copy of exactly the path the resident hooks use, derived from
- *   PoC transport/mmce_transport.c   (SIO ownership, pipelined block)
- *   PoC transport/read_at.c          (pending request)
- *   PoC vendor mmce_fs.c (MFS1 framing, read-at step,
- *                                                abort step; FIXED_BLOCK_BUS)
- * Removed: per-byte-ACK and no-ACK payload modes, the serial receive
- * fallback, buffered/sink read framing, timing statistics, the packet worker
- * variant and every non-read MFS1 command. Fixed protocol fields (headers,
- * positions, footers) still check ACK per byte, exactly as before; payload
- * bytes use the RX-paced two-byte pipeline with block-end ACK settling.
- *
- * Interface (mmce_transport.h): crash_mmce_read_step,
- * crash_mmce_prefetch, crash_mmce_cancel_read, mmce_baud, mmce_ack.
- */
+ * The file protocol comes from the Crash 2 proof of concept (mmce_transport.c, read_at.c, mmce_fs.c), reduced to one
+ * way: headers, positions and footers check the ACK of each byte; payload goes through a pipeline of two bytes and
+ * checks the ACK at the end of a block. */
 #include "pv2_stub.h"
 #include "mmce_transport.h"
 #include "mmce/mmce_fs.h"
@@ -60,10 +50,8 @@ pv2_read_step_t volatile pv2_base_impl;
 /* With pv2_burst_step installed as the read path: the path it falls back to. */
 pv2_read_step_t volatile pv2_burst_base;
 
-/* ---- SIO ownership (mmce_transport.c) ----
- * Stream variant: the PoC VBlank worker (packet_worker.c) also transfers
- * from the interrupt. A transaction never
- * waits for the bus (cooperative: BUSY at once), in the interrupt or not. */
+/* ---- SIO ownership ---- The VBlank tick transfers too (stream variant), so a transaction never waits for the bus:
+ * it returns BUSY at once. */
 #ifdef MMCE_STREAM
 volatile uint8_t pv2_in_step;   /* interrupts are masked, by us (v2_stream.c fire_held) */
 extern volatile uint32_t pv2_quiet, pv2_irq_busy;   /* v2_irq.S */
@@ -210,10 +198,8 @@ static int receive_pipelined_(uint8_t *dst, uint32_t length) {
 }
 
 #define PV2_ACK_REQUEST 0xa5
-/* The device ACKs the last byte only when it knows what follows the block: up
- * to 1 ms later if the SD card is slow. So that byte waits for its own ACK; the
- * pipeline's fixed pause read 0xFF for "available" then, and as the retry
- * dropped what the device had read ahead, often again and again. */
+/* The device ACKs the last byte only when it knows what follows the block, up to 1 ms later. So that byte waits for
+ * its own ACK; after a fixed pause "available" read as 0xFF. */
 static int receive_payload(uint8_t *dst, uint32_t length) {
     int error = receive_pipelined(dst, length - 1u);
     return error ? error : xfer(0, dst + length - 1u, 1);
@@ -243,11 +229,8 @@ static int begin_transaction(unsigned slot, uint8_t command) {
     active = 1;
     BAUD = baud;   /* nothing clocked yet in this selection */
     if (xfer(0x81, &response, 1) || xfer(0x28, &response, 1) || xfer(command, &response, 1) || response != 0x5a) goto transport;
-    /* Reserved header byte: 0xA5 asks the
-     * device (sd2psx, PS1_MMCE_FS_FAST_ACK_REQUEST) for its short ACK delay
-     * (0.8 us instead of 3.2 us) for the rest of this selection. Only at
-     * reloads <= 0x20, where the last bit ends < 0.5 us after its rising
-     * edge, so the ACK still follows the byte. Older firmware ignores it. */
+    /* Reserved header byte: 0xA5 asks an sd2psx for its short ACK delay (0.8 us instead of 3.2 us) in this selection.
+     * Only at reloads <= 0x20: there the ACK still comes after the end of the byte. Older firmware ignores it. */
     int e = xfer(baud <= 0x20u ? PV2_ACK_REQUEST : 0, &response, 1);
     /* Unknown subcommand: the device answers 0xFF here and ends the
      * selection, so this byte gets no ACK (reported as REPLY, not transport). */
@@ -260,15 +243,8 @@ transport:
 reply:
     close_transaction(); return MMCE_FS_REPLY;
 }
-/* The selection terminator (0xFF, the card's last response) is not clocked.
- * It is the only byte the card never ACKs, and the MiSTer core's SNAC port
- * completes an unACKed memory-card byte only after its late-ACK window
- * (60000 cycles, ~1.8 ms, ~28 scanlines): on MiSTer it was ~3/4 of every
- * transaction (an empty POLL took 37 lines). The device queues the
- * terminator as its final action, after all command state is committed, and
- * the ACK of the previous byte (checked by the caller) means it is queued;
- * deselecting resets the device's port state (PIO restart, TX FIFO drained).
- * Every field before it is still checked. */
+/* The terminator (0xFF, the card's last byte) is not clocked. The card never ACKs it, and the MiSTer core waits 1.8
+ * ms for that ACK. The card queues it after all command state is committed; deselecting drops it. */
 static int finish_transaction(void) {
     close_transaction();
     return MMCE_FS_OK;
@@ -296,12 +272,9 @@ static uint32_t be32(const uint8_t *b) {
 }
 
 #include "disc_services.h"
-/* GET_SUBQ_AT (ps1-mmce-disc.md): the device answers in this selection from
- * its mounted table, even between a staged read's BUSY and POLL, with the
- * result and the 8 GetlocP bytes; asked only between the first and the last
- * overridden LBA (a GetlocP poll elsewhere costs no transaction). Only OK replaces the computed position;
- * anything else (NOT_FOUND, a busy bus, a device without the command) leaves
- * it, as on a disc without overrides. */
+/* GET_SUBQ_AT (ps1-mmce-disc.md): the result and the 8 GetlocP bytes from the card's table, also between a staged
+ * read's BUSY and POLL. Asked only between the first and the last sector the table has. Any answer but OK leaves the
+ * computed position, as on a disc without overrides. */
 void pv2_subq_find(int lba, uint8_t out[8]) {
     uint8_t r[9];   /* a transfer error must not leave a half-written position */
     if ((uint32_t)lba < cd_disc_config.subq_first || (uint32_t)lba > cd_disc_config.subq_last ||
@@ -360,10 +333,8 @@ static int receive_read_transfer(uint8_t status, mmce_fs_read_state_t *s, int *d
         if (available > 1U || (length < expected && available)) { DBG_FRAME(0xaa000000u | available, s->sequence); return MMCE_FS_REPLY; }
         s->total += length;
         ++s->sequence;
-        /* Budget reached with more blocks ready: stop here. The device
-         * committed this block before sending "available" and queued the
-         * next block's status (the ACK just checked); deselecting leaves that
-         * block unsent, and the next POLL resumes with it (same sequence). */
+        /* Enough for this step. The device committed this block before it sent "available"; the next POLL starts with
+         * the block after it. */
         if (available && rx_stop && s->total >= rx_stop) { close_transaction(); return MMCE_FS_OK; }
         if (!available) {
             error = finish_transaction();
@@ -391,15 +362,11 @@ static int receive_read_transfer(uint8_t status, mmce_fs_read_state_t *s, int *d
     return MMCE_FS_OK;
 }
 
-/* Cooperative exact READ_AT (sd2psx 0x14): one positionless transaction; the
- * device serves it from its read-ahead ring, so a hit streams in the same
- * transaction. Required: firmware without it answers the header with 0xFF and
- * the read fails (no fallback). */
+/* READ_AT (sd2psx 0x14): one transaction with the position in it, served from the device's read-ahead. Firmware
+ * without it fails the read. */
 static int read_at_step(unsigned slot, mmce_fs_read_state_t *s) {
     for (;;) {
-        /* A prefetch must not deliver: with a hit it deselects before the first
-         * block; the device commits a block only after sending it whole, so the
-         * next POLL starts with this block. */
+        /* A prefetch must not deliver: it deselects before the first block, and the next POLL starts with that one. */
         if (s->asked && s->prepare_only) return 1;
         uint8_t first = 0, result = MMCE_FS_RESULT_INTERNAL;
         int error = begin_transaction(slot, s->asked ? FS_POLL : FS_READ_AT);
@@ -435,10 +402,8 @@ static int read_at_step(unsigned slot, mmce_fs_read_state_t *s) {
 }
 
 /* ---- pending request (read_at.c) ---- */
-/* Result of a read step. A read that failed is asked for again; after every
- * fourth failure of the link in a row at a slower rate (what the launcher
- * measured can end when somebody plugs in a controller). If nothing helps, the
- * caller gets the error. */
+/* A read that failed is asked for again; after every fourth failure in a row at a slower rate, as somebody may have
+ * plugged in a controller. If nothing helps, the caller gets the error. */
 enum { READ_FAILURES = 48 };
 static __attribute__((noinline)) int read_result(int n) {
     struct pv2_session *session = (struct pv2_session *)&pv2_session;
@@ -476,15 +441,10 @@ static int finish_abort(void) {
     }
     return 0;
 }
-/* Partial delivery: a read of the image's user data asks the device for the
- * rest of that sector's 2048 user bytes at once (one SEEK + READ per sector
- * instead of one per call) and hands bytes to the caller as their blocks
- * arrive, at most `length` per call; each POLL drains only the blocks the
- * call asked for (rx_stop), so a step's cost follows its byte budget. Every
- * caller's destination maps linearly to image offsets and holds the whole
- * sector (CdRead: the game's sector buffer; stream: the 2352-byte buffer), so
- * bytes past `length` land where the next call asks for them. Other handles
- * (the pack) keep exact requests. */
+/* A read of user data asks the device for the rest of the sector at once and hands bytes to the caller as their
+ * blocks arrive, at most `length` a call: so a step costs what it was allowed to cost. Every caller's destination
+ * maps linearly to the image and holds the whole sector, so bytes beyond `length` lie where the next call wants them.
+ * Other handles (the pack) ask for exactly what they need. */
 static uint32_t pending_delivered;
 int pv2_file_step(unsigned slot, uint8_t fd, uint32_t offset, void *destination, uint32_t length,
                   int prepare_only) {
@@ -553,10 +513,8 @@ static int sector_submit(unsigned slot, uint8_t fd, uint32_t lba) {
     if (first != STATUS_BUSY) { close_transaction(); return MMCE_FS_REPLY; }
     return finish_transaction();
 }
-/* One POLL selection. 0 = progress or busy, <0 error. Drains ready blocks
- * until `stop` bytes of the sector are in (the step's budget), as the file
- * path does (rx_stop): the device commits a block before its "available"
- * byte, so deselecting there leaves the next block for the next POLL. */
+/* One POLL selection: 0 progress or busy, < 0 error. Takes ready blocks until `stop` bytes of the sector are there;
+ * the next POLL goes on with the next block. */
 static int sector_poll(unsigned slot, uint32_t stop) {
     uint8_t status = 0;
     int error = begin_transaction(slot, FS_POLL);
@@ -628,33 +586,23 @@ int pv2_sector_step(unsigned slot, uint8_t fd, uint32_t offset, void *destinatio
     return CRASH_MMCE_PENDING;
 }
 
-/* ---- disc mode: READ_SECTORS_BURST (sd2psx doc/ps1-mmce-burst.md) ----
- * Sectors of the mounted disc in pieces of 256 bytes (412 with the header: five
- * reach to the end of the user data, 2060), sent without an /ACK per
- * byte and checked by two sums that start from what was asked for (sector,
- * piece, format, disc). Every selection is a request of its own: no session
- * to poll, resume or abort. Each call receives exactly its own bytes, so
- * nothing is written outside the destination. More than 2048 bytes are a whole
- * RAW_NOSYNC sector (cd_stream_tick) or the user data of consecutive sectors
- * (cd_worker_pump, whole pieces): a request of its own per sector would cost a
- * quarter of the time.
- * Anything that is not made of whole pieces (the end of the sector may be
- * shorter), and what the device refuses, goes through pv2_burst_base
- * (READ_SECTORS or READ_AT, every byte acknowledged; pv2_burst_last if there is no room for that).
+/* ---- disc mode: READ_SECTORS_BURST (sd2psx doc/ps1-mmce-burst.md; docs/DESIGN.md, The resident) ----
  *
- * The rate: what the wiring takes differs from console to console (cable,
- * card adapter, what is plugged into the controller port), so there are
- * BURST_RATES, each about a fifth slower than the one before. The launcher
- * lists those that work (burst_rate.h), the base path comes after them. From there
- * a bad piece counts 128, a busy answer 4, a good piece takes back 32; 1024 is
- * the next slower rate. So a rate stays in use while fewer than a fifth of its
- * pieces fail: about what a slower rate would cost. Every BURST_TRY good pieces
- * (100 KB) the faster rate gets one try, from the base path every four reads.
- * The rest of a sector is often zero: a fifth of a movie's pieces, half of Ape Escape's. The card then says so
- * (STREAM_ZEROS, never as its first answer: the sums of the piece before tell whose zeros they are).
- * DMA stands still during the pieces and goes on after them: it holds the CPU up at random, SCK
- * pauses then, and a tenth to a half of the pieces beside the MDEC's failed at any rate. (Pauses
- * of our own after every byte helped with the GPU's, at a quarter of the speed.) */
+ * Sectors in pieces of 256 bytes, or 412 with the header (five of them reach the end of the user data, 2060), without
+ * an ACK for each byte. Two sums tell a bad piece; they start from what was asked for (sector, piece, format, disc).
+ * Every selection is a request of its own, so there is no session to resume or abort. More than 2048 bytes are a
+ * whole RAW_NOSYNC sector or the user data of consecutive ones.
+ *
+ * What is not made of whole pieces, and what the device refuses, goes through pv2_burst_base (READ_SECTORS or
+ * READ_AT, every byte acknowledged; pv2_burst_last if there is no room for that).
+ *
+ * The rate: the launcher lists those that work here (burst_rate.h). A bad piece counts 128, a busy answer 4, a good
+ * piece takes back 32; at 1024 the next slower rate is used. So a rate stays while fewer than a fifth of its pieces
+ * fail, about what the slower one would cost. After BURST_TRY good pieces (100 KB) the faster rate gets one try, from
+ * the base path every four reads.
+ *
+ * STREAM_ZEROS: the rest of the sector is zero and is not sent. Never the first answer, as it has no sums. DMA stands
+ * still during a piece: it holds up the CPU, SCK pauses, and the console takes a bit nobody sent. */
 enum { FS_READ_SECTORS_BURST = 0x18, BURST_PIECE = 256, BURST_RAW_PIECE = 412, BURST_SEED = 0x31425344, BURST_REFUSED = 1 };
 enum { BURST_ZEROS = 4 };              /* in the format: the card may tell that the rest of a sector is zero, instead of sending it */
 enum { BURST_BAD = 128 << 4, BURST_BUSY = 4 << 4, BURST_GOOD = 32 << 4, BURST_TROUBLE = 1023 << 4, BURST_RATE = 14,
@@ -683,9 +631,9 @@ volatile uint32_t pv2_burst_stats[3];   /* pieces, failures, reads by the base p
  * up to 15 sectors further is READ_NEXT_BURST: one parameter instead of eleven bytes (0.3 ms). */
 enum { FS_READ_NEXT_BURST = 0x1a, BURST_NONE = 1 << 24 };
 static uint32_t burst_asked = BURST_NONE;
-/* A tick's steps are sized from the average; a card that is slower this once (another place on it) would keep the CPU past
- * the next VBlank. Then the program misses one, and Hello Kitty's Cube Frenzy, whose VBlank handler waits for the other
- * field, never gets out of it again. So a request ends with the piece after this line (0: no limit). */
+/* A step's size comes from the average. A card that is slower this once would keep the CPU past the next VBlank, and
+ * some programs never recover from that (Hello Kitty's Cube Frenzy). So a request ends with the piece after this
+ * line; 0: no limit. */
 static volatile struct { uint16_t from, lines; } burst_end;
 static __attribute__((noinline)) int burst_ends(void) {
     const uint32_t lines = burst_end.lines;
@@ -802,23 +750,17 @@ int crash_mmce_prefetch(unsigned slot, uint8_t fd, uint32_t offset, void *destin
     return run_read(slot, fd, offset, destination, length, 2);
 }
 
-/* ---- module redirect: patched PS-X EXE files served from a pack file ----
- * Only without a disc overlay (ps1-mmce-disc.md). The launcher patched every other EXE
- * on the disc and wrote the results into one pack file on the MMCE card. A game
- * read whose disc LBA falls inside a patched file is served from the pack
- * instead. A module that cannot be started that way (refused, or its segments
- * need a starter that is not there) fails its read instead of running unpatched. */
+/* ---- module redirect: patched programs served from the pack ---- Only without a disc overlay. A read that falls
+ * inside a patched file goes to the pack instead. A module that cannot be started that way fails its read: it never
+ * runs unpatched. */
 volatile struct pv2_redirect_table pv2_redirect;
 static int redirect_path; /* 0 base, 1 pack */
 
 int pv2_redirect_step(unsigned slot, uint8_t fd, uint32_t offset, void *destination, uint32_t length,
                       int prepare_only) {
     uint32_t stride = mmce_config.stride, user = mmce_config.user_offset, n = pv2_redirect.count;
-    /* Sector by the raw position: a raw read (2340/2328-byte modes) starts in
-     * the header, before the user data. Only the 2048 user-data bytes of a
-     * redirected sector come from the pack; its header, subheader and EDC are
-     * the image's (unchanged), so a read is cut at the user-data boundaries
-     * (callers take short reads). */
+    /* A raw read (2340 or 2328 bytes) starts in the header. Only the 2048 user bytes come from the pack, the rest is
+     * the image's, so a read ends at that boundary (callers take short reads). */
     if (stride && n <= PV2_REDIRECTS && length) {
         uint32_t lba = offset / stride, in = offset % stride, within = in - user;
         for (uint32_t i = 0; i < n; ++i) {
@@ -847,15 +789,10 @@ int pv2_redirect_step(unsigned slot, uint8_t fd, uint32_t offset, void *destinat
     return base ? base(slot, fd, offset, destination, length, prepare_only) : MMCE_FS_ARGUMENT;
 }
 
-/* ---- BIOS LoadExec (A0h:51h) replacement for packed modules ----
- * Call sites of the game's LoadExec stub are retargeted here. The file name
- * ("cdrom:\DIR\NAME.EXE;1") is normalised and hashed like the launcher's ISO
- * walk and looked up in the pack. The module's text is read here, with the fast
- * read path, except for the sectors that would land on this resident; the module
- * starter (starter.c), read onto the stack, reads those and the module's
- * segments and starts it. If a read fails here the starter gets everything from
- * there on. Unknown names fall back to the BIOS (which fails without a disc, as
- * before). */
+/* ---- BIOS LoadExec (A0h:51h) for packed modules ---- The program's calls lead here. The name is normalised and
+ * hashed like the launcher's, and looked up in the pack. The text is read here, but for the sectors that would land
+ * on this resident: the module starter (starter.c), read onto the stack, brings those and the segments and starts the
+ * module. It also takes over from the place where a read failed. An unknown name goes to the BIOS. */
 static uint32_t name_hash(const char *s) {
     const char *p = s;
     while (*p && *p != ':') ++p;
@@ -917,9 +854,8 @@ static int bios_a0(uint32_t fn, uint32_t a0, uint32_t a1, uint32_t a2) {
                      :: "$1", "$3", "$7", "$8", "$10", "$11", "$12", "$13", "$14", "$15", "$24", "$25", "$31", "memory");
     return (int)r2;
 }
-/* Exception vector back to the handler it had before the resident hooked it
- * (stream variant): the module about to be copied may overwrite this
- * resident, and the module's own resident hooks the vector again. */
+/* The exception vector as it was before the resident hooked it: the module may overwrite this resident, and its own
+ * hooks the vector again. */
 #ifdef MMCE_STREAM
 void pv2_irq_detach(void);
 #else
@@ -1002,28 +938,18 @@ void pv2_back_load(uint8_t *starter) {
     bios_a0(0x44, 0, 0, 0);                         /* FlushCache */
 }
 
-/* ---- VSync idle pumping (v2_idle.S thunk) ----
- * The launcher hooks the Psy-Q VSync foreground wait (idle_detect.c) with
- * cd_idle_poll_thunk, which calls cd_idle_poll on every pass of the wait
- * loop while a read is pending and IRQs are on. Transfers then use the time
- * the game spends waiting for VBlank, one step (<= MMCE_READ_POLL_BYTES of
- * request; a disc-mode poll drains up to a sector) per pass, and only if the
- * step can end before the next VBlank (guard below).
- * The game's CdReadSync(1) polls only report status as long as the game
- * keeps passing through its VSync wait (observed this frame or the previous
- * one, or the read was just issued) and idle steps keep happening (at most
- * two frames without one). A game that polls for over a frame without
- * reaching its wait (loading loop), whose wait is not hooked, or that starves
- * because its waits start too late in the frame, gets transfers in its polls
- * as before. */
+/* ---- idle poll: reads while the program waits in VSync (v2_idle.S) ----
+ *
+ * The launcher hooks the wait loop of Psy-Q's VSync (idle_detect.c). While a read is pending, every pass makes one
+ * step, if it can end before the next VBlank.
+ *
+ * CdReadSync(1) then only reports, as long as the program goes through that wait (in this frame or the one before)
+ * and idle steps happen (at most two frames without). Otherwise, as in a loading loop, its polls transfer themselves. */
 extern int poc_cd_read_sync(int mode, uint8_t *result);
 extern int poc_cd_read(int count, void *destination, int mode);
 #ifdef MMCE_STREAM
-/* v2_stream.c: CdlReadN/ReadS streams are served here too (one sector part
- * per step, same guard); the VBlank worker covers games that never wait.
- * Stream steps are 512 bytes: at the highest reload that works on hardware
- * (0x12) that is ~45 scanlines, so steps fit the idle time of a busy frame
- * (a 2 KiB step is ~180 lines). */
+/* Streams (CdlReadN/ReadS, v2_stream.c) are served here too, one part of a sector a step; the VBlank tick covers
+ * games that never wait. 512 bytes are some 45 lines at reload 0x12 and fit into the idle time of a busy frame. */
 #define STREAM_STEP_BYTES 512u
 extern int cd_stream_busy(void);
 extern unsigned cd_stream_extra_lines(void), cd_stream_told(void);
@@ -1046,18 +972,11 @@ static struct {
 } idle_state = {.count = -1, .anchor_count = -1};
 #define IDLE_STATE(i) __typeof__(idle_state) *i = &idle_state; KEEP(i)   /* one base register */
 
-/* VBlank guard: a step may only start if it can end before the next VBlank,
- * else the game's next frame starts late (micro-stutter). Psy-Q libetc runs
- * root counter 1 free on the HBlank clock (mode 0x0507), so positions are in
- * scanlines. Anchor: whenever the VSync counter has changed, the VBlank that
- * made it anchor_count happened after our last observation (inside a wait the
- * loop exits right at VBlank, so that observation is close to it; otherwise
- * it is earlier). Position in the current frame = lines since the anchor
- * minus whole frames for the VBlanks counted since, with a frame length no
- * longer than the real one: every error makes the position later, i.e. the
- * guard stops early, never late. Step length: measured (recent maximum); the
- * first estimate comes from the SIO reload (a full sector plus headers at
- * >= 10 bit times per byte, plus selection overhead). */
+/* A step may only start if it can end before the next VBlank. Root counter 1 counts lines (libetc leaves it running
+ * freely). When the VSync counter has changed, that VBlank came after our last look; the place in the frame is the
+ * lines since then, less whole frames, with a frame no longer than the real one. So every error makes it later: the
+ * guard stops too early, never too late. How long a step takes is measured; the first estimate comes from the SIO
+ * reload. */
 #define T1_COUNT R16(0xbf801110)
 #define T1_MODE R16(0xbf801114)
 #define T1_TARGET R16(0xbf801118)
@@ -1067,14 +986,10 @@ static inline uint32_t irq_mask(void) {
     __asm__ volatile("mtc0 %0,$12\n\tnop\n\tnop" :: "r"(sr & ~1u) : "memory");
     return sr;
 }
-/* Set only across the instructions that turn interrupts back on after an
- * idle step. A VBlank held off by the masked step is taken right there: the
- * step is over and no payload operation is in progress, as if the game's
- * VSync wait had been interrupted. The tick treats that PC like game code
- * (with the resident in kernel RAM below 0x80010000 it otherwise refused
- * every such VBlank: Castlevania SotN streamed ~8 sectors/s on hardware,
- * each paced ready event waiting for the 3-VBlank fallback). An interrupt
- * taken anywhere else in the payload is still refused. */
+/* Set only while interrupts are turned on again after an idle step. A VBlank that was held off comes right there; the
+ * step is over, so the tick may work as if the program's own wait had been interrupted. Anywhere else in the payload
+ * it may not. Without this, a resident in kernel RAM refused every such VBlank (Castlevania SotN: 8 sectors a
+ * second). */
 static volatile uint8_t idle_restore_point;
 #ifdef PV2_DBG_FIRE
 volatile uint32_t pv2_dbg_mf;
@@ -1085,20 +1000,14 @@ static inline void idle_irq_restore(uint32_t sr) {
     __asm__ volatile("mtc0 %0,$12\n\tnop\n\tnop" :: "r"(sr) : "memory");
     idle_restore_point = 0;
 }
-/* Timer 1 usable as a scanline clock: HBlank source (1 or 3), no sync or sync
- * mode 3 (free run after the first VBlank), counting through 0xFFFF: free
- * running, or reset at a target of 0xFFFF, which wraps identically (Silent
- * Hill: mode 0x548). */
+/* Is root counter 1 a clock of lines? HBlank source (1 or 3), no sync or sync mode 3, counting through 0xFFFF; a
+ * target of 0xFFFF is the same (Silent Hill: mode 0x548). */
 __attribute__((unused)) static int t1_hblank_clock(uint16_t mode) {
     return !(~mode & 0x100u) && !((mode + 1u) & 6u) && (!(mode & 8u) || T1_TARGET == 0xffffu);   /* sync: 0 (none) or 7 */
 }
 #define GPUSTAT R32(0xbf801814)
-/* No transfer may end less than PAD_QUIET_LINES (~3 ms) before a VBlank:
- * the BIOS / libpad read the controllers from the VBlank interrupt over the
- * same port-1 lines, and a controller that just saw a card transaction may
- * not answer yet (BlueRetro on a real PS1: ~25% of polls unanswered 0.2-2 ms
- * after an MMCE transfer, none after more than 2 ms; sd2psx pad statistics,
- * 2026-11-25). */
+/* No transfer may end less than this (3 ms) before a VBlank: the BIOS or libpad reads the controllers there over the
+ * same lines, and one that has just seen a card transaction may not answer yet (docs/GAME_NOTES.md, The bus). */
 #ifndef PAD_QUIET_LINES
 #define PAD_QUIET_LINES 48u
 #endif
@@ -1108,9 +1017,7 @@ __attribute__((unused)) static int t1_hblank_clock(uint16_t mode) {
 #ifndef IDLE_MARGIN_LINES
 #define IDLE_MARGIN_LINES PAD_QUIET_LINES
 #endif
-/* Statistics only in builds with PV2_STATS (PV2_DEBUG sets it): the tick and
- * the idle hook are the largest chunks of the resident. magic 'PV2S' first so
- * probes can find the block in RAM (placement varies). */
+/* Only with PV2_STATS (PV2_DEBUG sets it). magic 'PV2S' first, so that a tool finds the block in RAM. */
 #ifdef PV2_STATS
 struct pv2_idle_stats { uint32_t magic, steps, skipped, unanchored, no_clock, step_max, mode, irq_spin, irq_steps; };
 volatile struct pv2_idle_stats pv2_idle_stats = {0x53325650u, 0, 0, 0, 0, 0, 0, 0, 0};
@@ -1128,23 +1035,13 @@ extern unsigned cd_stream_vblanks(void);   /* v2_stream.c: another number after 
 typedef void (*pv2_cd_callback)(int, uint8_t *);
 extern void pv2_sdk_deliver(void (*invoke)(pv2_cd_callback, int, uint8_t *));
 void pv2_read_end_check(void);
-/* Transfer cost model shared by the idle hook and the VBlank tick: scanlines
- * per KiB of read progress (CdRead or stream), a running average of steps
- * that moved >= 256 bytes and were not interrupted. Steps are sized to the
- * time actually free: bytes = room / cost, in whole 256-byte device blocks
- * (a POLL stops at a block boundary, see rx_stop). On MiSTer a payload byte
- * costs ~11 us at reload 0x0C (byte, the device's ACK delay, the core's
- * post-ACK wait): ~200 lines per KiB, a sector more than a frame. Fixed
- * 1 KiB / 2 KiB steps under recent-maximum guards then ran at most one step
- * per frame or none at all (NFS III's stream, Spyro YotD's 256-sector read,
- * which needs 0.68 sectors per frame). */
+/* What a transfer costs: lines per KiB, an average over steps of 256 bytes and more that nothing interrupted. The
+ * idle poll and the tick size their steps with it: bytes = room / cost, in blocks of 256. Steps of a fixed size often
+ * did not fit at all (Need for Speed III). */
 #define STEP_OVERHEAD_LINES 14u   /* selection and request (12-14 lines with bursts); the average covers the bytes */
 #ifdef MMCE_STREAM
-/* The CdRead machinery (worker pump, completion dispatch, end check) is
- * reached from the VBlank tick and the idle hook only through these
- * pointers, which the launcher fills when those chunks are placed anyway
- * (a hooked CdRead / CdReadSync ... pulled them in). A resident without
- * CdRead (stream-only, Metal Gear Solid) then does without ~1.6 KB. */
+/* The CdRead machinery is reached from the tick and the idle poll through these pointers only. The launcher fills
+ * them if a hooked function needs those chunks anyway; a program that only streams saves 1.6 KB (Metal Gear Solid). */
 struct pv2_read_hooks { int (*pump)(int, unsigned); void (*done)(void); void (*end)(void); };
 volatile struct pv2_read_hooks pv2_read_hooks;
 #define READ_HOOK(name, ...) do { __typeof__((void)0, pv2_read_hooks.name) hook = pv2_read_hooks.name; if (hook) hook(__VA_ARGS__); } while (0)
@@ -1183,12 +1080,9 @@ void cd_idle_poll(int target, const volatile int *counter) {
     uint16_t now = T1_COUNT;
     int c = *counter;
     idle_vcount = counter; i->obs = c; ++i->ticks;
-    /* Memory card activity (a pad/card transfer selected, or the SIO
-     * interrupt armed by the BIOS card driver), sampled on every call: the
-     * idle hook then makes no transfer for CARD_QUIET_FRAMES. Steps in the
-     * gaps of a card check still broke it (Silent Hill: retried for ~40 s,
-     * rewriting the card's write-test frame 63); the VBlank tick, which
-     * runs before the BIOS handler, did not. */
+    /* A pad or card transfer going on, or the BIOS card driver waiting for its interrupt: no idle step for
+     * CARD_QUIET_FRAMES. Steps between the parts of a card check broke it (Silent Hill). The tick, which runs before
+     * the BIOS handler, does not. */
     if (bus_taken()) i->card_quiet = CARD_QUIET_FRAMES;
     if (c != i->count) {
         if (i->card_quiet) --i->card_quiet;
@@ -1216,14 +1110,9 @@ void cd_idle_poll(int target, const volatile int *counter) {
     uint32_t used = (uint32_t)elapsed + IDLE_MARGIN_LINES;
     uint32_t bytes = step_bytes(used, lines, 2048u);   /* interrupts wait for the end of the step */
     if (!bytes) { PV2_STAT(++pv2_idle_stats.skipped;) return; }
-    /* The step runs with interrupts masked. The BIOS card driver (StartCARD)
-     * talks to the memory card from the VBlank / SIO interrupt; one taken in
-     * the middle of a step drove the card bus inside an MMCE transaction
-     * (Silent Hill's card check failed and retried every second, rewriting
-     * the card's write-test frame 63). A VBlank during the step now waits
-     * for its end (the step is sized to end before it; the VBlank tick
-     * delays the BIOS handler the same way). Like the tick, a step never
-     * starts inside a pad or card transfer. */
+    /* Interrupts are off during a step: the BIOS card driver talks to the card from the VBlank and the SIO interrupt,
+     * and must not do so inside our transaction (Silent Hill). The step ends before the next VBlank. Like the tick,
+     * it never starts inside a pad or card transfer. */
     uint32_t sr = irq_mask();
     if (bus_taken()) { idle_irq_restore(sr); PV2_STAT(++pv2_idle_stats.skipped;) return; }
     ++pv2_idle_stats.steps; i->last_step = c;
@@ -1234,10 +1123,8 @@ void cd_idle_poll(int target, const volatile int *counter) {
     { if (pv2_read_hooks.pump) pv2_read_hooks.pump(0, bytes); if (pv2_read_hooks.done) pv2_read_hooks.done(); }
     pv2_in_step = 0;
 #else
-    /* A frame with room for less than a full poll still gets a 256-byte step:
-     * a game that reaches its VSync wait late in every frame and never polls
-     * CdReadSync made no progress at all (Killing Zone, Granstream Saga:
-     * one CdRead, then nothing). */
+    /* Room for less than a full poll still gets 256 bytes: a program that always waits late in the frame and never
+     * calls CdReadSync would get nothing (Killing Zone). */
     if (bytes < 256u) { --pv2_idle_stats.steps; PV2_STAT(++pv2_idle_stats.skipped;) idle_irq_restore(sr); return; }
     poc_cd_read_sync(bytes >= MMCE_READ_POLL_BYTES ? 1 : 0x100, 0);   /* PoC step */
 #endif
@@ -1248,10 +1135,9 @@ void cd_idle_poll(int target, const volatile int *counter) {
     i->last = end;
     idle_irq_restore(sr);
 }
-/* libcd's CdRead ends with a Pause whose completion reaches the sync
- * callback (CdlComplete, CdlDiskError after a failed read); games detect
- * the end of a read that way (Spyro: Year of the Dragon). Reported through
- * v2_sdk.c's queue once the read is over. */
+/* libcd's CdRead ends with a Pause, and the sync callback hears of its completion (CdlDiskError after a failed read).
+ * Some programs see the end of a read that way (Spyro: Year of the Dragon). Reported through v2_sdk.c's queue once
+ * the read is over. */
 extern int cd_data_sync(int mode);
 extern void pv2_sdk_queue_complete(int status);
 #ifdef PV2_DEBUG
@@ -1298,11 +1184,8 @@ static void read_hooks_arm(void) {
 #define read_hooks_arm() ((void)0)
 #endif
 int pv2_read_mode(unsigned mode);   /* v2_sdk.c */
-/* libcd's CdRead goes several calls deep and leaves its own words on the stack
- * below its caller; the hook hardly does. Soviet Strike's file search tests a
- * name on its stack before anything was written to it: with the directory name
- * of the call before still there, it looks for the directory in itself and the
- * game jumps into an overlay that was never loaded. */
+/* libcd's CdRead leaves its own words on the stack below the caller, the hook hardly any. Some programs read
+ * variables there that they never set (Soviet Strike's file search), so it is cleared. */
 static inline void stack_wipe(void) {
     uint32_t *p;
     __asm__ volatile(".set push\n.set noreorder\n"
@@ -1333,11 +1216,9 @@ int cd_read_sync(int mode, uint8_t *result) {
     pv2_read_end_check();
     return r;
 }
-/* `seen`: the ticks at the previous CdReadSync(1). The idle hook only serves a
- * read if it runs between polls: NHL Powerplay 98 polls CdReadSync(1) ~1,000
- * times per frame without reaching its VSync wait, and the hooked wait's
- * counter (a game variable) stays still while it loads, so the counter
- * test alone left every poll status-only: the read never moved. */
+/* `seen`: the ticks at the last CdReadSync(1). The idle poll only serves a read if it runs between two of them. NHL
+ * Powerplay 98 asks a thousand times a frame without reaching its VSync, and its frame counter stands still
+ * meanwhile: going by that alone, nobody read. */
 #ifdef MMCE_STREAM
 static unsigned tick_worked(void);
 #else
@@ -1362,23 +1243,17 @@ static int cd_read_sync_impl(int mode, uint8_t *result) {
 }
 
 #ifdef MMCE_STREAM
-/* ---- VBlank interrupt worker (stream variant) ----
- * A game waiting for its CD callback in a busy loop needs transfers from an
- * interrupt (real libcd delivers sectors from the CD interrupt). libetc's and
- * the BIOS's IRQ dispatch are owned and rearranged by games (NFS III replaces
- * libetc's VBlank handler; the BIOS priority chains are cut short by libetc),
- * so the entry is the CPU exception vector itself: v2_irq.S runs
- * pv2_irq_tick for every VBlank interrupt before the original handler, which
- * then sees the VBlank still pending.
- * Budget per VBlank (scanlines, root counter 1 as the idle guard): if the
- * interrupted PC sat in the same small loop at this and the previous VBlank,
- * the game spins (waits for data) and the tick may use most of the frame;
- * otherwise it transfers nothing (the idle hook and the game's polls do),
- * except one step per VBlank once no idle progress was seen for 30 VBlanks
- * (a game without a hooked VSync wait that never spins either). */
-/* own: up to four reclaimed kernel RAM ranges (start, end) from the launcher.
- * After _96_remove nothing of the BIOS runs there: a PC inside is the
- * resident (or a module's code), not the BIOS. */
+/* ---- the VBlank tick (stream variant) ----
+ *
+ * A program that waits for its CD callback in a loop needs transfers from an interrupt. Games replace libetc's and
+ * the BIOS's handlers, so the entry is the CPU's exception vector itself: v2_irq.S runs pv2_irq_tick for every VBlank
+ * before the original handler, which then still sees it pending.
+ *
+ * How much it may do, in lines: if the program was in the same small loop at this VBlank and the last one, it waits,
+ * and the tick may take most of the frame. Otherwise nothing: the idle poll and the program's own polls do it. If
+ * those made no progress for 30 VBlanks, one step a VBlank. */
+/* own: up to four ranges (start, end) of reclaimed kernel RAM, from the launcher. No BIOS code runs there after
+ * _96_remove: a PC inside is the resident or a module. */
 volatile struct pv2_irq pv2_irq;          /* all but next from the launcher */
 static inline __attribute__((always_inline)) int own_pc(uint32_t epc) {
     for (unsigned i = 0; i < PV2_IRQ_OWN; ++i)
@@ -1392,13 +1267,9 @@ static inline __attribute__((always_inline)) int cd_event_wait(void) {
     const uint32_t event = pv2_irq_save[1];
     return !(event & 0x5fff0003u) && R32(event | 0x80000000u) == 0xf0000003u;
 }
-/* Game RAM, or the resident in reclaimed kernel RAM (the game polling a
- * hook: Castlevania SotN's loader waits in CdReady/CdSync; before the
- * resident moved to kernel RAM such PCs were in game RAM). Refused: the
- * BIOS (ROM, or kernel RAM in use), which may be driving the card. Not so in a
- * ROM function that returns to the game: it has called nothing yet, and what the
- * ROM has without calls is memset, bzero and the like. They take long there: X-Men
- * vs. Street Fighter clears memory for 100 ms, and its music had a gap each time. */
+/* Was the program interrupted in game code, or in the resident in reclaimed kernel RAM? Not in the BIOS, which may be
+ * driving the card. A ROM function that returns to the program is fine: it called nothing, so it is memset or the
+ * like, which may take 100 ms (X-Men vs. Street Fighter). */
 static inline __attribute__((always_inline)) int game_code(uint32_t epc) {
     if (epc >> 19 == 0xbfc00000u >> 19) { epc = pv2_irq_save[19]; KEEP(epc); }   /* $ra */
     /* 64 KiB pieces 1 to 31, in every segment: a KUSEG-linked game runs at 0x0001xxxx-0x001fxxxx (same RAM) */
@@ -1437,10 +1308,10 @@ static inline __attribute__((always_inline)) void set_vector(uint32_t to) {
     bios_a0(0x44, 0, 0, 0);                         /* FlushCache */
     __asm__ volatile("mtc0 %0,$12\n\tnop\n\tnop" :: "r"(sr) : "memory");
 }
-/* A program that puts its own handler into the vector after CdInit keeps the four words it found there, ours, and
- * goes on to them: once our entry stands before that handler, both would call each other for ever (Jackie Chan
- * Stuntmaster, MTV Sports). So there are two entries, used in turn: v2_irq.S lets
- * the one of the time before (pv2_irq_old) through to the handler found first, pv2_irq_base. */
+/* A program that puts its own handler into the vector after CdInit goes on to the four words it found there: ours.
+ * Once our entry stands before that handler, both would call each other for ever (Jackie Chan Stuntmaster). So there
+ * are two entries, used in turn; v2_irq.S lets the older one (pv2_irq_old) through to the handler found first,
+ * pv2_irq_base. */
 #define PV2_ENTRY2 16u
 extern volatile uint32_t pv2_irq_old, pv2_irq_base;   /* v2_irq.S */
 static uint32_t vector_offset(void) {               /* 0 or PV2_ENTRY2: ours */
@@ -1450,15 +1321,9 @@ static uint32_t vector_offset(void) {               /* 0 or PV2_ENTRY2: ours */
 }
 static void irq_attach(void) {
     const uint32_t e = (uint32_t)(uintptr_t)pv2_exc_entry, op = VECTOR[1] >> 16;
-    /* only over the standard "lui k0,hi; addiu k0,k0,lo; jr k0; nop", or the
-     * same with "ori k0,k0,lo": a game that installs its own vector after
-     * CdInit (Knockout Kings 2000/2001, Tomb Raider II/III; built in code,
-     * stored with sw 0x80($zero)) is taken over again on its next CdControl,
-     * our entry continuing to its handler; otherwise the VBlank tick stops
-     * and queued CdControlF completions never reach the game (Knockout Kings
-     * waited forever for its Setloc's sync callback). Not over one that
-     * goes on to our entry, the words it found here right behind its own code
-     * (Sony's light gun library, Project: Horned Owl): it reads the beam's place first. */
+    /* Only over the usual "lui k0,hi; addiu (or ori) k0,k0,lo; jr k0; nop". A program that installs its own vector
+     * after CdInit (Knockout Kings 2000) is taken over again at its next CdControl, else the tick would stop. Not one
+     * that goes on to our entry right behind its own code (Sony's light gun library). */
     if (!pv2_irq.stack_top || (VECTOR[0] >> 16) != 0x3c1au || (op != 0x275au && op != 0x375au) ||
         VECTOR[2] != 0x03400008u || VECTOR[3]) return;
     const uint32_t old = pv2_irq_old, offset = vector_offset();
@@ -1489,13 +1354,9 @@ void cd_worker_attach(int fresh) { (void)fresh; irq_attach(); }
 #define IRQ_FRAME_MARGIN PAD_QUIET_LINES
 #endif
 #define IRQ_STEP_OVERHEAD 10u  /* POLL selection (the per-KiB average covers the rest) */
-/* While a stream is active the game expects sectors in the background (a
- * drive delivers them by DMA while the game decodes the previous data):
- * this much of every frame goes to transfers even when it does not spin.
- * A movie (cd_stream_extra_lines) needs 2.5 sectors per VBlank and only decodes
- * besides. Devil Dice's on the console, KiB/s: 160 lines 221, 170 227, 182 255 to
- * 263, 190 230 (twice), 194 249, 198 263, 202 259, 214 245 (full speed 305). Not a
- * smooth curve: measure a new value, and its neighbours. */
+/* While a stream is read, this much of every frame goes to transfers even if the program does not wait: a drive would
+ * bring the sectors by itself. The speed is not a smooth curve of it (docs/GAME_NOTES.md, Films): measure a new
+ * value, and its neighbours. */
 #ifndef IRQ_BACKGROUND_LINES
 #define IRQ_BACKGROUND_LINES 160u
 #endif
@@ -1503,34 +1364,22 @@ void cd_worker_attach(int fresh) { (void)fresh; irq_attach(); }
 #define IRQ_BURST_SPARE 24u
 #endif
 #define IRQ_SPIN_BYTES 0x40u
-/* Game callbacks run inside the tick (as libcd's ran inside its interrupt)
- * and may use Enter/ExitCriticalSection, turning CPU interrupts on again
- * while this exception is handled. A nested exception then goes straight to
- * the original handler (v2_irq.S, pv2_irq_busy), which handles that VBlank
- * as usual. I_MASK is never touched: the game may change it in a callback
- * (restoring an old mask left a timer IRQ enabled that libetc no longer
- * handled: BIOS "unresolved exception" in NFS III). */
-/* The bus is shared with controller port 1, and the BIOS / libpad / the
- * game read the controllers right after the VBlank interrupt: after its
- * transfers the tick leaves the bus quiet for PAD_QUIET_LINES before the
- * original handler runs (a BlueRetro on a real PS1 missed ~25% of polls
- * 0.2-2 ms after a transfer). Running the transfers after the original
- * handler instead is not possible: the R3000A's EPC is read-only, so the
- * handler's return cannot be redirected. */
+/* Callbacks of the program run inside the tick, as libcd's ran inside its interrupt, and may turn interrupts on. An
+ * exception nested in the tick goes straight to the original handler (v2_irq.S, pv2_irq_busy). I_MASK is never
+ * restored: the program may change it in a callback (Need for Speed III). */
+/* After its transfers the tick leaves the bus quiet for PAD_QUIET_LINES, then the original handler reads the
+ * controllers. The transfers cannot run after that handler: EPC is read-only on the R3000A, so its return cannot be
+ * redirected. */
 static unsigned irq_work(uint32_t epc, struct irq_state *s, unsigned worked);
 extern void worker_invoke_callback(pv2_cd_callback, int, uint8_t *);
-/* One VBlank, one tick. The kernel may serve another interrupt first and return
- * (a sound driver on root counter 2, 120 or 240 times a second): the VBlank is
- * still pending then and comes here again before the game ran one instruction.
- * With a second tick the counter is due again, and so on: the game stood still
- * for good (Syphon Filter 3's first movie). The same place and at most 40 lines
- * since the last tick's end tell; a tick ends earlier than that before the next
- * VBlank. A handler of the game may also open the interrupts itself and be interrupted there, before the
- * original one saw the VBlank (Jackie Chan Stuntmaster): not the same place, but right behind a mtc0 to SR. Less than a line: root counter 1 stands still. If the game lets every VBlank
- * reset that counter, the lines say the same each time (Street Fighter Alpha 3 waits in a
- * loop of three instructions): only a tick that did something is followed by a skipped one,
- * and never two in a row are. The place is the last part's of a tick that went on (irq_quiet): the game ran
- * meanwhile. With the first part's the VBlank was lost again and again (Final Fantasy VIII's films: half speed). */
+/* One tick for each VBlank. It can come here again before the program ran one instruction, if the kernel serves
+ * another interrupt first or a handler opens the interrupts itself (docs/GAME_NOTES.md, One tick for each VBlank). It
+ * is the same one if at most 40 lines have passed since the last tick's end and the place is the same, or right
+ * behind a mtc0 to SR.
+ *
+ * Only a tick that did something is followed by a skipped one, and never are two skipped in a row: in a program that
+ * resets root counter 1 at every VBlank the lines always say the same (Street Fighter Alpha 3). After a tick that
+ * went on later (irq_quiet) its last part's place counts. */
 __attribute__((noinline)) void pv2_irq_tick(uint32_t epc) {
     struct irq_state *s = &irq_state;
     KEEP(s);
@@ -1559,17 +1408,16 @@ __attribute__((noinline)) void pv2_irq_tick(uint32_t epc) {
 back:
     if (!at_vblank) pv2_quiet = 1;                             /* to the program: the original handler has nothing to do */
 }
-/* ---- the next disc (PV2_NEED_CHANGE: only a playlist has this, others pay nothing) ----
- * v2_irq.S calls pv2_change_tick instead of pv2_irq_tick then. Nobody else uses the console's own CD
- * controller, so it can tell about the lid: Getstat eight times a second, the answer is taken four VBlanks later.
- * Bit 4 is set while the lid is open, and once more after that. A lid that was closed for half a second, was open
- * and is closed for half a second again means the next disc. (Never closed: a console that is used without its lid.)
- * The program sees the open lid in the drive's status (cd_playing); what it reads still comes from the old disc. */
+/* ---- the next disc (PV2_NEED_CHANGE: playlists only) ---- v2_irq.S calls pv2_change_tick instead of pv2_irq_tick.
+ * Nobody else uses the console's CD controller, so it can tell about the lid: Getstat eight times a second, the
+ * answer is taken four VBlanks later. Bit 4 is set while the lid is open, and once more after that. Closed for half a
+ * second, open, closed for half a second: the next disc. A console that is used without its lid never changes. The
+ * program sees the open lid in the drive's status (cd_playing) and still reads the old disc. */
 enum { FS_CHANGE_DISC = 0x1b, LID_QUIET = 4, LID_PATIENCE = 120 };
 static struct { uint8_t ticks, closed, open, waited; } lid;
-/* The card mounts the disc that the pack's record names, with its patched sectors (ps1-mmce-disc.md); the views follow it, so
- * the same place in the pack then tells of the new disc. All within one interrupt, some 20 ms: nothing of the program or of
- * this resident may read meanwhile. If the card refuses, the old disc is still there. */
+/* The card mounts the disc that the pack's record names, with its patched sectors; the same place in the pack then
+ * tells of the new disc. All in one interrupt, some 20 ms: nothing may read meanwhile. If the card refuses, the old
+ * disc is still there. */
 static __attribute__((noinline)) void change_disc(void) {
     uint32_t r[3];                                  /* the start of struct pv2_disc_record */
     _Static_assert(__builtin_offsetof(struct pv2_disc_record, about) == sizeof r, "disc record");
@@ -1625,14 +1473,13 @@ void pv2_change_tick(uint32_t epc) {
     pv2_irq_tick(epc);
 }
 unsigned pv2_line_clock(void) { return irq_state.clock; }
-/* The quiet time after a stream's transfers belongs to the game: a movie's decoder needs all it can get, and the MDEC works
- * in slices of about 1.5 ms, the DMA interrupt at the end of one starts the next. So the tick returns to the game with
- * the VBlank masked, and v2_irq.S lets it through when root counter 0 has come round four times.
- * Two rounds are the time between two sectors that the program's own ready callback takes: a drive's come 6.7 ms apart,
- * and the program may look at what came in between. Soul Blade waits in a loop for so many sectors and then sets the
- * next address and count: with two sectors in one tick it was too late and waited for ever. Guardian of Darkness has one
- * buffer and copies every sector out of it, byte by byte: 14 lines, one round was too short. Then the tick goes on (more).
- * Not if the game uses that counter: a wait for a count beyond the target would never end. */
+/* The quiet time after a stream's transfers belongs to the program: a film's decoder needs all it can get. So the
+ * tick returns with the VBlank masked, and v2_irq.S lets it through when root counter 0 has come round four times
+ * (docs/DESIGN.md, The quiet time).
+ *
+ * Two rounds are the time between two sectors that the program's ready callback takes, as from a drive: the program
+ * may look at what came in between (Soul Blade). Then the tick goes on (more). Not if the program uses that counter:
+ * its wait for a count beyond the target would never end. */
 enum { WITHOUT_VBLANK = 0x11, WITH_VBLANK = 0x10 };   /* what irq_quiet changes in the interrupt mask */
 static __attribute__((noinline)) int irq_quiet(uint32_t rounds, uint32_t change) {
     uint32_t io = 0xbf801000u; KEEP(io);
@@ -1646,13 +1493,12 @@ static __attribute__((noinline)) int irq_quiet(uint32_t rounds, uint32_t change)
     R16(io + 0x74) = (uint16_t)(mask ^ change);     /* the VBlank was on: this is one */
     return 1;
 }
-/* ---- a callback that goes on in another thread (PV2_NEED_THREADS: only a program that writes the kernel's current thread) ----
- * An interrupt returns to the thread that the kernel's process block names by then. So a callback of the CD writes the program's
- * loader there, which works on the sector, and changes back (This Is Football). The kernel keeps the interrupted registers only
- * after the tick, though, and would do so in the loader's place. So v2_irq.S (pv2_thread_call) puts the old thread back
- * after every callback, and here, at the end of the tick, the interrupted registers go into the old thread's block, as the kernel does
- * it, and the new one's are what the tick returns to; the VBlank, still pending, comes again there.
- * While the new thread runs there is no next sector for the time a drive takes for one: the program would drop it. */
+/* ---- a callback that goes on in another thread (PV2_NEED_THREADS) ---- An interrupt returns to the thread that the
+ * kernel's process block names by then, and a CD callback may change it (This Is Football). The kernel keeps the
+ * interrupted registers only after the tick, in the new thread's place. So pv2_thread_call puts the old thread back
+ * after every callback. At the end of the tick the interrupted registers go into the old thread's block, and the tick
+ * returns to the new thread; the VBlank, still pending, comes again there. While that thread runs there is no next
+ * sector for the time a drive takes. */
 struct pv2_threads pv2_threads = {.tick = pv2_irq_tick};
 enum { FIRST = 3, REGISTERS = 35, KEPT = 32, SECTOR_ROUNDS = 4, STACK_AT = FIRST + 28, EPC_AT = FIRST + 31 };   /* a thread's block: state, -, $zero, $at ... $ra, EPC, HI, LO, SR */
 #define CURRENT_THREAD (*(uint32_t *volatile *volatile *)(uintptr_t)0x80000108u)
@@ -1668,10 +1514,10 @@ static __attribute__((noinline)) void thread_registers(uint32_t *from, const uin
     }
     if (from) from[EPC_AT] += gte;
 }
-/* Before and after a callback of the program (v2_irq.S). Who Wants to Be a Millionaire has one thread only and writes
- * a function of its own into its block, to go on in when the interrupt ends, with a copy of what was there: so the block holds the
- * interrupted registers first, and what it holds afterwards is what the tick returns to. A call of the kernel in the
- * callback writes the block as well; then its stack is the one we are on. */
+/* Before and after a callback of the program (v2_irq.S). A program may write where it wants to go on into its own
+ * thread's block (Who Wants to Be a Millionaire): so the block holds the interrupted registers first, and what it
+ * holds afterwards is where the tick returns to. A kernel call in the callback writes the block as well; then its
+ * stack is the one we are on. */
 void pv2_thread_before(void) {
     if (pv2_threads.kept) thread_registers(*CURRENT_THREAD, 0);
 }
@@ -1720,14 +1566,9 @@ static unsigned irq_work(uint32_t epc, struct irq_state *s, unsigned worked) {
         DEBUG_MAY_FIRE(may_fire, game_pc);
         s->file = (uint8_t)cd_stream_vblank(may_fire);
         if (may_fire) { READ_END_CHECK(); pv2_sdk_deliver(worker_invoke_callback); }
-        /* Background transfers cost the game CPU time (every byte is polled):
-         * only when the idle hook made no transfer step for two VBlanks. A game
-         * whose VSync wait gives the idle hook time gets its stream there for
-         * free (NFS III races ran at ~0.7x on hardware with 160 background
-         * lines every frame). Steps, not mere idle-hook calls, count: on
-         * hardware at 0x12 the guard can skip every step of a short wait. Not so
-         * for a movie: its player may wait in VSync too, and then had only those waits
-         * (BursTrick: 44 sectors a second of 150). */
+        /* Transfers here cost the program CPU time, so only if the idle poll made no step for two VBlanks (steps
+         * count, not calls: the guard can refuse every one in a short wait). Not so for a film, whose player may wait
+         * in VSync too and would have only those waits (BursTrick). */
         uint32_t seen = s->steps_seen, count = s->starved + 1u;
         s->steps_seen = pv2_idle_stats.steps;
         if (s->steps_seen != seen) { count = 0; KEEP(count); }
@@ -1737,21 +1578,15 @@ static unsigned irq_work(uint32_t epc, struct irq_state *s, unsigned worked) {
     } else if (worked & LATE) s->start = (uint16_t)(T1_COUNT - LATE_LINES);   /* the program may have set the counter meanwhile */
     const int spin = s->spin, file = s->file;
     const unsigned stream = cd_stream_extra_lines();    /* 1: a load through the ready callback, more: a movie */
-    /* A pending CdRead the idle hook does not serve: a drive delivers it by
-     * DMA while the game's main loop runs, and games time the read out by
-     * VBlanks (Spyro: Year of the Dragon allows sectors + 120 VBlanks and
-     * re-issues the read). The PC sample cannot tell such a loop from real
-     * work, so the read gets the spin budget (scanline-bounded). */
+    /* A CdRead that the idle poll does not serve gets the time of a waiting program: a drive would deliver it while
+     * the main loop runs, and some programs time the read out (Spyro: Year of the Dragon). */
     const int full = spin || (s->starved >= 2u && (read_remaining || file & 1));
     const int background = !full && cd_stream_busy() && (s->starved >= 2u || file & 2 || stream > 1u);
     unsigned max_steps = full ? 64u : background ? 16u : 0;
-    /* Nothing but music: there is time. A program that waits for the VBlank in a loop of its own puts its picture out right after it and
-     * draws the next one; with our 5 ms in front of that, the picture was shown before it was finished (Street Fighter EX2 Plus). So
-     * the VBlank goes to the program at once, and the work is done when root counter 0 has come round nine times. The bus is
-     * quiet at the next VBlank then, without a wait.
-     * And all work on an interlaced screen, but for films: a program that asks which field it is (GetODE) in its own VBlank handler
-     * waits for the other one if we were first, for a whole picture. Then the next VBlank is pending, and so on: Hello Kitty's Cube
-     * Frenzy and Kensei never came back from it. Four rounds are enough there. */
+    /* Nothing but music: there is time. The VBlank goes to the program at once, so that it can show its picture, and
+     * the work is done when root counter 0 has come round nine times (Street Fighter EX2 Plus). The same for all but
+     * films on an interlaced screen, with four rounds: a program that waits for the other field in its VBlank handler
+     * (GetODE) must be first (Kensei). docs/DESIGN.md, Music comes later in the picture. */
     const int idle = !max_steps || (!read_remaining && !cd_stream_busy());
     if (!idle && !(stream | worked) && file >= 4 && irq_quiet((uint32_t)file << 1, WITH_VBLANK)) {
         *(volatile uint32_t *)pv2_irq.acknowledge = 0;  /* the kernel leaves that counter's interrupt alone (v2_irq.S) */
@@ -1759,9 +1594,8 @@ static unsigned irq_work(uint32_t epc, struct irq_state *s, unsigned worked) {
     }
     DEBUG_REPORTS(epc);
     PV2_STAT(if (spin && game_pc) ++pv2_idle_stats.irq_spin;)
-    /* Interrupted inside the BIOS (ROM, or kernel RAM below the game): it may
-     * be driving the memory card over the same bus (NFS III: firstfile on
-     * "bu00:" never returned when a tick ran there). Leave the bus alone. */
+    /* Interrupted inside the BIOS: it may be driving the memory card over the same bus (Need for Speed III, firstfile
+     * on "bu00:"). Leave the bus alone. */
     if (idle || !game_pc || read_pumping || bus_taken()) return 0;
     uint16_t mode = idle_state.mode;
     if (!mode) mode = T1_MODE;
@@ -1771,22 +1605,18 @@ static unsigned irq_work(uint32_t epc, struct irq_state *s, unsigned worked) {
     else s->clock = (uint8_t)clock;
     const unsigned fill = clock;
     if (!clock && full) max_steps = 4;
-    /* Clocked: steps sized to the room left (step_bytes). A pending CdRead
-     * while the game spins or loads, or a stream while it spins, gets the
-     * frame up to a margin before the next VBlank; a starved stream in a
-     * running game gets the background budget. All budgets end at least
-     * PAD_QUIET_LINES before the next VBlank. */
+    /* Steps are sized to the room left (step_bytes). A CdRead while the program waits or loads, or a stream while it
+     * waits, gets the frame up to a margin before the next VBlank; a stream in a running program the background
+     * budget. All end PAD_QUIET_LINES before the next VBlank. */
     uint32_t frame = (GPUSTAT & (1u << 20)) ? 312u : 262u;
     uint32_t limit = full ? frame - IRQ_FRAME_MARGIN : IRQ_BACKGROUND_LINES + stream;
     _Static_assert(IRQ_BACKGROUND_LINES + 39u <= 262u - PAD_QUIET_LINES &&
                    IRQ_FRAME_MARGIN >= PAD_QUIET_LINES, "all end before the quiet time");
     const uint16_t start = s->start;
     uint32_t empty = 0, releases0 = bus_releases, most = 2048u, rounds = 0;
-    /* Bursts: one step for all the time there is (six sectors, five on NTSC).
-     * They fill the time to the limit (a slower step rarely fits twice), and
-     * the game's VBlank work then starts so late that every other VBlank is
-     * lost: leave it IRQ_BURST_SPARE lines more. A load through the ready callback gets
-     * two sectors' worth and the time between them: the game may be running meanwhile. */
+    /* Bursts: one step for all the time there is (six sectors, five on NTSC). The program's VBlank work must still
+     * end in time, so IRQ_BURST_SPARE lines more stay free. A load through the ready callback gets two sectors and
+     * the time between them: the program may be running meanwhile. */
     if (fill && pv2_burst_base) {
         most = 6u * 2048u; limit -= IRQ_BURST_SPARE;
         if (background && stream == 1u) { limit -= 26u; KEEP(limit); }
@@ -1824,19 +1654,15 @@ go_on:
         if (fill) {
             uint32_t got = delivered.bytes - got0;
             step_sample(now, got);
-            /* nothing ready (device still reading): a few cheap polls, then
-             * leave the rest of the frame to the game. A movie waits longer:
-             * each jump to its sound and back is two or three of them, and
-             * its picture came at half the speed (Need for Speed III) */
+            /* Nothing ready: a few cheap looks, then the rest of the frame is the program's. A film waits longer, as
+             * each jump to its sound and back costs two or three (docs/DESIGN.md, Patience). */
             if (!got) { ++empty; KEEP(empty); if (empty > 2u + (stream >> 3)) break; }
         }
         later = 1;
     }
     burst_end.lines = 0;
     pv2_in_step = 0;
-    /* pad quiet time (above), only after this tick selected the card: a step
-     * that only delivered a held callback or found nothing to do leaves the
-     * bus alone */
+    /* The quiet time for the controllers, only after this tick selected the card. */
     if (!(worked & LATE) && worked | rounds | (bus_releases ^ releases0)) {
         if (!rounds && stream) { rounds = 8; KEEP(rounds); }
         if (rounds) {

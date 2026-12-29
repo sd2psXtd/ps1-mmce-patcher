@@ -51,9 +51,8 @@ void placement_hex(const char *s, unsigned v);   /* serial only */
 struct file { const sio_bus_t *bus; unsigned slot; uint8_t fd; };
 struct session {
     int disc_mode; unsigned slot; uint8_t fd; uint32_t stride, offset, baud, length, pack_fd;
-    /* Disc mode only: the data track's own file (0xff: none). With a module
-     * pack the residents read game data through it, so they carry only the
-     * file read path (which the pack needs anyway). */
+    /* Disc mode only: the data track's own file (0xff: none). With a module pack the residents read the game's data
+     * through it, so they need only the file read path, which the pack needs anyway. */
     uint8_t data_fd; uint32_t data_stride, data_offset;
     const sio_bus_t *bus;
     uint32_t burst;   /* pv2_session.burst, 0: no disc bursts (probe_burst) */
@@ -182,11 +181,9 @@ struct pv2_target {
                             * `at`: 0: none may return, else pack.c puts in the place */
 };
 #define HALT_BYTES 8u
-/* High window: the low part of the game's Psy-Q stack reserve, between its
- * heap end and $sp minus the stack margin. A game whose start-up is not
- * recognised gets no window (no high fallback at all). Modules stage their
- * window copy in up to HI_STAGE bytes. The boot window also stays below the
- * launcher stack and above the launcher image while the launcher runs. */
+/* High window: the low part of the game's stack reserve, between the end of its heap and $sp less the stack margin.
+ * None if the start-up code is not recognised. Modules stage their copy of it in up to HI_STAGE bytes. For the boot
+ * EXE it also stays between the launcher image and the launcher stack. */
 #define HI_STAGE PV2_STACK_WINDOW_STAGE
 /* Modules stage reclaimed kernel RAM (0x80008000..0x80010000) before the
  * window copy. */
@@ -198,11 +195,9 @@ struct pv2_target {
  * the call retargets are left in `plan` for the guarded commit; for modules
  * they are applied to the scratch copy. Returns NULL or a refusal reason. */
 const char *patch_target(struct pv2_target *t, int mode);
-/* An image that passes the layout check but calls no libcd function: a
- * refusal for the boot EXE, while a module (a stage overlay using the boot
- * EXE's code, Jumping Flash!) needs no patch and is served unchanged. Its
- * calls into the boot EXE's replaced libcd functions land on their entry
- * jumps; own CD hardware access fails the layout check. */
+/* A program that calls no libcd function: refused as a boot EXE. A module that uses the boot EXE's code (a stage of
+ * Jumping Flash!) needs no patch and is served unchanged: its calls land on the entry jumps of the replaced
+ * functions. One that drives the CD hardware itself fails the layout check. */
 extern const char NO_LIBCD_CALLS[];
 extern const char REPACK[];        /* a module's kernel RAM is not free for the boot EXE */
 extern const char SHARE_FAILED[];
@@ -270,11 +265,9 @@ uint32_t range_and(struct pv2_range *a, uint32_t an, const struct pv2_range *b, 
 #define KERNEL_RANGES 8u   /* a BIOS's surveyed ranges, the one above its tables, room for exact cuts */
 extern struct pv2_range kernel_free[KERNEL_RANGES];   /* of the last kernel_ranges() image */
 extern uint32_t kernel_free_count, kernel_bytes;
-/* The boot EXE's free kernel RAM, once known: module residents are packed
- * before the boot EXE is read, so a module may take kernel RAM the boot EXE
- * claims (Dead or Alive: SysInitMemory 0x8000e900). On that conflict the
- * boot EXE's ranges are kept here and the modules are packed again inside
- * them (main: one repack, then the EXE is read again). */
+/* The boot EXE's free kernel RAM, once known. Modules are packed before the boot EXE is read, so one may take kernel
+ * RAM that the boot EXE uses itself (Dead or Alive). Then its ranges are kept here, and the modules are packed again
+ * inside them. */
 extern struct pv2_range boot_kfree[KERNEL_RANGES];
 extern uint32_t boot_kfree_count, boot_kfree_known;
 void parse_game_conf(const char *cnf_text);
@@ -298,9 +291,8 @@ struct pv2_redirect { uint32_t count; struct pv2_redirect_entry e[PV2_MODULES]; 
 #define MODULE_GROUP(flags) ((flags) >> 24)   /* that its sectors belong to (ps1-mmce-disc.md: guarded groups) */
 extern struct pv2_redirect redirect;
 extern uint8_t entry_module[PV2_MODULES];   /* redirect entry -> module index */
-/* boot: the boot EXE or a copy of it (a program may start it again); BOOT_PACKED: the launcher
- * has no room for the boot EXE as it is, or it lies where the launcher is, and starts it from
- * the pack as a program of the disc starts another (load_packed). */
+/* boot: the boot EXE or a copy of it (a program may start it again). BOOT_PACKED: it has no room beside the launcher,
+ * or lies where the launcher is, and is started from the pack like any other program of the disc (load_packed). */
 enum { BOOT_AGAIN = 1, BOOT_PACKED };
 struct module { uint32_t lba, size, hash, boot; };
 extern struct module modules[PV2_MODULES];
@@ -320,12 +312,10 @@ struct values {
     uint32_t at[PV2_MODULES][4];
     /* Bytes of the text from there to its end, if the sum is a CRC (header_crc); else 0. */
     uint32_t behind[PV2_MODULES][3];
-    /* RAM each analysed module may write besides kernel RAM, [start, end): from
-     * its text (or the lowest address below it that its code builds or accesses)
-     * to the top of RAM, where a Psy-Q start-up puts its BSS, heap and stack.
-     * Unrecognised start-up: all of RAM. The shared resident may also use the boot
-     * EXE's dead libcd code outside every one of these (Granstream Saga: modules
-     * load above the boot EXE and return to it). */
+    /* RAM each analysed module may write besides kernel RAM, [start, end): from its text, or the lowest address below
+     * it that its code builds or uses, to the top of RAM, where Psy-Q's start-up puts BSS, heap and stack. All of RAM
+     * if that start-up is not recognised. The shared resident may use the boot EXE's dead libcd code outside all of
+     * these (Granstream Saga). */
     struct pv2_range forbid[PV2_MODULES];
     struct pv2_range text[PV2_MODULES];   /* of every packed module */
 };

@@ -96,9 +96,8 @@ int pv2_payload_place(const struct pv2_payload *p, const uint8_t needed[PV2_MAX_
                        inside = place_key(p, best, extra_size, home) & 1u;
         uint32_t align = best < n ? p->chunks[best].align : 4u;
         if (!align || (align & (align - 1))) return -1;
-        /* Best fit: the range that leaves the least room after the item, so
-         * large gaps stay free for large items (first fit wasted them on small
-         * chunks: Spyro YotD lacked room with 81 bytes to spare in total). */
+        /* Best fit: the range that leaves the least room after the item, so that large gaps stay free for large items
+         * (Spyro: Year of the Dragon had no room with first fit). */
         uint32_t pick = range_count, pick_left = 0, pick_a = 0;
         for (r = 0; r < range_count; ++r) {
             uint32_t a = (ranges[r].start + align - 1u) & ~(align - 1u);

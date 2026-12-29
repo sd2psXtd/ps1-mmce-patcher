@@ -27,10 +27,10 @@ extern volatile uint8_t cd_playing;
 /* Eight bytes: the drive's status now (or an error), a reply for the program. to: may be 0. */
 void cd_make_status(uint8_t *to, int error);
 void cd_copy_reply(uint8_t *to, const uint8_t *from);
-/* CdStatus: what the drive said last. It says something at every sector and at the end of a read as well (Casper waits
- * for a plain 2 after CdRead), so that is the drive as it is now; the error of the last command stays until the next one.
- * Sony's function changes v0 only, and an unpacker written in assembler (The Grinch) calls it with its work in all the
- * other registers: so does this one, but for at. active: the address of a word that is not 0 while a stream is read. */
+/* CdStatus: the drive as it is now, not the reply to the last command; it reports with every sector and at the end of
+ * a read as well (Casper). The error of the last command stays until the next one. Sony's function changes v0 only,
+ * and assembler code counts on that (The Grinch): so does this one, but for at. active: the address of a word that is
+ * not 0 while a stream is read. */
 #define CD_STATUS_FUNCTION(active) \
     __attribute__((naked)) uint8_t cd_status(void) { \
         __asm__(".set push\n.set noreorder\n.set noat\n" \

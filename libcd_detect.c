@@ -1,17 +1,15 @@
 #include "libcd_detect.h"
 #include "load_word.h"
 
-/* Mirrors tools/libcd_scan.py scan_functions(); host tests require identical
- * results over the corpus. Algorithm:
- *  1. hits: every aligned address whose words match a function body under its
- *     per-word mask classes (20-bit anchor key lookup, then a 64-bit masked
- *     hash of the whole body: the tables hold no instruction words);
- *  2. placements: a hit of a body with >= ANCHOR_FIXED fixed words implies an
- *     object base for each object containing that body; the maximal run of
- *     consecutive object functions that all hit at base+offset is accepted;
- *  3. call rules: a remaining hit is accepted if each listed J/JAL lands on
- *     the unique accepted address of the named callee (iterated to fixpoint);
- *  4. each name resolves only if exactly one address was accepted for it. */
+/* The same as scan_functions() in tools/libcd_scan.py; the tests compare both over the corpus.
+ *
+ *   1. hits: every aligned address whose words match a function body under its masks (a lookup by a 20-bit key,
+ *      then a 64-bit masked hash of the whole body: the tables hold no instruction words);
+ *   2. placements: a hit of a body with >= ANCHOR_FIXED fixed words gives the place of each object file with that
+ *      body; the longest run of consecutive functions that all hit at their places is accepted;
+ *   3. call rules: another hit is accepted if each listed J/JAL lands on the only accepted address of the named
+ *      callee, again and again until nothing changes;
+ *   4. a name counts only if exactly one address was accepted for it. */
 
 struct pv2_body {   /* 20 bytes: the launcher image is tight (loader.ld) */
     uint32_t hash1, hash2;
@@ -37,9 +35,8 @@ static unsigned word_class(const struct pv2_body *b, unsigned i) {
     return (pv2_body_classes[at >> 2] >> ((at & 3u) * 2u)) & 3u;
 }
 
-/* Same hashes as gen_libcd.py body_hash. Multiplications are 32-bit; the PS1
- * MULTU is used by the compiler (no 64-bit arithmetic). hash1 takes four of
- * them per word, so it is computed only for a body whose hash2 fits. */
+/* Same hashes as body_hash in gen_libcd.py, with 32-bit multiplications (the PS1 has MULTU). hash1 takes four of them
+ * per word, so it is computed only for a body whose hash2 fits. */
 static uint32_t __attribute__((noinline)) body_hash2(const struct pv2_body *b, const uint8_t *p) {
     const uint8_t *classes = pv2_body_classes + b->class_start / 4u, *end = p + 4u * b->words;
     uint32_t h = 0x9747b28cu, shift = (b->class_start & 3u) * 2u, four = *classes;
@@ -128,13 +125,11 @@ static int __attribute__((noinline)) accept(struct pv2_libcd_workspace *ws, stru
     return 1;
 }
 
-/* Accept the contiguous run of object members around hit i (every member
- * matched in full at its exact object offset) for each object holding its
- * body. Returns 1 if anything new was accepted, -1 on overflow. */
-/* An opaque body (fixed == 0: a learned object's short function, stored as
- * name, offset and length only, families/libcd_learned.json) never hits; it
- * continues a run and is accepted only where real members of the same run
- * enclose it. */
+/* Accepts the run of object members around hit i (every member matched in full at its exact offset) for each object
+ * with its body. Returns 1 if anything new was accepted, -1 on overflow. */
+/* An opaque body (fixed == 0): a short function of a learned object, known by name, offset and length only
+ * (families/libcd_learned.json). It never hits. It continues a run and is accepted only where real members of that
+ * run enclose it. */
 static int opaque(uint16_t body) { return pv2_bodies[body].fixed == 0; }
 static int present(const struct pv2_libcd_workspace *ws, uint32_t n, uint32_t base,
                    const struct pv2_member *p) {
@@ -178,17 +173,13 @@ static void __attribute__((noinline)) tally(const struct pv2_libcd_workspace *ws
     for (i = 0; i < PV2_LIBCD_NAMES; ++i) if (out->count[i] != 1) out->address[i] = 0;
 }
 
-/* Callback setters by variable (mirrored in tools/libcd_scan.py): the
- * setters (CdSyncCallback, CdReadyCallback, CdReadCallback) are twins that
- * differ only in their variable, so placement and call rules often cannot
- * tell them apart (Psy-Q 4.6/4.7 single-function objects; Gran Turismo 2,
- * where none of the three resolves). CdInit stores the default sync, ready
- * and read callbacks in that order, which names each variable. A setter name
- * that is already resolved must write its CdInit variable. If it does not, a
- * placement run named a twin that merely follows (libetc's SetVideoMode behind
- * CdReadSync in Test Drive 6, CdSetDebug): the label is dropped. An unresolved
- * name takes the one setter hit that writes its variable, and other labels of
- * that name are dropped. */
+/* Callback setters by variable (as in tools/libcd_scan.py). CdSyncCallback, CdReadyCallback and CdReadCallback differ
+ * only in their variable, so placement and call rules often cannot tell them apart (Gran Turismo 2). CdInit stores
+ * the default sync, ready and read callbacks in that order, which names each variable.
+ *
+ * A setter's name that is resolved must write its variable; if not, a placement named a twin that merely follows, and
+ * the label is dropped (Test Drive 6). A name that is not resolved takes the one setter that writes its variable, and
+ * other labels of that name are dropped. */
 static uint32_t __attribute__((noinline)) word_at(const pv2_image *im, uint32_t a, int *ok) {
     if (a < im->base || a - im->base > im->size - 4u) { *ok = 0; return 0; }
     return load(image_at(im, a));
@@ -258,14 +249,10 @@ static void callbacks_by_cdinit(const pv2_image *im, struct pv2_libcd_workspace 
     tally(ws, out);
 }
 
-/* CdStatus by its variable. Psy-Q 4.6/4.7 split SYS.OBJ into one object per
- * function: CdStatus, CdMode and CdLastCom are then identical 4-word
- * accessors ("lui v0,hi; lbu v0,lo(v0); jr ra; nop") with no neighbours to
- * place them, so none resolves (NHL Championship 2000 polls CdStatus for the
- * motor bit after every CdRead). CdControl, CdControlF and CdControlB each
- * read CD_status, their only lbu of a global: when every resolved one of them
- * reads the same single variable, the one accessor hit reading it is
- * CdStatus. Anything else changes nothing (fail closed). */
+/* CdStatus by its variable. In Psy-Q 4.6/4.7 every function has an object of its own: CdStatus, CdMode and CdLastCom
+ * are the same four words ("lui v0,hi; lbu v0,lo(v0); jr ra; nop") with no neighbours to place them (NHL Championship
+ * 2000). CdControl, CdControlF and CdControlB each read CD_status, their only lbu of a global: if all that are
+ * resolved read the same single variable, the one accessor that reads it is CdStatus. Otherwise nothing changes. */
 static uint32_t __attribute__((noinline)) accessor_var(const pv2_image *im, uint32_t a) {
     int ok = 1;
     const uint32_t w0 = word_at(im, a, &ok), w1 = word_at(im, a + 4u, &ok), w2 = word_at(im, a + 8u, &ok);
@@ -274,9 +261,8 @@ static uint32_t __attribute__((noinline)) accessor_var(const pv2_image *im, uint
     else if (w1 >> 16 != 0x9042u || w2 != 0x03e00008u || word_at(im, a + 12u, &ok)) return 0;
     return ok && w0 >> 16 == 0x3c02u ? ((w0 & 0xffffu) << 16) + (uint32_t)(int32_t)(int16_t)(low & 0xffffu) : 0;
 }
-/* The single global the only accepted function of a name reads with lbu (op
- * 0x24) or writes with sb from s0-s7 (op 0x28), its lui within 8 words
- * before; 0 if none, 1 if several. */
+/* The single global that the only accepted function of a name reads with lbu (op 0x24) or writes with sb from s0-s7
+ * (op 0x28), its lui within 8 words before; 0 if none, 1 if several. */
 static uint32_t __attribute__((noinline)) body_var(const pv2_image *im, const struct pv2_libcd_workspace *ws,
                                                    uint32_t n, const struct pv2_libcd_result *out, uint16_t name,
                                                    uint32_t op) {
@@ -331,11 +317,9 @@ static void status_by_control(const pv2_image *im, struct pv2_libcd_workspace *w
     }
     if (!var || (hit = accessor_of(im, ws, n, PV2_LIBCD_CdStatus, var)) == n) return;
     pick = ws->hits[hit].address;
-    /* A placement run labels these twins by position. Psy-Q 4.6/4.7 links
-     * only the accessors it uses, in SYS.OBJ order, so a run of the 4.1-4.4
-     * SYS.OBJ layout that lacks CdStatus labels CdStatus as CdMode (Soul
-     * Reaver). Contradicted here, every positional CdMode / CdLastCom label
-     * on an accessor is unproven: drop them all (unresolved, not hooked). */
+    /* A placement labels these twins by position. Psy-Q 4.6/4.7 links only those a program uses, in the order of
+     * SYS.OBJ, so a run without CdStatus labels CdStatus as CdMode (Soul Reaver). Once that is contradicted here, no
+     * CdMode or CdLastCom by position is proven: all are dropped. */
     for (i = 0; i < out->accepted_count; ++i)
         if (ws->accepted[i].address == pick && ws->accepted[i].name != PV2_LIBCD_CdStatus) {
             for (k = 0; k < out->accepted_count; ++k)
@@ -355,14 +339,11 @@ static void status_by_control(const pv2_image *im, struct pv2_libcd_workspace *w
     tally(ws, out);
 }
 
-/* CdLastCom, CdMode and CdLastPos by their variables. The first two are the
- * same accessor as CdStatus, the third returns an address ("lui v0,hi; jr ra;
- * addiu v0,v0,lo"): linked one by one (Psy-Q 4.6/4.7) no neighbour
- * places them, and the game then reads libcd's own copy, which nobody writes
- * any more (Tenchu 2 waits for its music until CdLastCom says GetlocP). CD_cw
- * stores the command it sends from a saved register: its only such byte store
- * to a variable, CD_com. CD_pos is 12 behind CD_status and, where CD_com is 17
- * behind it, CD_mode 16 (every library of the corpus). */
+/* CdLastCom, CdMode and CdLastPos by their variables. The first two are the same accessor as CdStatus, the third
+ * returns an address ("lui v0,hi; jr ra; addiu v0,v0,lo"). Not found, the game would read libcd's own copy, which
+ * nobody writes any more (Tenchu 2). CD_cw stores the command it sends from a saved register, its only such byte
+ * store to a variable: CD_com. CD_pos is 12 behind CD_status and, where CD_com is 17 behind it, CD_mode 16 (every
+ * library of the corpus). */
 static void accessors_by_command(const pv2_image *im, struct pv2_libcd_workspace *ws, uint32_t n,
                                  struct pv2_libcd_result *out) {
     static const uint16_t names[3] = {PV2_LIBCD_CdLastPos, PV2_LIBCD_CdMode, PV2_LIBCD_CdLastCom};
@@ -379,14 +360,13 @@ static void accessors_by_command(const pv2_image *im, struct pv2_libcd_workspace
     }
 }
 
-/* CdDataCallback(f) is DMACallback(3, f), in Psy-Q 4.6/4.7 an object of its own,
- * in the oldest libraries a part of libetc, and libds has the same function as
- * DsDataCallback: nothing places them. Found by what it does: addiu sp,sp,-24;
- * sw ra,16(sp); move a1,a0; jal DMACallback; li a0,3 (addiu or ori). DMACallback
- * is the second entry of libetc's table (lui v0; lw v0,..(v0); addiu sp,sp,-24;
- * sw ra,16(sp); lw v0,4(v0)). Every copy counts. In a part of the boot program with a film player libetc is not there to be
- * looked at (2002 FIFA World Cup).
- * After the conflict check: a second copy must not spoil the rules above. */
+/* CdDataCallback(f) is DMACallback(3, f): an object of its own, in the oldest libraries a part of libetc, and libds
+ * has the same as DsDataCallback, so nothing places it. Found by what it does: addiu sp,sp,-24; sw ra,16(sp); move
+ * a1,a0; jal DMACallback; li a0,3 (addiu or ori). DMACallback is the second entry of libetc's table: lui v0; lw
+ * v0,..(v0); addiu sp,sp,-24; sw ra,16(sp); lw v0,4(v0).
+ *
+ * Every copy counts. A part of the boot program has no libetc to look at (2002 FIFA World Cup). After the conflict
+ * check: a second copy must not spoil the rules above. */
 static int data_callbacks(const pv2_image *im, struct pv2_libcd_workspace *ws, struct pv2_libcd_result *out) {
     uint32_t *count = &out->count[PV2_LIBCD_CdDataCallback], *address = &out->address[PV2_LIBCD_CdDataCallback];
     const uint32_t words = image_stored(im) / 4u;
@@ -408,9 +388,8 @@ static int data_callbacks(const pv2_image *im, struct pv2_libcd_workspace *ws, s
     return 0;
 }
 
-/* Step 3: accept a remaining hit when every J/JAL listed in its call rules
- * lands on the unique accepted address of the named callee, to a fixpoint.
- * Returns -1 on overflow. */
+/* Step 3: accepts another hit if every J/JAL listed in its call rules lands on the only accepted address of the named
+ * callee, until nothing changes. Returns -1 on overflow. */
 static int call_rules(const pv2_image *image, struct pv2_libcd_workspace *ws, uint32_t n,
                       struct pv2_libcd_result *out) {
     uint32_t i;
@@ -435,12 +414,9 @@ static int call_rules(const pv2_image *image, struct pv2_libcd_workspace *ws, ui
                 if (!accept(ws, out, b->name, ws->hits[i].address, b->words)) {
                     return -1;
                 }
-                /* A body confirmed by its calls and found in only one
-                 * object places its object neighbours like an anchor (Psy-Q
-                 * 4.1-4.7 EVENT.OBJ: CdInit and its default callbacks, all
-                 * below the anchor size). Bodies shared by several objects
-                 * (the identical callback setters) would label twins by
-                 * position. */
+                /* A body that its calls confirm and that is in only one object places its neighbours like an anchor
+                 * (EVENT.OBJ of Psy-Q 4.1-4.7: CdInit and its default callbacks, all too short for one). One that is
+                 * in several objects would label twins by position. */
                 if (pv2_body_first[ws->hits[i].body + 1u] - pv2_body_first[ws->hits[i].body] == 1 && place_runs(ws, out, n, i) < 0) {
                     return -1;
                 }
@@ -456,12 +432,10 @@ static int calls_to(const pv2_image *image, uint32_t a, uint32_t offset, uint32_
     const uint32_t pc = a + offset, w = load(image_at(image, pc));
     return (w >> 26 == 2u || w >> 26 == 3u) && (((pc + 4u) & 0xf0000000u) | ((w & 0x03ffffffu) << 2)) == to;
 }
-/* Step 3d: an opaque member at either end of a learned object cannot be
- * enclosed. It is accepted at its offset from the nearest member with a body,
- * if that one is accepted, and either every call rule of the opaque body holds
- * (its JALs land on the uniquely resolved callees: a CdReset whose one call is
- * CD_init) or, where it calls nothing, a known body's rule names it and calls
- * just there (CdInit calls CdReadCallback and CdReadMode). */
+/* Step 3d: nothing encloses an opaque member at either end of a learned object. It is accepted at its offset from the
+ * nearest member with a body, if that one is accepted, and either every call rule of the opaque body holds (a CdReset
+ * whose one call is CD_init) or, if it calls nothing, a known body's rule names it and calls just there (CdInit calls
+ * CdReadCallback). */
 static int opaque_edges(const pv2_image *image, struct pv2_libcd_workspace *ws, uint32_t n,
                         struct pv2_libcd_result *out) {
     uint32_t o, i, r, k;
@@ -501,14 +475,12 @@ static int opaque_edges(const pv2_image *image, struct pv2_libcd_workspace *ws, 
 
 /* 20-bit anchor key, identical to families/gen_libcd.py anchor_key(). */
 static uint32_t anchor_key(uint32_t w) { return (w * 0x9E3779B1u) >> 12; }
-/* The filter has two bits per anchor key, its lower 13 bits and its upper 13:
- * a word whose key lacks one is no anchor, which spares the binary search over
- * the anchor table for nearly every word of the image. Speed only. */
+/* Two bits per anchor key, its lower 13 bits and its upper 13: a word whose key lacks one is no anchor, which spares
+ * the search in the anchor table for nearly every word of the program. Speed only. */
 #define FILTER_WORDS (PV2_LIBCD_FILTER_BITS / 32u)
 static int filtered(const uint32_t *filter, uint32_t bit) { return (filter[(bit >> 5) & (FILTER_WORDS - 1u)] >> (bit & 31u)) & 1u; }
-/* The next word from p on whose key passes the filter. This loop sees every
- * word of the program: on the PS1 one word is looked up while the next one is
- * multiplied (21 cycles a word instead of 36; reads two words past stop). */
+/* The next word from p on whose key passes the filter. This loop sees every word of the program: one is looked up
+ * while the next is multiplied (21 cycles a word instead of 36; reads two words past stop). */
 static const uint8_t *__attribute__((noinline)) next_anchor(const uint8_t *p, const uint8_t *stop, const uint32_t *filter) {
     for (; p < stop; p += 4) {
 #ifdef __mips__

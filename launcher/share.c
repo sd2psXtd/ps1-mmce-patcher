@@ -1,15 +1,11 @@
-/* The boot EXE's resident serving modules.
- * A module whose resident does not fit its own dead libcd code needs kernel
- * RAM or the high window, which only the module starter brings, and it must
- * not return. Such a module instead calls the boot EXE's resident, placed in
- * reclaimed kernel RAM that no module addresses and in the boot's dead libcd
- * code outside every module's memory (module_forbid): each libcd call goes
- * through a trampoline in the module's own
- * dead libcd code, which stores the module's libetc ResetCallback (the
- * resident's only per-image value; its CdInit clears the callbacks) and jumps
- * to the boot hook. The trampolines depend on the boot placement, so they are
- * written into the pack after it, on every launch where they differ. A boot
- * placement that cannot hold the shared resident repacks without sharing. */
+/* Modules that use the boot EXE's resident.
+ *
+ * A module whose resident does not fit into its own dead libcd code needs RAM that only the module starter brings,
+ * and cannot always return. Such a module may call the boot EXE's resident instead, which then lies in kernel RAM
+ * that no module uses and in the boot EXE's dead libcd code outside every module's memory (module_forbid). Each libcd
+ * call goes through a trampoline in the module's own dead libcd code. The trampolines depend on the place of that
+ * resident, so they are written into the pack after it, at every start where they differ. If the shared resident
+ * finds no place, everything is packed again without sharing. */
 #include "launcher.h"
 struct shared_module shared[SHARED_MODULES], share_tmp;
 uint32_t shared_count;
@@ -23,24 +19,23 @@ int share_off;
 int boot_again;
 const char SHARE_FAILED[] = "SHARED RESIDENT DOES NOT FIT";
 
-/* ---- shared boot resident: module side ----
- * Trampoline k (7 words) for name names[k], then the idle trampoline (2 words):
+/* ---- a module's side ---- Trampoline k (7 words) for names[k], then the one of the idle poll (2 words):
+ *
  *   lui t0,hi(cb); addiu t0,t0,lo(cb); lui t1,hi(&reset_callback); sw t0,lo(..)(t1)
  *   lui t1,hi(&mmce_game_gp); j hook; sw gp,lo(..)(t1)
  *   j idle_thunk; nop     (no thunk: jr ra; lw v0,16(sp), the replaced pair itself)
- * The caller's image thus sets the resident's per-image values on every call:
- * its libetc ResetCallback (CdInit) and its gp (the stream variant calls game
- * callbacks from the VBlank worker with it). The boot EXE gets the same
- * trampolines (in the resident's extra block), so a module that returns to it
- * (Exec overlay: Bushido Blade 2's movie player) does not leave its values.
- * Written as placeholders here (jr ra; move v0,zero / the replaced pair) and
- * filled in after the boot placement (share_fixup). t0/t1 are caller-saved at
- * every call site and libcd entry; the idle trampoline keeps every register
- * and ra (the thunk reads the caller's code at ra).
  *
- * An image that sets its callback variables itself (own_callbacks: libds; Star Wars Episode I, the boot EXE and its film player)
- * has the resident use them: it reads them where pv2_sdk and cd_stream_config say. Trampoline k is
+ * So every call sets what the resident needs to know of the calling program: its libetc ResetCallback (for CdInit)
+ * and its $gp (for its callbacks from the VBlank tick). The boot EXE has the same trampolines in the resident's extra
+ * block, else a module that returns would leave its values behind. They are placeholders here (jr ra; move v0,zero,
+ * or the replaced pair) and are filled in after the boot EXE's placement (share_fixup). t0 and t1 are free at every
+ * call; the idle trampoline keeps every register and ra, as the thunk reads the caller's code there.
+ *
+ * A program that sets its callback variables itself (own_callbacks: libds; Star Wars Episode I) has the resident use
+ * them: it reads them where pv2_sdk and cd_stream_config say. Trampoline k is
+ *
  *   lui at,hi(hook); j common; ori at,at,lo(hook)
+ *
  * then, and `common`, behind them all, a guard (patch.c, plan_guard) that sets these addresses too before the call. */
 uint32_t share_slot(const struct shared_module *s, uint16_t name) {
     for (uint32_t k = 0; k < s->count; ++k) if (s->names[k] == name) return k;
@@ -140,11 +135,9 @@ static int add_name(uint16_t *names, uint32_t *n, uint16_t name) {
     names[(*n)++] = name;
     return 1;
 }
-/* The boot placement carries the hooks of every shared module too: the variant
- * that serves them all, their names joined to the called ones (never dropped
- * as uncalled), and only kernel RAM that is free for the boot EXE and every
- * module, clear of the kernel pieces of LoadExec-only modules. *idle: one of
- * them needs the idle thunk. */
+/* The boot EXE's resident for every shared module too: the variant that serves them all, their names joined to the
+ * called ones (never dropped as uncalled), and only kernel RAM that is free for all of them, clear of the pieces of
+ * modules that are started by LoadExec only. *idle: one of them needs the idle thunk. */
 const char *share_hooks(const struct pv2_image_facts *f, struct placement *p, int *idle) {
     for (uint32_t i = 0; i < redirect.count && i < SHARED_MODULES; ++i)   /* all of a kind: who sets no addresses would leave another's */
         if (shared[i].count && !shared[i].slots != !f->own_callbacks) return SHARE_FAILED;

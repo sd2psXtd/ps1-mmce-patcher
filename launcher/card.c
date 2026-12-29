@@ -20,13 +20,10 @@ EARLY int file_size(struct file *f, uint32_t *size) {
 int close_file(struct file *f) {
     uint8_t r = 0xff; return mmce_fs_close_file(f->bus, f->slot, f->fd, &r) || r ? -1 : 0;
 }
-/* Payload bytes are not part of the launcher image: PV2PAYLD.BIN (payload/
- * build.py) sits at the root of the card holding the CUE (the MMCE Suite
- * keeps it there). Each of its parts (the payload variants, the module starter) is read when it is
- * needed first, compared with the sums of this build, and stays below the pack's buffers, so that
- * a resident costs no card access. A program that needs that room (take_payload_room) takes it, and
- * from then on the chunks come from the file, straight to their places; so they do if the copy in
- * RAM is not what it was. */
+/* The payload is not part of the launcher: PV2PAYLD.BIN (payload/build.py) lies in the card's top folder. Each of its
+ * parts (the variants, the module starter) is read when it is needed first, compared with the sums of this build, and
+ * stays below the pack's buffers, so installing a resident costs no card access. A program that needs that room takes
+ * it (take_payload_room); from then on, or if the copy in RAM is damaged, the chunks come from the file. */
 const char payload_name[] = "PV2PAYLD.BIN";
 static const sio_bus_t *payload_bus;
 static unsigned payload_slot;

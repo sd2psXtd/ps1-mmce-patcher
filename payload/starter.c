@@ -1,36 +1,26 @@
 /* SPDX-License-Identifier: MIT
  *
- * Module starter. A module whose resident does not fit its own text has
- * segments (kernel RAM, its stack window) that a CdRead of its file does not
- * bring. This small program brings them. It is position independent, runs on the
- * stack and has three entries:
+ * Module starter: brings the parts of a module's resident that lie outside its text (segments), which a CdRead of its
+ * file does not. Position independent, runs on the stack, three entries:
  *
- *   first entry     the game loaded the module and jumped to it. The module's first
- *                   two words jump here, to a copy somewhere in the module's text.
- *                   It copies itself onto the stack. What it covers in the text is one
- *                   more segment. The segments are read, the two words put back,
- *                   and the module starts.
- *   by name         the LoadExec replacement (mmce_pipe.c pv2_load_exec) reads
- *                   a copy onto the stack: also the rest of the text (where the
- *                   caller's own resident is, or all from a failed read on), and
- *                   what BIOS Exec does.
+ *   first entry     the program loaded the module and jumped to it. The module's first two words jump here, to a
+ *                   copy in its text. It copies itself onto the stack, reads the segments (what it covered in the
+ *                   text is one more), puts the two words back and starts the module.
+ *   by name         LoadExec (mmce_pipe.c, pv2_load_exec) reads a copy onto the stack: also the rest of the text
+ *                   and what BIOS Exec does.
  *   return          the module returned (v2_back.S reads a copy onto the stack).
  *
- * Everything is read from the card with READ_AT in pieces of 256 bytes, every byte
- * acknowledged, at the rate the launcher measured; a failed piece is asked
- * for again, slower. The exception vector is the one the launcher found (no
- * resident's VBlank hook survives; the module hooks it again in CdInit).
+ * Everything is read with READ_AT in pieces of 256 bytes, every byte acknowledged, at the rate the launcher measured;
+ * a failed piece is asked for again, slower. The exception vector is the one the launcher found: the module hooks it
+ * again in CdInit.
  *
- * The segments may replace the resident of the program that loaded the module. The
- * pieces of the boot EXE's and of the modules' that start programs are in the pack,
- * those outside the program's own text (code only, the data is in the text). A
- * module may return if such a resident is found at the start, by the sum over
- * those places (a loader's, which has its data there too, by its config alone): they are read again, and the exception vector and the jump at the
- * module's entry come back. If none is, the module's return address is a halt loop.
+ * The segments may replace the resident of the program that loaded the module. A module may return if that resident
+ * is known: it is recognised at the start by the sum over its pieces outside the program's text (a loader's by its
+ * config alone). The pack has those pieces; they are read again, and the exception vector and the jump at the
+ * module's entry come back. Otherwise the module's return address is a halt loop.
  *
- * Built alone (payload/build.py build_starter: absolute jumps become branches,
- * any other address of its own stops the build).
- */
+ * Built alone (payload/build.py, build_starter): absolute jumps become branches, any other address of its own stops
+ * the build. */
 #include <stdint.h>
 #include "starter.h"
 

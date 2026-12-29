@@ -69,11 +69,8 @@ int pv2_crt0_analyse(const pv2_image *im, uint32_t entry, struct pv2_crt0 *out) 
             if ((heap >> 29) != 4u || (sp >> 29) != 4u) return -1;                  /* KSEG0 */
             if (heap > sp || len > sp - heap || sp > 0x80800000u || sp < 0x80010000u) return -1;
             uint32_t reserve = sp - (heap + len);
-            /* A _ramsize of 8 MiB (dev-kit link) puts $sp in a mirror of the
-             * 2 MiB RAM, and the heap the game hands to InitHeap runs linearly
-             * past the end of physical RAM: as it fills, it overwrites the
-             * top of RAM (MediEvil: InitHeap(0x801d4fdc, 0x623020); Breath of
-             * Fire III). Nothing above the heap is reserved: no window. */
+            /* A _ramsize of 8 MiB (development kit) puts $sp into a mirror of the 2 MiB of RAM, and the heap runs on
+             * over the end of the real RAM (MediEvil). Nothing above the heap is reserved: no window. */
             if (sp > 0x80200000u) return -1;
             if (reserve > sp - 0x80010000u || sp - reserve <= heap) return -1;
             out->heap_base = heap; out->heap_end = sp - reserve; out->sp = sp;
@@ -120,9 +117,10 @@ uint32_t pv2_high_refs(const uint8_t *text, uint32_t size, uint32_t lo, uint32_t
     return found;
 }
 
-/* A buffer handed on as address and size, from below lo to above it: f(address, size) with the pair in neighbouring arguments
- * (Metal Gear Solid keeps speech at 0x801e7800, 0x18000 bytes, through its stack reserve). Follows up to 16 words from each lui that
- * may start such an address to the call; a branch that takes the lui along is followed both ways. Returns the address, 0 if none. */
+/* A buffer handed on as address and size, from below lo to above it: f(address, size) in neighbouring arguments
+ * (Metal Gear Solid: 0x18000 bytes at 0x801e7800, through its stack reserve). Follows up to 16 words from each lui
+ * that may start such an address to the call; a branch that takes the lui along is followed both ways. Returns the
+ * address, 0 if none. */
 static uint32_t high_buffer(const uint8_t *text, uint32_t words, uint32_t from, uint32_t lo, uint32_t sp) {
     for (uint32_t i = 0; (i = next_lui(text, i, words, from, lo)) < words; ++i) {
         const uint32_t before = i ? load(text + 4u * i - 4u) : 0;

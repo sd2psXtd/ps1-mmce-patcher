@@ -10,11 +10,9 @@ enum { PIECE = 256, PIECES = 2048 / PIECE, ROUNDS = 8, SEED = 0x31425344,
 struct source { const sio_bus_t *bus; unsigned slot; uint8_t disc; uint16_t reload; unsigned way, piece, format; };   /* format: 0 DATA, 1 RAW_NOSYNC (one piece only) */
 int burst_rx(uint32_t *data, uint32_t bytes, uint32_t seed, unsigned speed);
 
-/* `count` sectors from `lba`, the first one from piece `at` on, in one request; 0: one piece.
- * Returns the pieces received, 0 if the device is busy, -1 after an error, or
- * NO_BURSTS: this device or console cannot do it at any rate. With `bad` it
- * counts pieces with wrong sums there and goes on, without it ends before one
- * (-1 if it is the first). */
+/* `count` sectors from `lba`, the first one from piece `at` on, in one request; 0: one piece. Returns the pieces
+ * received, 0 if the device is busy, -1 after an error, NO_BURSTS if it cannot be done at any rate. With `bad` pieces
+ * with wrong sums are counted there and it goes on; without, it ends before one (-1 if it is the first). */
 static int read_pieces(const struct source *s, uint32_t lba, unsigned at, unsigned count, uint8_t *to, unsigned *bad) {
     const sio_bus_t *bus = s->bus;
     /* a5: short /ACK delay, up to reload 0x20 (begin_transaction) */
@@ -56,8 +54,8 @@ out:
 }
 
 /* A rate goes on the list with the clock mode that lost the fewest pieces, if that is no more than one of sixteen:
- * the payload copes with more, and the best rate must not be lost for the whole game to one piece. The first one
- * found is what the game will use, so it is tried longer; the others are a reserve. */
+ * the payload copes with more, and one piece must not cost the best rate for the whole game. The first one found is
+ * what the game will use, so it is tried longer; the others are a reserve. */
 uint32_t probe_burst(const sio_bus_t *bus, unsigned slot, uint8_t disc, uint32_t lba, uint16_t reload,
                      const uint8_t *reference, uint8_t *sample, uint16_t ladder[BURST_LADDER]) {
     static const uint8_t modes[2][6] = {{0, 8, 12, 13, 14, 15}, {8, 0, 12, 13, 14, 15}};

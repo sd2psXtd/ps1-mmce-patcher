@@ -219,65 +219,8 @@ of the pieces failed. So `burst_pieces` takes the enable bits of all DMA channel
 the last piece; the transfers wait and go on. Now two pieces in 25,000 fail there. (Before, a pause after each byte
 avoided the fault at a quarter of the speed.)
 
-**Behaviour of the drive that games depend on**
-
-- **Every command succeeds**, also one the resident has nothing to do for (`CdlStandby`, `CdlGetparam`, `CdlReset`, ...:
-  `control_impl`). Games repeat a refused command for ever: Ape Escape and Kurushi do it with Standby, Grandia hung with
-  Getparam before its first read. Getparam gives back the mode and the filter that were set.
-- One interrupt step per VBlank. A second one in the same VBlank can keep a game from ever leaving its interrupt.
-- `CdlGetlocL` answers in every mode, also for audio sectors: games watch it for the end of a clip.
-- `CdInit` clears a piece of the stack below it, as Sony's code does by accident. Some games read variables there that they
-  never set.
-- `CdlSetloc` to the place where the drive already begins to read stops nothing. Army Men 3D begins that read in the callback that
-  its Setloc waited for.
-- `ResetCallback` is recognised by the shape of libetc's function table, because the resident must survive it.
-- **EPC cannot be written** on the PS1's CPU: `mtc0` to it does nothing (PCSX-Redux allowed it in its interpreter). If a
-  callback inside our VBlank step makes a kernel call, that exception overwrites EPC, and the kernel's own handler
-  would then return into our step. So `v2_irq.S` returns to the game itself, one instruction further if that is a GTE
-  command, as the BIOS does. The VBlank is still pending, comes again at once with the right EPC and then goes to the
-  original handler (`pv2_irq_busy = 2`).
-
-- **The BIOS reads and writes a memory card's sector in its VBlank handler.** It needs 9 ms and must be done before the next VBlank, when the
-  program looks at the pads; behind a step of ours there was not enough time left (Need for Speed III: "save failed" while the music played). `pv2_bus_taken`
-  (`payload/v2_idle.S`) looks at the BIOS's state of both cards and starts no transfer while one has a sector to read or to write. `card_state()`
-  (`launcher/kernel_ram.c`) finds the address of that state in the console's kernel.
-- **A CD callback may change the kernel thread** (This Is Football): the step then returns to the thread that is current now, not to the one it
-  came from.
-- **Registers of a callback.** Programs written in assembler, and those that set the library's callback variables themselves, count on more
-  registers than C code may. `v2_irq.S` keeps all of them, `$k1` too (NFL Blitz).
-- **The first word of RAM is 3** on a console. Dead or Alive reads through a null pointer and needs it.
-- **The BIOS leaves values in the registers** when it starts a program (`hi_copy.S` sets the same ones). CyberSpeed stores through `$s1` without setting it.
-- **A slow command ends later.** `CdControl` returns when the drive has understood; the end of Stop, Pause, Init and a seek is an interrupt of its own. Some
-  programs set the callback for it only after the call (Tilt!). So the resident keeps that end (`complete_deferred` in `v2_sdk.c`) and reports it in the next VBlank, in
-  the VSync poll, or before the program's next command. `CdSync` reports it as well: after it nothing may be outstanding, for the program may set another
-  callback next (Wing Commander IV).
-- **`CdInit` leaves the drive in mode 0x20**, sectors of 2340 bytes. This Is Football 2 reads that way without a Setmode.
-- **`CdRead` of the libraries up to about 1996 sets just the mode it is asked for**, later ones add 0x20, and it stays so. The program may read on with it
-  (Off-World Interceptor Extreme). `plain_read_mode` in `image_facts.c` tells them apart.
-- **`$s7` in a callback is the one of `CdInit`.** Some programs keep one address there for ever (Novastorm: 0x1f800000, and its CD callback stops if it
-  is anything else; Mortal Kombat 4). `cd_init` notes it, `worker_invoke_callback` sets it.
-- **A disc needs time to turn.** The first sector comes 0.24 s after `CdInit`, not at once: Novastorm still uses what its boot program left in the
-  buffer it reads to (`cd_stream_reset`, `first_sector()` in `tests/test_stream.c`).
-- **A read that is only started brings nothing before the program's next look.** Beast Wars: Transmetals starts it with `CdControlF`, and then its main
-  loop writes "reading" into the variable where its ready callback has written "done". From a drive the first sector takes longer than a picture. So after
-  `CdControlF` with a sync callback the first sector waits for the second VBlank (`cd_stream_late`, `begun_only()` in `tests/test_stream.c`).
-- **`CdStatus` is the drive as it is now**, not the reply to the last command: the drive reports with every sector and at the end of a read. Casper waits
-  for a plain 2 after `CdRead`.
-- **`CdSync(1)` right after a command nobody waited for says "busy" once**, and the completion still comes afterwards. Speed Racer starts its music when the drive
-  becomes free, World Cup 98 sets the callback when it hears "busy".
-- **`CD_flush` keeps a completion that waits**, but another command after the flush drops it (Resident Evil 2 and Street Skater, both with libds).
-- **A command before the next one has been reported**: libds sends its next read as the answer to a Pause, so that Pause must be over by then (Sword of Camelot).
-- **`CdlSetloc`** to a time before 00:02:00 is right (it means sector 0), a time that is none is an error. A command of `CdControl` with a position is a Setloc
-  first, and no callback hears of that one.
-- **`CdlGetlocL`** has a header to tell after a Pause and after `SeekL`, which reads sectors to find its place, but not after a Setloc alone (Math on the Move, Star Ixiom).
-- **`CdRead` of 0 sectors** moves the drive there and is over with the first sector, which it does not store (Hello Kitty's Cube Frenzy).
-- **`CdSearchFile` copies its result even to address 0**, and `CdPosToInt` reads from there (The Hive).
-- **The same VBlank can come to our step up to six times**, if the program's handlers serve another interrupt first (Dance Dance Revolution). It counts once:
-  the program's own VBlank count tells.
-- **A program's VBlank count may stand still for ever**: NFL GameDay (Europe) loads its main program over the handler that counted, and each `VSync` ends by its timeout.
-  Then `cd_idle_poll` goes by its own clock.
-- **A thread's block may be written by a callback** (Who Wants to Be a Millionaire puts a function of its own there, to go on in after the interrupt). So
-  `pv2_thread_work` stores the interrupted registers there first and returns to what it holds afterwards.
+Games depend on much that the drive and the library do without saying so: every command succeeds, a completion comes after the call, the first sector takes a while.
+[GAME_NOTES.md](GAME_NOTES.md#how-the-drive-behaves) lists those rules with the games that showed them.
 
 **Streams** (`payload/v2_stream.c`). About half of all games load through a ready callback that calls `CdGetSector`.
 What it gets depends on the callback:
@@ -706,6 +649,7 @@ below 0x801fff00, and Cheesy goes through a list there that only ends at such a 
 
 ## Rules for changes
 
+- **A comment says the rule and gives one example game.** What was seen, and with which other games, goes into [GAME_NOTES.md](GAME_NOTES.md) or this document.
 - Every build is checked for instructions the PS1 does not have and for load delays, also across branches
   (`tools/verify_isa.py`). The payload build lets LLVM fill more branch delay slots than it does by default. That
   can create a load delay fault, which `load_delays` in `payload/build.py` repairs with a `nop`.
@@ -725,5 +669,5 @@ below 0x801fff00, and Cheesy goes through a list there that only ends at such a 
 - Test with whole games, not only with starts: 20 real faults showed only in runs of whole discs. Compare with an unpatched run before looking for a fault here:
   Tekken 2 and Parasite Eve II also stop without the patch in PCSX-Redux.
 - A test with random input proves little about one game: before looking for a fault, run it again with other input (`Resident Evil`, `Omega Boost` and six more only looked dark).
-- The launcher has less than 1 KB left (`launcher/build.py` prints its end; the limit is 0x801f0c00). Large buffers that are needed only for a
+- The launcher has little more than 1 KB left (`launcher/build.py` prints its end; the limit is 0x801f0c00). Large buffers that are needed only for a
   moment belong into the ranges above, not into `.bss`.

@@ -1,12 +1,9 @@
 /* MMCE Game Patcher: launcher.
  *
- * Adapted from the Crash 2 proof-of-concept launcher: same MMCE boot, calibration,
- * disc image (.mmcd), SYSTEM.CNF handling and hand-off. Instead of a per-SHA target
- * table, the PS1 itself detects Psy-Q libcd in the loaded original EXE,
- * decides the hook set and resident location, relocates the shared MMCE
- * payload, retargets every live direct call and commits under guard.
- * Anything unsupported stops before the game runs.
- */
+ * Mounts the disc image (.mmcd), reads SYSTEM.CNF, finds the fastest rate, has the modules and the boot EXE patched
+ * and starts the game. The PS1 itself finds Psy-Q's libcd in the program, decides what is hooked and where the
+ * resident goes, and writes the call sites last, under guard. Anything unsupported stops before the game runs.
+ * docs/DESIGN.md, A start, step by step. */
 #include "launcher.h"
 #include "burst_probe.h"
 #include "calibration.h"
@@ -39,7 +36,7 @@ EARLY static int take_request(unsigned *slot) {
     volatile struct pv2_request *r = (volatile struct pv2_request *)(uintptr_t)PV2_REQUEST_ADDRESS;
     _Static_assert(PV2_REQUEST_PATH == NAME_CAP, "request path size");
     if (r->magic != PV2_REQUEST_MAGIC || r->check != (~PV2_REQUEST_MAGIC ^ r->slot) || (r->slot & ~PV2_REQUEST_BAR) > 1) {
-#ifdef PV2_TEST_CUE   /* test builds only: boot this CUE as if the Suite had asked */
+#ifdef PV2_TEST_CUE   /* test builds only: start this image as if the menu had asked */
         static const char test_cue[] = PV2_TEST_CUE;
         unsigned n = 0;
         while (n < NAME_CAP - 1u && (image_name[n] = test_cue[n])) ++n;
@@ -57,12 +54,9 @@ EARLY static int take_request(unsigned *slot) {
     if (r->slot > 1u) screen_bar.look = *(const struct pv2_bar *)&r->bar;
     return 1;
 }
-/* When the launcher starts nothing may still hold an MMCE handle: the Suite
- * closed its files, everything else is left from an earlier session (a
- * patched game never closes its disc or raw data file, and a reset button
- * press does not reset the card). The device has four handle slots and one
- * disc mount (OPEN_DISC answers NO_HANDLES while a disc is mounted), so a
- * second boot after a reset failed with MMCE DISC OPEN ERROR 0000010C. */
+/* Whatever holds an MMCE handle when the launcher starts is left from an earlier session: a patched game never closes
+ * its files, and a reset of the console does not reset the card. The card has four handles and one disc mount, so
+ * without this a second start after a reset failed (MMCE DISC OPEN ERROR 0000010C). */
 EARLY static void release_stale_handles(const sio_bus_t *bus, unsigned slot) {
     unsigned closed = 0;
     /* A reset during a transfer can leave the device's filesystem side
@@ -161,16 +155,10 @@ EARLY static int find_image(const sio_bus_t *bus, unsigned slot) {
     if (e || result || failed) return -1;
     return found > 1 ? -2 : found;
 }
-/* Boot EXE text that reaches into the launcher's own RAM (Ace Combat 3's
- * loader: 0x80160000-0x801d7800) is staged: loaded, analysed and patched at
- * exe_load = 0x801c0000 - size (the game area is free by then), then moved
- * to its base by hi_copy (hi_copy.S) from above the launcher stack just
- * before the game starts. The text and BSS must
- * end below 0x801f8000 (request block, launcher stack, hi_copy): the
- * fallback window and the layout workspace below it are launcher-only until
- * the copy, and high_window() starts above the text (Breath of Fire III:
- * 0x80096800-0x801f7000). Larger and higher ones start from the pack
- * (pack.c load_packed). */
+/* A boot EXE that reaches into the launcher's own RAM (Ace Combat 3) is loaded and patched below it, at exe_load =
+ * 0x801c0000 - size, and moved to its base by hi_copy just before the start. Its text and BSS must end below
+ * 0x801f8000 (request, launcher stack, hi_copy): what lies below is the launcher's alone until that copy, and
+ * high_window() starts above the text. Larger and higher ones start from the pack (pack.c, load_packed). */
 static uint32_t exe_load;
 extern const uint32_t hi_copy[], hi_copy_end[];
 #define HI_COPY_AT 0x801ff000u   /* above the launcher stack, below the game stack top */
@@ -185,10 +173,8 @@ static _Noreturn void leave(uint32_t at, const uint32_t block[START_WORDS]) {
     ((void (*)(volatile uint32_t *))(uintptr_t)at)(arg);
     for (;;) { }
 }
-/* The game finds zeros wherever neither its text nor the resident lies, not
- * what the launcher left there. Some depend on it without knowing: the programs of
- * Williams Arcade's Greatest Hits copy the code that starts the next one to
- * 0x801f0000, one instruction short, and run whatever is behind it. */
+/* The game finds zeros wherever neither its text nor the resident lies, not what the launcher left there. Some
+ * programs depend on it without knowing (Williams Arcade's Greatest Hits). */
 static _Noreturn void start_boot(const struct exe_header *h, struct pv2_range high) {
     const uint32_t end = (h->base + h->size + 3u) & ~3u;
     if (!high.end) high.start = high.end = HI_COPY_AT;
@@ -231,10 +217,8 @@ static int load_source(const struct reader *source, struct exe_header *h, uint8_
     if (HASH_SOURCE) sha_final(&sha, hash);
     return 0;
 }
-/* The boot EXE is read once (1.1 MB took 21 s per pass for Need for Speed
- * III). Transfer stability: the header and seven text sectors spread over the
- * file (16 KiB) are read again at the same speed and compared byte for byte
- * with what was loaded; calibration already compared 16 KiB read five times. */
+/* The boot EXE is read once. The header and seven sectors spread over the file (16 KiB) are read again and compared
+ * with what was loaded; the calibration has compared 16 KiB read five times before. */
 static int reread_matches(const struct reader *source, const struct exe_header *h) {
     if (source->read(source->ctx, 0, reread, 2048)) return -1;
     uint32_t sum[2];
@@ -288,10 +272,9 @@ static void open_data_track(void) {
     g.data_stride = sector_layout(fd, &g.data_offset);
     if (g.data_stride) g.data_fd = fd; else (void)close_file(&f);
 }
-/* Mount the single-file image (ps1-mmce-image.md) on the device
- * (ps1-mmce-disc.md); sector reads by LBA. There is no file mode: firmware
- * without the (experimental) disc image commands is refused. Dies on errors. Called again after
- * a game-ID card switch, which closes every MMCE handle. */
+/* Mounts the image (ps1-mmce-image.md) on the card (ps1-mmce-disc.md); sectors are read by LBA. Firmware without the
+ * disc commands is refused. Called again after a change of the memory card for the game ID, which closes every
+ * handle. */
 /* The device's subchannel Q overrides (the image's Q table, sorted by LBA):
  * the resident asks the device (GET_SUBQ_AT) for a GetlocP between the first
  * and the last overridden LBA. Firmware without GET_SUBQ_AT: no overrides. */
@@ -403,9 +386,9 @@ static struct extent boot_extent(void) {
     return exe;
 }
 
-/* What the start needs of a further disc. The boot EXE's resident has to be at the same places whatever disc is in;
- * loading and patching that EXE once for every disc would take seconds each. Two cases tell without it (ASSUMED), if
- * the first disc turns out to agree: a disc that was prepared for this boot EXE before, and one without modules. */
+/* What the start needs of a further disc. The boot EXE's resident has to be at the same places whatever disc is in,
+ * and to patch it once for every disc would take seconds each. Two cases tell without it (ASSUMED), if the first disc
+ * turns out to agree: a disc that was prepared for this boot EXE before, and one without modules. */
 enum { ASSUMED = 1, PLAIN = 2 };
 static struct { struct pv2_disc_seal seal; uint32_t room, how; } prepared[DISCS + 1u];
 static uint32_t boot_id[2];
@@ -511,9 +494,9 @@ static void link_discs(uint32_t usable) {
     }
 }
 
-/* The drive's controller can play sound sectors that the CPU gives it (cd_stream_sound). It says at once that there is
- * room for one if it is asked to; emulators do not have this. Its interrupts stay off, the volumes are as libcd sets them,
- * and its own Mute, if anything left it on, is taken back. */
+/* Can the drive's controller play sound sectors that the CPU gives it (cd_stream_sound)? It says at once that there
+ * is room for one if it is asked to; emulators do not have this. Its interrupts stay off, the volumes are as libcd
+ * sets them, and its own Mute is taken back. */
 EARLY static int find_sound_map(void) {
     volatile uint8_t *cd = (volatile uint8_t *)(uintptr_t)0xbf801800u;
     enum { READY = 0x10, CLEAR = 0x3f };
@@ -535,10 +518,10 @@ EARLY static int find_sound_map(void) {
     return 1;
 }
 
-/* The sound's clock counts lines (cd_stream_sound), in 1/16 and rounded up. How many the 53.3 ms of a sector have is known, but for
- * the pictures of the other region: old consoles have the video clock of their own one only, and draw the others 0.9 % too slowly
- * or too fast. Those that have both go on with the first for up to a second after screen_mode, and lose some 100 lines with the change:
- * so the right rate twice in a row counts, and the wrong one only if it stays. */
+/* The sound's clock counts lines (cd_stream_sound), in 1/16 and rounded up. How many a sector's 53.3 ms have is
+ * known, but not for the pictures of the other region: old consoles have only their own video clock and draw them 0.9
+ * % too slowly or too fast. Those with both clocks change up to a second after screen_mode and lose some 100 lines
+ * then: so the right rate counts twice in a row, and the wrong one only if it stays. */
 EARLY static uint32_t sector_lines(uint32_t pal) {
     volatile uint16_t *const lines = (volatile uint16_t *)0xbf801110u;
     const uint16_t mode = lines[2];
@@ -606,9 +589,8 @@ EARLY static struct extent open_disc(struct console_registers *was) {
     const uint32_t pal = about.region == 0x45454353u;   /* "SCEE" */
     screen_mode(pal);      /* early: the clock may need a second, and a TV finds the game's picture sooner */
     message(boot_name);
-    /* Game ID now: a resulting memory-card switch interrupts the card and, on
-     * firmware before protocol 1.0, closes every MMCE handle, so remount before
-     * anything else opens. */
+    /* Game ID now: a card that changes its memory card for it closes every handle (firmware before protocol 1.0), so
+     * the disc is mounted again before anything else opens. */
 #ifdef PV2_NO_GAME_ID
     if (1) message(ONCE("GAME ID DISABLED (BUILD)"));
 #else
@@ -656,10 +638,8 @@ EARLY static struct extent open_disc(struct console_registers *was) {
     message(g.overlay ? ONCE("PATCHED SECTORS: SERVED BY THE MMCE") : ONCE("PATCHED SECTORS: REDIRECTED ON THE PS1"));
     hex_message(ONCE("DISC BURST PROBE "), g.burst);
     for (uint32_t i = 0; i < LADDER_WORDS; ++i) hex_message(ONCE("DISC BURST RATES "), ladder_word(i));
-    /* SetConf before the module scan: it rebuilds the kernel tables, and the
-     * module residents' kernel RAM must be judged on that state like the
-     * boot EXE's (Dead or Alive, EVENT 16h: module placed at 0x8000e900,
-     * which the boot check after SetConf no longer saw free). */
+    /* SetConf before the module scan: it makes the kernel's tables again, and a module's kernel RAM must be judged in
+     * that state, like the boot EXE's (Dead or Alive: EVENT 16h). */
     apply_game_conf();
     look_at_discs();
     if (several_discs()) identify_boot(exe);
@@ -740,15 +720,10 @@ void launcher_main(void) {
     *(volatile uint16_t *)0xbf80104a = was.sio_ctrl & ~0x12u;
     *(volatile uint16_t *)0xbf801124 = was.timer_mode; *(volatile uint16_t *)0xbf801128 = was.timer_target;
     *(volatile uint16_t *)0xbf801120 = was.timer_count;
-    /* The BIOS boot ignores the EXE header's stack fields: it starts the boot
-     * EXE with $sp = SYSTEM.CNF STACK (default 0x801fff00), pv2_boot_header_parse does not
-     * look at them. Rayman 2 (USA)
-     * keeps that $sp (0x801f8600, just above its BSS) and crashed when started
-     * at the header default 0x801ffff0. */
-    /* Games follow null pointers. On a console the first word of RAM is 3 by then: the kernel puts a
-     * copy of its exception vector there, and the BIOS' CD functions write over it. Dead or Alive
-     * takes the word for a pointer to a list, wherever a costume has none: at 3 is a zero,
-     * at 0x3c1a0000 nothing. */
+    /* The BIOS ignores the stack fields in the boot EXE's header: $sp comes from SYSTEM.CNF (default 0x801fff00).
+     * Rayman 2 crashes with the header's. */
+    /* On a console the first word of RAM is 3 by then: the kernel's copy of its exception vector, which the BIOS' CD
+     * functions write over. Games follow null pointers (Dead or Alive). */
     *(volatile uint32_t *)0xa0000000 = 3u;
     if (from_pack) leave(start_at, start_block);
     h.stack = cnf_stack;

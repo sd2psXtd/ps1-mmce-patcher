@@ -1,9 +1,8 @@
-/* Last step of the launcher (main.c start_boot): copied to 0x801ff000 and run
- * from there, so position independent and without stack. a0 = parameter
- * block {dst, src, bytes, bss, bss_bytes, entry, gp, sp, start, end, ..., 0, 0, a0-a3, t8}.
- * Moves the text if it was staged (overlapping copy, either direction), clears
- * the BSS and every range (whole words), flushes the I-cache (BIOS A0h:44h) and
- * enters the game, or the module starter that brings the rest of it (pack.c load_packed). */
+/* Last step of the launcher (main.c, start_boot): copied to 0x801ff000 and run there, so position independent and
+ * without stack. a0 = parameter block {dst, src, bytes, bss, bss_bytes, entry, gp, sp, start, end, ..., 0, 0, a0-a3,
+ * t8}. Moves the text if it was staged (it may overlap, either way), clears the BSS and every range (whole words),
+ * flushes the I-cache (BIOS A0h:44h) and enters the game, or the module starter that brings the rest of it (pack.c,
+ * load_packed). */
 .set noreorder
 .section .text
 .globl hi_copy

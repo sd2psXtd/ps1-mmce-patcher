@@ -1,17 +1,12 @@
-/* The module pack: every other PS-X EXE of the disc, patched on the PS1 and
- * kept in the disc image (blob PV2P), with an index that lets a later start
- * reuse it (blob PV2I).
+/* The module pack: every other PS-X EXE of the disc, patched on the PS1 and kept in the disc image (blob PV2P), with
+ * an index that lets a later start use it again (blob PV2I).
  *
- * The pack is a disc overlay (ps1-mmce-disc.md, SET_DISC_OVERLAY): a table of
- * runs of sectors, the modules by name, the module starter, then those sectors and each
- * module's record. With firmware
- * that serves overlays it holds only the sectors that patching changed, and every
- * read of the disc sees them, whoever reads. Other firmware ignores
- * the table: every sector of a module is stored and the residents redirect reads
- * to the pack.
+ * The pack is a disc overlay (ps1-mmce-disc.md, SET_DISC_OVERLAY): a table of runs of sectors, the modules by name,
+ * the module starter, then those sectors and each module's record. With firmware that serves overlays it holds only
+ * the sectors that patching changed, and every read of the disc sees them. Other firmware ignores the table: every
+ * sector of a module is stored, and the residents redirect their reads to the pack.
  *
- * A boot EXE that the launcher cannot load beside itself is in the pack too and is started from
- * there (BOOT_PACKED). */
+ * A boot EXE that the launcher cannot load beside itself is started from the pack too (BOOT_PACKED). */
 #include "launcher.h"
 #include "mmce_disc.h"
 #include "calibration.h"
@@ -69,9 +64,9 @@ static int read_sectors(uint32_t lba, uint32_t bytes, uint8_t *dst) {
     struct extent e = {lba, bytes};
     return iso_read(&disc, e, 0, dst, bytes);
 }
-/* Some programs unpack themselves: a short one unpacks the real one and jumps to it. The PC has done that for the image, and
- * the blob UEXE has what was inside (ps1-mmce-image.md). That is what is analysed, patched and started. 1: the program at
- * sector `lba` is one, `inside` is its entry, `f` the open blob. */
+/* Some boot programs unpack the real one and jump to it. The PC has done that for the image, and the blob UEXE has
+ * what was inside (ps1-mmce-image.md): that is analysed, patched and started. 1: the program at sector `lba` is one,
+ * `inside` is its entry, `f` the open blob. */
 static struct { uint32_t lba, at, bytes, crc; } inside;
 static int find_inside(uint32_t lba, struct file *f) {
     uint32_t count = 0;
@@ -87,9 +82,9 @@ static int find_inside(uint32_t lba, struct file *f) {
 bad:
     die("UNPACKED PROGRAMS UNREADABLE");
 }
-/* Files that are programs without a PS-X EXE header, which another program loads and jumps to: the PC has found them, where
- * they go and their start-up code (0: a part of a program), and the blob REXE lists them (ps1-mmce-image.md). Here each of them
- * begins with a header like any other, in place of the sector before the file: nothing else must touch that one. */
+/* Programs without a PS-X EXE header, which another program loads and jumps to: the PC has found them, their places
+ * and their start-up code (0: a part of a program), and the blob REXE lists them (ps1-mmce-image.md). Here each of
+ * them begins with a header like any other, in place of the sector before the file: nothing else must touch that one. */
 struct raw_program { uint32_t lba, bytes, to, entry; };
 #define RAW_MAX ((2048u - 4u) / sizeof(struct raw_program))
 static uint32_t raw_count;
@@ -134,9 +129,8 @@ static uint32_t hash_name(uint32_t h, const uint8_t *name, uint32_t len) {
     for (uint32_t i = 0; i < len && name[i] != ';'; ++i) h = pv2_name_hash(h, name[i]);
     return h;
 }
-/* A disc copy of the boot EXE (Metal Gear Solid: the same file twice; the
- * PSX.EXE of many demo discs). Same size, same first sector and same samples
- * at 1/4, 1/2, 3/4 and the last sector. */
+/* A copy of the boot EXE on the disc (PSX.EXE of many demo discs): same size, same first sector, same samples at 1/4,
+ * 1/2, 3/4 and the last sector. */
 static int boot_copy(uint32_t elba, uint32_t esize, uint32_t boot_lba, uint32_t boot_size) {
     uint8_t *a = (uint8_t *)(uintptr_t)MODULE_SCRATCH, *b = a + 2048;
     uint32_t n = (esize + 2047u) / 2048u;
@@ -148,9 +142,9 @@ static int boot_copy(uint32_t elba, uint32_t esize, uint32_t boot_lba, uint32_t 
     }
     return 1;
 }
-/* Directory walk: every file record that may be a module, and a hash of
- * every directory sector read (the key of the module list in the index:
- * the 466 header reads of Need for Speed III took 16 s). */
+/* Directory walk: every file that may be a module, and a hash of every directory sector read. The hash is the key of
+ * the module list in the index, which spares reading all the headers again (16 s for the 466 files of Need for Speed
+ * III). */
 struct candidate { uint32_t lba, size, hash; };
 #define CANDIDATES ((struct candidate *)(uintptr_t)(MODULE_SCRATCH + 8192u))
 #define CANDIDATE_MAX 2048u
@@ -165,10 +159,8 @@ static void dir_hash_add(uint32_t lba, const uint8_t *p) {
     }
     dir_hash[0] = h1; dir_hash[1] = h2;
 }
-/* 1 if disc sector `lba` holds data: inside the disc and not on an audio
- * track.
- * A directory entry may name CD-DA (Castlevania SotN: /SD/CD1.DA on track 2);
- * such a file cannot be a PS-X EXE and its sectors are not readable as data. */
+/* 1 if sector `lba` holds data: inside the disc and not on an audio track. A directory may name a file on an audio
+ * track (Castlevania SotN); it cannot be read as data and is no PS-X EXE. */
 static int data_sector(uint32_t lba) {
     uint32_t t = 0;
     while (t + 1u < about.tracks && about.track_lba[t + 1u] <= lba) ++t;
@@ -204,9 +196,9 @@ static void walk_directories(void) {
         }
     }
 }
-/* The image's list of all programs (blob PEXE, ps1-mmce-image.md; older images have none). Some that no directory names
- * are candidates too: games keep them in archive files (Dead or Alive, Ape Escape). And the header of a file that is not in
- * the list need not be read. */
+/* The image's list of all programs (blob PEXE, ps1-mmce-image.md; older images have none). It has those that no
+ * directory names, as games keep some in archive files (Dead or Alive). And the header of a file that is not in the
+ * list need not be read. */
 #define programs ((uint32_t *)(uintptr_t)(MODULE_SCRATCH + 4096u))   /* count, then LBA and bytes of each */
 static uint32_t program_count;
 #define raw_list ((uint32_t *)(uintptr_t)(MODULE_SCRATCH + 6144u))   /* count, then a struct raw_program each */
@@ -264,10 +256,9 @@ static void add_module(const struct candidate *k, uint32_t boot, uint32_t limit)
     if (in.start < text->start) text->start = in.start;
     if (in.end > text->end) text->end = in.end;
 }
-/* Header read of every candidate: the PS-X EXE files are the modules. On a disc
- * that has some, the boot EXE is one too, and so are its copies on any disc:
- * a program may start it again (the menu of a demo disc). They come last, the boot EXE at the very
- * end. On a disc without others it is one only if it starts itself (Jade Cocoon, after a game). */
+/* Reads the header of every candidate: the PS-X EXE files are the modules. On a disc that has some, the boot EXE and
+ * its copies are modules too, as a program may start it again (the menu of a demo disc). They come last, the boot EXE
+ * at the very end. On a disc without others it is one only if it starts itself (Jade Cocoon). */
 static void find_modules(struct extent boot) {
     enum { COPIES = 3 };
     const uint32_t boot_lba = boot.lba;
@@ -324,12 +315,10 @@ static void find_modules(struct extent boot) {
         else { add_module(&self, packed ? BOOT_PACKED : BOOT_AGAIN, most); boot_again = itself ? 2 : 1; }
     }
 }
-/* The index caches the module list and the redirect table of a finished
- * pack. It is reused only when the disc's directory sectors (hash), the
- * boot EXE, the read mode and the launcher build (hash of its code, constant
- * tables and payload) all match; it is truncated before a rebuild and written
- * last. A file that became a PS-X EXE without any directory change would be
- * missed: the record carries size and date. */
+/* The index keeps the module list and the redirect table of a finished pack. It counts only if the directory sectors
+ * (hash), the boot EXE, the read mode and the launcher build (hash of its code, tables and payload) are the same. It
+ * is emptied before a pack is built and written last. A file that became a PS-X EXE without a change of its directory
+ * record would be missed; the record has size and date. */
 #define INDEX_STATE(X) \
     X(module_count) X(modules) X(redirect) X(entry_module) X(VALUES) X(module_seg) \
     X(pack_warnings) X(boot_room) X(boot_zeros) X(shared_count) X(shared) X(share_kfree_known) X(share_kfree_count) X(share_kfree) X(boot_places)
@@ -417,10 +406,9 @@ static void forget_modules(void) {
 
 /* Two programs that can be in RAM together: the first does not begin where the second does or below, over it. */
 static int apart(struct pv2_range a, struct pv2_range b) { return b.end && (a.start > b.start || a.end <= b.start); }
-/* The record of a module (payload/starter.h) into `out`; its bytes. text, bytes:
- * where its text is (the file the texts are in), its size. The entry of a module with
- * segments leads to the module starter in its text: whoever loads it with CdRead has only
- * the text. */
+/* The record of a module (payload/starter.h) into `out`; returns its bytes. text, bytes: where its text is (the file
+ * the texts are in), its size. The entry of a module with segments leads to the starter in its text, as CdRead brings
+ * only the text. */
 static uint32_t make_record(struct pv2_target *t, struct pv2_redirect_entry *e, const uint8_t *head, uint32_t text,
                             uint32_t bytes, uint8_t *out) {
     struct pv2_module_record *r = (struct pv2_module_record *)(void *)out;
@@ -479,11 +467,10 @@ static __attribute__((noinline)) void refuse_sectors(struct pv2_redirect_entry *
 static void set_group(struct pv2_redirect_entry *e) {
     e->flags |= (e->flags & MODULE_SEGMENTS ? segment_groups++ % SEGMENT_GROUPS : HEAD_GROUP) << 24;
 }
-/* Runs for the marked sectors (sector_sum[s][0]) of redirect entry `index`, whose
- * data starts at pack_off; the others too if all of it must be guarded. More
- * unmarked sectors are taken along until the module's share of the table
- * is enough (one is kept for the head). Every sector taken along is written to
- * the card at about 23 KiB/s, so the gap grows in single steps. */
+/* Runs for the marked sectors (sector_sum[s][0]) of redirect entry `index`, whose data starts at pack_off; the others
+ * too if all of it must be guarded. More unmarked sectors are taken along until the module's share of the table is
+ * enough (one entry is kept for the head). Each of them is written to the card at about 23 KiB/s, so the gap grows in
+ * single steps. */
 static void make_runs(uint32_t index, uint32_t sectors, uint32_t pack_off) {
     const struct pv2_redirect_entry *e = &redirect.e[index];
     while (sectors > e->count) if (sector_sum[--sectors][0]) die("BOOT EXE LAYOUT UNSUPPORTED");
@@ -539,11 +526,10 @@ void starter_params(struct pv2_starter_params *p, uint32_t record) {
  * resident has outside the text (pack_module). */
 enum { RECORD_LEAST = 0x7000, HI_LEAST = 0x1000 };   /* a resident of some 22 KB and the starter's place; the usual stack reserve */
 #define PROGRAM_ROOM ((STAGE_LIMIT - MODULE_SCRATCH - RECORD_LEAST - K_STAGE - HI_LEAST) / 2048u)
-/* A file of up to 2 MB into buf, and the sums of all its sectors. If it has more than PROGRAM_ROOM,
- * its longest run of zero sectors stays out (*hole, sectors of the file): most of such a program
- * is working memory that was linked as zeros. HOLE_EDGE of them are kept on each side: the
- * analysis looks over the edge (image.h), and the module starter may lie at the end of the text.
- * Nonzero: it does not fit. */
+/* A file of up to 2 MB into buf, and the sums of all its sectors. If it has more than PROGRAM_ROOM, its longest run
+ * of zero sectors stays out (*hole, sectors of the file): most of such a program is working memory that was linked as
+ * zeros. HOLE_EDGE of them stay on each side, as the analysis looks over the edge (image.h) and the module starter
+ * may lie at the end of the text. Nonzero: it does not fit. */
 enum { HOLE_EDGE = 3 };
 _Static_assert((HOLE_EDGE - 1) * 2048u >= PV2_HOLE_EDGE && (HOLE_EDGE - 1) * 2048u >= PV2_STARTER_MAX, "hole edge");
 static int load_program(uint32_t lba, uint32_t sectors, uint8_t *buf, struct pv2_range *hole) {
@@ -595,9 +581,9 @@ static __attribute__((noinline)) uint32_t text_sum(uint8_t *buf, const struct pv
     }
     return sum;
 }
-/* Sheep Raider keeps two CRC-32 in the headers of its programs, of the first 256 bytes and of the text, and reads a program
- * again until both are right. So do Electronic Arts' games of 1996 (NBA Live 96) with the CRC-16 at the end of a file: "CRCF",
- * the 12 bytes of this trailer, the CRC of all before it. */
+/* Some programs are read again until their checksums are right: two CRC-32 in the header, of the first 256 bytes and
+ * of the text (Sheep Raider), or a CRC-16 at the end of the file: "CRCF", the 12 bytes of this trailer, the CRC of
+ * all before it (NBA Live 96). */
 enum { HEADER_CRC = 256, TEXT_CRC = 260, CRC16_TRAILER = 12, CRC16_START = 0xfbea };
 #define CRC16 0x80000000u   /* in value_behind */
 #define CRC_TABLE ((volatile uint32_t *)(uintptr_t)0x1f800000u)   /* the scratchpad */
@@ -640,9 +626,9 @@ static uint32_t crc_behind(uint32_t c, uint32_t bytes) {
     }
     return c;
 }
-/* Or the sum is kept elsewhere: that of the file's bytes in the table of the archive which the program begins, the sector before
- * (Ark of Time reads it until it is right); or that of its words in a short start program (Warhammer: Shadow of the Horned Rat;
- * Andretti Racing), for which the last word of the header, used by nobody, makes up. The place in the table, WORD_SUM or 0. */
+/* Or the sum is kept elsewhere: that of the file's bytes in the table of the archive which the program begins, the
+ * sector before (Ark of Time); or that of its words in a short start program (Andretti Racing), for which the last
+ * word of the header, used by nobody, makes up. The place in the table, WORD_SUM or 0. */
 #define WORD_SUM 0x40000000u   /* in value_behind */
 enum { SPARE_WORD = 2044, START_PROGRAM = 32u * 2048u };
 static struct extent boot_file;
@@ -711,10 +697,10 @@ static uint8_t *text_word(const struct packing *k, uint32_t before_end) {
     const uint32_t at = 2048u + k->bytes - before_end;
     return program_sector(k->buf, &k->hole, at / 2048u) + at % 2048u;
 }
-/* From its header, which is in buf. A file shorter than its header says (Jumping Flash! stages: the game reads the file, not t_size)
- * is analysed as far as it goes; it may only be served unchanged (no libcd calls), never patched. The BIOS loads the boot EXE by its
- * header, though, also past the end of the file (All Star Tennis '99): what follows is another file, which the game reads
- * (Sitting Ducks), so it stays as it is. */
+/* From the header, which is in buf. A file shorter than its header says is analysed as far as it goes and may only be
+ * served unchanged (Jumping Flash! reads the file, not t_size). The BIOS loads the boot EXE by its header, though,
+ * also past the end of the file: what follows is another file, which the game reads, so it is not patched (Sitting
+ * Ducks). */
 static void measure(struct packing *k) {
     const struct module *file = &modules[k->m];
     const uint32_t to = le32(k->buf + 0x18);
@@ -810,9 +796,9 @@ static int judge_module(struct packing *k, struct pv2_target *t, const char *why
     message(why);
     const struct pv2_program program = {t->data, t->base, t->size, t->entry, 1, t->kuseg, t->hole_at, t->hole};
     if (k->packed || !pv2_overlay_entry(&program)) { warn(WARN_REFUSED); refuse_sectors(k->e); return 0; }
-    /* A module without start-up code (lui gp; addiu gp; j main) runs as a subroutine of the program that loaded it (BIOS Exec
-     * returns when main does). Unpatched it would drive the CD hardware; with its entry returning at once nothing of it runs
-     * and the caller just continues (typically: a video is skipped). */
+    /* A module without start-up code (lui gp; addiu gp; j main) runs as a subroutine of the program that loaded it.
+     * Unpatched it would drive the CD hardware. With its entry returning at once nothing of it runs, and the caller
+     * goes on: mostly a film is skipped. */
     warn(WARN_SKIPPED);
     uint8_t *entry = at_target(t, t->entry);
     wput32(entry, 0x03e00008u); wput32(entry + 4u, 0x00001021u);   /* jr ra; move v0,zero */
@@ -902,9 +888,8 @@ static void write_module(struct packing *k, struct pv2_target *t) {
     for (uint32_t i = 0; i < 3u; ++i)
         value_behind[k->index][i] = k->crc && at[i] && !(at[i] & IN_RECORD) ? 2048u + k->bytes - at[i] - (k->crc16 ? CRC16_TRAILER : 0) + k->crc16 : k->elsewhere & WORD_SUM;
 }
-/* Read module m, patch it and append it to the pack at pack_off; returns the
- * new end of the pack. Its redirect entry stays refused (reads of it fail)
- * unless it can run patched, or needs no patch. 0: all modules again (REPACK). */
+/* Reads module m, patches it and appends it to the pack at pack_off; returns the new end of the pack. Its redirect
+ * entry stays refused (reads of it fail) unless it can run patched or needs no patch. 0: all modules again (REPACK). */
 static uint32_t pack_module(uint8_t fd, uint32_t m, uint32_t pack_off) {
     struct packing k = {.fd = fd, .m = m, .index = redirect.count++, .end = pack_off, .buf = (uint8_t *)(uintptr_t)MODULE_SCRATCH};
     k.e = &redirect.e[k.index];
@@ -925,9 +910,8 @@ static uint32_t pack_module(uint8_t fd, uint32_t m, uint32_t pack_off) {
     }
     struct pv2_target t = stage_module(&k);
     if (is_called(&k, &t)) t.called = t.apart = 1;
-    /* Without an overlay the module's own resident reads other modules
-     * unpatched from the disc (docs/DESIGN.md, Without an overlay): PV2_NEED_REDIRECT is
-     * not set, except for the boot EXE. */
+    /* Without an overlay a module's own resident reads other modules unpatched from the disc (docs/DESIGN.md, Without
+     * an overlay), so only the boot EXE gets PV2_NEED_REDIRECT. */
     const uint32_t repacked = boot_kfree_known;
     const char *why = patch_target(&t, read_mode(1) | (k.first && !g.overlay && k.index ? PV2_NEED_REDIRECT : 0));
     if (why && k.first) {
@@ -1080,10 +1064,10 @@ uint32_t packed_boot(void) {
     while (i < redirect.count && modules[entry_module[i]].boot != BOOT_PACKED) ++i;
     return i;
 }
-/* The boot EXE from the pack: here what of its text lies below the launcher, in bursts. The module
- * starter brings the rest and what its resident has outside the text, as for a program that
- * another one starts by name; hi_copy clears the RAM around and jumps there. Starter, hi_copy and
- * a stack for both take the last 4 KB of RAM or, if the program needs those, the first. */
+/* The boot EXE from the pack: here, in bursts, what of its text lies below the launcher. The module starter brings
+ * the rest and what its resident has outside the text, as for a program that is started by name; hi_copy clears the
+ * RAM around and jumps there. Starter, hi_copy and a stack for both take the last 4 KB of RAM or, if the program
+ * needs those, the first. */
 uint32_t load_packed(uint32_t i, uint32_t block[START_WORDS]) {
     enum { LAUNCHER = 0x801c0000, TOP = 0x801ff000, BOTTOM = 0x80010000, COPY = 0xc60, STACK = 0xff0 };
     _Static_assert(PV2_STARTER_MAX <= COPY, "module starter below hi_copy");
@@ -1163,9 +1147,9 @@ again:
     write_pack_index(0);
     find_modules(boot);
     hex_message("DIRECTORY SCANNED, MODULES ", module_count);
-    /* The boot EXE comes last and ends all sharing (pack_module). Known before the others are written, it saves writing
-     * them twice (40 seconds with NBA Jam Extreme): then only parts of the boot EXE share (want_sharing). One too large to
-     * be packed again leaves the sharing alone. */
+    /* The boot EXE comes last and ends all sharing (pack_module). Known before the others are written, it saves
+     * writing them twice (40 seconds with NBA Jam Extreme): then only parts of the boot EXE share (want_sharing). One
+     * too large to be packed again leaves the sharing alone. */
     if (boot_again && modules[module_count - 1u].boot != BOOT_PACKED && boot_text.end - boot_text.start > (PROGRAM_ROOM - 1u) * 2048u) boot_again = 0;
     run_count = 0;
     if (several_discs()) { fd = create_pack(); pack_off = PV2_PACK_MODULES; }   /* also without modules: the disc's record */
