@@ -279,6 +279,7 @@ static void vblank(unsigned steps, unsigned bytes) {
     pv2_in_step = 0;
     if (sound_busy) { sound_busy = 0; chcr4 = 0; dicr = 0; }
     const int late = cd_stream_vblank(1);
+    if (cd_stream_extra_lines() & 4u) assert((late & 0x84) == 4);   /* a film is read late, with four rounds, also right after its sound */
     pv2_in_step = 1;
     if (late & 2 && helps) { ++helped; for (unsigned i = 0; i < helps; ++i) if (cd_stream_busy()) cd_stream_tick(4096); }
     for (unsigned i = 0; i < steps; ++i) {

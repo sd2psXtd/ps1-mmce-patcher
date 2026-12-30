@@ -63,6 +63,7 @@ struct stream {
 #ifndef RING
 #define RING 38u
 #endif
+_Static_assert((RING & 5u) == 4u, "cd_stream_vblank and irq_work know a film by bit 2, a load through the ready callback by bit 0");
 #define HOLD_VBLANKS 60u
 #define LEFT_ALONE 6u   /* then the others are not held for it either: data between music that nobody wants (Trick'n Snowboarder: half
                          * of the time went by, and the music had gaps) */
@@ -954,8 +955,9 @@ same:
     FIRE_DBG(if (s->held) { if (s->dispatching || s->pumping) pv2_dbg_fire[1] += 0x10000u; else if (may_fire) pv2_dbg_fire[0] += 0x10000u; else ++pv2_dbg_fire[0]; })
     if (CD_PLAYING && !s->dispatching) cd_stream_play(-1);
     if (s->held && !s->dispatching && !s->pumping) { if (may_fire) fire_held(1); else ++s->held_vblanks; }
-    if (s->sounds) return s->vblank_seq - s->read_seq > 2u ? 0x82 : 0x80;
-    return loading | (int)(*(volatile uint32_t *)0xbf801814u >> 20 & 4u);   /* the numbers: irq_work makes the rounds of quiet time of them */
+    if (s->sounds && !(s->ring & 4u)) return s->vblank_seq - s->read_seq > 2u ? 0x82 : 0x80;
+    /* The numbers: irq_work makes the rounds of quiet time of them. 4: an interlaced screen, or a film (RING). */
+    return loading | (int)((*(volatile uint32_t *)0xbf801814u >> 20 | s->ring) & 4u);
 }
 #ifndef IN_INTERRUPT
 static inline uint32_t status_register(void) { uint32_t sr; __asm__ volatile("mfc0 %0,$12\n\tnop" : "=r"(sr)); return sr; }

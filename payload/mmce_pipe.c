@@ -1621,11 +1621,12 @@ static unsigned irq_work(uint32_t epc, struct irq_state *s, unsigned worked) {
     const int background = !full && cd_stream_busy() && (s->starved >= 2u || file & 2 || stream > 1u);
     unsigned max_steps = full ? 64u : background ? 16u : 0;
     /* Nothing but music: there is time. The VBlank goes to the program at once, so that it can show its picture, and
-     * the work is done when root counter 0 has come round nine times (Street Fighter EX2 Plus). The same for all but
-     * films on an interlaced screen, with four rounds: a program that waits for the other field in its VBlank handler
-     * (GetODE) must be first (Kensei). docs/DESIGN.md, Music comes later in the picture. */
+     * the work is done when root counter 0 has come round nine times (Street Fighter EX2 Plus). The same with four
+     * rounds for a film, or its player shows the next picture in the middle of the screen (Wipeout), and on an
+     * interlaced screen: a program that waits for the other field in its VBlank handler (GetODE) must be first
+     * (Kensei). Which of them: cd_stream_vblank. docs/DESIGN.md, Music and films come later in the picture. */
     const int idle = !max_steps || (!read_remaining && !cd_stream_busy());
-    if (!idle && !(stream | worked) && file >= 4 && irq_quiet((uint32_t)file << 1, WITH_VBLANK)) {
+    if (!idle && !((stream & 1u) | worked) && file >= 4 && irq_quiet((uint32_t)file << 1, WITH_VBLANK)) {
         *(volatile uint32_t *)pv2_irq.acknowledge = 0;  /* the kernel leaves that counter's interrupt alone (v2_irq.S) */
         return LATE;
     }
@@ -1646,7 +1647,9 @@ static unsigned irq_work(uint32_t epc, struct irq_state *s, unsigned worked) {
      * waits, gets the frame up to a margin before the next VBlank; a stream in a running program the background
      * budget. All end PAD_QUIET_LINES before the next VBlank. */
     uint32_t frame = (GPUSTAT & (1u << 20)) ? 312u : 262u;
-    uint32_t limit = full ? frame - IRQ_FRAME_MARGIN : IRQ_BACKGROUND_LINES + stream;
+    /* A film that is read late has begun later, and needs as many lines as before: all that are left (Need for Speed III
+     * had half its pictures without that). stream << 2 & LATE: libcd's film player. */
+    uint32_t limit = full | (worked & stream << 2 & LATE) ? frame - IRQ_FRAME_MARGIN : IRQ_BACKGROUND_LINES + stream;
     _Static_assert(IRQ_BACKGROUND_LINES + 39u <= 262u - PAD_QUIET_LINES &&
                    IRQ_FRAME_MARGIN >= PAD_QUIET_LINES, "all end before the quiet time");
     const uint16_t start = s->start;

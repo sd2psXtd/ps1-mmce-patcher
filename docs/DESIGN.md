@@ -280,7 +280,7 @@ measured on a real console; emulators do not have it, the launcher tests for it 
   than 4096 lines at once are not believed: after that long the controller is empty anyway, so the time does not matter.
 - 160 ms is all the sound we can have ahead. If a program lets no interrupt through for longer, there is a gap, where a drive would
   play on without the CPU. Devil Dice's film player holds back seven VBlanks (117 ms) every 1.4 seconds, and up to 19 between two films:
-  one gap in five seconds remains there. Neither our tick nor its callbacks take that time (measured).
+  one gap in five seconds remains there, and at its two logo films 0.2 to 0.4 seconds in all, 0.5 since films are read late (Wipeout and Need for Speed III have none either way). Neither our tick nor its callbacks take that time (measured).
 - 53.3 ms are 839.2 lines with 60 pictures a second and 833.3 with 50, but 831.4 and 840.8 on a console that has only the
   video clock of the other region. The launcher measures it (`sector_lines`): 0.9 % too slow was a gap every four seconds,
   and too fast is worse, for a sector that was taken then seems lost. It switches to the game's kind of picture when it knows the
@@ -465,7 +465,7 @@ that saves I_MASK in that time and restores it later turns the VBlank off again,
 puts it right. A game that sets the counter up for itself in that time (WCW Backstage Assault) ends it: at the next interrupt
 of any kind `v2_irq.S` sees that the counter's target is not ours any more, and turns the VBlank on.
 
-**Music comes later in the picture.** A program that waits for the VBlank in a loop of its own, not in libetc's `VSync`, has no
+**Music and films come later in the picture.** A program that waits for the VBlank in a loop of its own, not in libetc's `VSync`, has no
 idle poll, so all reads are done in the VBlank step. For music that was 5 ms before the program saw its VBlank: 1.8 to read a sector, 0.6 to
 write it to the CD controller, 2.8 to keep the lines quiet. Street Fighter EX2 Plus draws its character screen for almost a whole picture and shows it at the
 next VBlank, finished or not: parts were missing in two pictures of three. So if a stream has nothing but sound (`cd_stream_vblank` returns 0x80 or 0x82),
@@ -474,7 +474,13 @@ the rest of the step (`LATE`). By then the program's own VBlank work is over, th
 there is no wait, and it returns to the program directly. A program that uses the counter gets the music as before, and so
 does one that turned the counter's interrupt off meanwhile, for that VBlank.
 
-The same is done for everything but films while the screen is interlaced, with four rounds. Hello Kitty's Cube Frenzy and Kensei ask in their own VBlank handlers which field is
+A film is read late too, with four rounds, and then gets all lines up to the quiet time before the next VBlank. In front of the VBlank, reading and
+quiet time took up to 220 lines, and the player, which shows its next picture at the VBlank, did so in the middle of the screen: in Wipeout's intro 120 pictures
+in 34 seconds were torn. The game itself changes them within five lines of the VBlank. On the real console, before and after: Wipeout 18 and 21 pictures a
+second, Need for Speed III 14 both times, no torn ones in either. The late reading needs its own limit. With that of the early one it ended after 104 lines, and Need
+for Speed III showed 6 pictures a second. With the nine rounds of music, Wipeout showed 14: `cd_stream_vblank` must know the film also right after its sound.
+
+The same is done for everything else but loads through the ready callback while the screen is interlaced, with four rounds. Hello Kitty's Cube Frenzy and Kensei ask in their own VBlank handlers which field is
 shown (`GetODE`) and wait for the other one. With our step in front that was the wrong one, the handler waited for a whole picture, the next VBlank was pending
 when it was done, and the main program never ran again.
 
