@@ -175,7 +175,7 @@ static void __attribute__((noinline)) tally(const struct pv2_libcd_workspace *ws
 
 /* Callback setters by variable (as in tools/libcd_scan.py). CdSyncCallback, CdReadyCallback and CdReadCallback differ
  * only in their variable, so placement and call rules often cannot tell them apart (Gran Turismo 2). CdInit stores
- * the default sync, ready and read callbacks in that order, which names each variable.
+ * the default sync, ready and read callbacks in that order, or calls the setters with them, which names each variable.
  *
  * A setter's name that is resolved must write its variable; if not, a placement named a twin that merely follows, and
  * the label is dropped (Test Drive 6). A name that is not resolved takes the one setter that writes its variable, and
@@ -188,9 +188,11 @@ static uint32_t setter_var(const pv2_image *im, uint32_t a) {
     int ok = 1;
     uint32_t w[5];
     for (unsigned i = 0; i < 5; ++i) w[i] = word_at(im, a + 4u * i, &ok);
+    const int behind = w[3] == 0x03e00008u;   /* the store behind the return, or before it */
+    const uint32_t store = w[3 + behind];
     if (!ok || w[0] >> 16 != 0x3c02u || w[1] >> 16 != 0x8c42u || w[2] >> 16 != 0x3c01u ||
-        w[3] != 0x03e00008u || w[4] >> 16 != 0xac24u) return 0;
-    if ((w[0] & 0xffffu) != (w[2] & 0xffffu) || (w[1] & 0xffffu) != (w[4] & 0xffffu)) return 0;
+        w[4 - behind] != 0x03e00008u || store >> 16 != 0xac24u) return 0;
+    if ((w[0] & 0xffffu) != (w[2] & 0xffffu) || (w[1] & 0xffffu) != (store & 0xffffu)) return 0;
     return ((w[0] & 0xffffu) << 16) + (uint32_t)(int32_t)(int16_t)(w[1] & 0xffffu);
 }
 static void callbacks_by_cdinit(const pv2_image *im, struct pv2_libcd_workspace *ws, uint32_t n,
@@ -210,6 +212,8 @@ static void callbacks_by_cdinit(const pv2_image *im, struct pv2_libcd_workspace 
     for (o = 0; o < size && count < 3; o += 4u) {
         int ok = 1;
         uint32_t w = word_at(im, init + o, &ok);
+        const uint32_t var = ok && w >> 26 == 3u ? setter_var(im, (init & 0xf0000000u) | (w & 0x03ffffffu) << 2) : 0;
+        if (var) stores[count++] = var;   /* Destruction Derby Raw */
         if (!ok || w >> 26 != 0x2bu || ((w >> 21) & 31u) != 1u || ((w >> 16) & 31u) == 0) continue;
         for (uint32_t back = 4u; back <= 12u; back += 4u) {
             uint32_t v = word_at(im, init + o - back, &ok);
@@ -223,7 +227,7 @@ static void callbacks_by_cdinit(const pv2_image *im, struct pv2_libcd_workspace 
     if (count != 3 || stores[0] == stores[1] || stores[1] == stores[2] || stores[0] == stores[2]) return;
     for (k = 0; k < 3; ++k) {
         if (out->count[names[k]] == 1) {
-            if (setter_var(im, out->address[names[k]]) == stores[k]) continue;
+            if (setter_var(im, out->address[names[k]]) == stores[k]) { pick[k] = out->address[names[k]]; continue; }
             wrong[k] = 1;
         }
         for (i = 0; i < n; ++i) {
@@ -236,7 +240,8 @@ static void callbacks_by_cdinit(const pv2_image *im, struct pv2_libcd_workspace 
     for (k = 0; k < 3; ++k) {
         if (!pick[k] && !wrong[k]) continue;
         for (i = 0; i < out->accepted_count; ++i)
-            if (ws->accepted[i].name == names[k] && ws->accepted[i].address != pick[k]) {
+            if (ws->accepted[i].address != pick[k] ? ws->accepted[i].name == names[k]
+                                                  : ws->accepted[i].name == PV2_LIBCD_CdSetDebug) {   /* the same words, too */
                 ws->accepted[i] = ws->accepted[--out->accepted_count];
                 --i;
             }
@@ -302,19 +307,25 @@ static uint32_t __attribute__((noinline)) accessor_of(const pv2_image *im, const
     }
     return pick;
 }
-static void status_by_control(const pv2_image *im, struct pv2_libcd_workspace *ws, uint32_t n,
-                              struct pv2_libcd_result *out) {
+/* CD_status: what CdControl and its kind read; 0: not known. */
+static uint32_t __attribute__((noinline)) status_var(const pv2_image *im, const struct pv2_libcd_workspace *ws, uint32_t n,
+                                                     const struct pv2_libcd_result *out) {
     static const uint16_t controls[3] = {PV2_LIBCD_CdControl, PV2_LIBCD_CdControlF, PV2_LIBCD_CdControlB};
-    uint32_t var = 0, hit, pick, i, k;
-    tally(ws, out);
-    if (out->count[PV2_LIBCD_CdStatus] == 1) return;
-    for (k = 0; k < 3; ++k) {
-        uint32_t v;
+    uint32_t var = 0;
+    for (uint32_t k = 0; k < 3; ++k) {
         if (out->count[controls[k]] != 1) continue;
-        v = body_var(im, ws, n, out, controls[k], 0x24u);
-        if (v <= 1u || (var && v != var)) return;
+        const uint32_t v = body_var(im, ws, n, out, controls[k], 0x24u);
+        if (v <= 1u || (var && v != var)) return 0;
         var = v;
     }
+    return var;
+}
+static void status_by_control(const pv2_image *im, struct pv2_libcd_workspace *ws, uint32_t n,
+                              struct pv2_libcd_result *out) {
+    uint32_t hit, pick, i, k;
+    tally(ws, out);
+    if (out->count[PV2_LIBCD_CdStatus] == 1) return;
+    const uint32_t var = status_var(im, ws, n, out);
     if (!var || (hit = accessor_of(im, ws, n, PV2_LIBCD_CdStatus, var)) == n) return;
     pick = ws->hits[hit].address;
     /* A placement labels these twins by position. Psy-Q 4.6/4.7 links only those a program uses, in the order of
@@ -343,13 +354,13 @@ static void status_by_control(const pv2_image *im, struct pv2_libcd_workspace *w
  * returns an address ("lui v0,hi; jr ra; addiu v0,v0,lo"). Not found, the game would read libcd's own copy, which
  * nobody writes any more (Tenchu 2). CD_cw stores the command it sends from a saved register, its only such byte
  * store to a variable: CD_com. CD_pos is 12 behind CD_status and, where CD_com is 17 behind it, CD_mode 16 (every
- * library of the corpus). */
+ * library of the corpus). A program may have CdLastCom and no CdStatus (Donald Duck: Quack Attack). */
 static void accessors_by_command(const pv2_image *im, struct pv2_libcd_workspace *ws, uint32_t n,
                                  struct pv2_libcd_result *out) {
     static const uint16_t names[3] = {PV2_LIBCD_CdLastPos, PV2_LIBCD_CdMode, PV2_LIBCD_CdLastCom};
     tally(ws, out);
-    if (out->count[PV2_LIBCD_CdStatus] != 1) return;
-    const uint32_t status = accessor_var(im, out->address[PV2_LIBCD_CdStatus]);
+    if (out->count[PV2_LIBCD_CdStatus] > 1) return;
+    const uint32_t status = out->count[PV2_LIBCD_CdStatus] ? accessor_var(im, out->address[PV2_LIBCD_CdStatus]) : status_var(im, ws, n, out);
     const uint32_t com = body_var(im, ws, n, out, PV2_LIBCD_CD_cw, 0x28u) - status;
     if (!status || (com != 16u && com != 17u)) return;
     const uint8_t behind[3] = {12u, 16u, (uint8_t)com};
@@ -580,10 +591,11 @@ static void drop_twins(const pv2_image *image, struct pv2_libcd_workspace *ws, u
 /* Step 4: an accepted function that calls another place than the one its callee was found at contradicts the labelling: both names
  * count as not found (UINT32_MAX). */
 static void find_conflicts(const pv2_image *image, struct pv2_libcd_workspace *ws, uint32_t n, struct pv2_libcd_result *out) {
-    static uint8_t conflicted[PV2_LIBCD_NAMES];
+    uint8_t *const conflicted = (uint8_t *)ws->filter;   /* all hits are found: nobody needs the filter any more */
     uint32_t i;
+    _Static_assert(sizeof ws->filter >= PV2_LIBCD_NAMES, "room for a flag per name");
     tally(ws, out);
-    for (i = 0; i < PV2_LIBCD_NAMES; ++i) conflicted[i] = 0;
+    __builtin_memset(conflicted, 0, PV2_LIBCD_NAMES);
     for (i = 0; i < n; ++i) {
         const struct pv2_body *b = &pv2_bodies[ws->hits[i].body];
         if (!b->rule_count || !is_accepted(ws, out, b->name, ws->hits[i].address)) continue;

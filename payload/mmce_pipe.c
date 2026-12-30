@@ -833,10 +833,9 @@ static __attribute__((noinline)) int read_pack(uint32_t at, uint8_t *dst, uint32
     }
     return 0;
 }
-/* The program of that name in the pack: its record, 0: none, or refused. Name by name, for the stack of a small loader
+/* The program with this name (its hash) in the pack: its record, 0: none, or refused. Name by name, for the stack of a small loader
  * may have 700 bytes (Psygnosis' demo discs). */
-static __attribute__((noinline)) uint32_t find_program(const char *name, struct pv2_module_start *start) {
-    const uint32_t h = name_hash(name);
+static __attribute__((noinline)) uint32_t find_program(uint32_t h, struct pv2_module_start *start) {
     uint32_t i = 0, word;
     crash_mmce_cancel_read();
     for (;; ++i) {
@@ -864,7 +863,7 @@ static void pv2_irq_detach(void) { }
 int pv2_load_program(const char *name, uint32_t stack_base, uint32_t stack_offset) {   /* from pv2_load_exec, v2_back.S */
     struct pv2_module_start r;
     uint32_t starter[PV2_STARTER_MAX / 4u];
-    const uint32_t record = find_program(name, &r);
+    const uint32_t record = find_program(name_hash(name), &r);
     /* the BIOS's own has no disc, and its table may lead here */
     if (!record || read_pack(PV2_PACK_STARTER, (uint8_t *)starter, sizeof starter)) return 0;
     pv2_irq_detach();
@@ -907,7 +906,7 @@ int pv2_load(const char *name, uint32_t *header) {
 #ifdef MMCE_STREAM
     pv2_irq_busy = 1;
 #endif
-    if (!find_program(name, &r)) goto out;
+    if (!find_program(name_hash(name), &r)) goto out;
     if (pv2_exec.pack) stride = 2048u;
     else r.text -= stride << 19;                    /* not through the window without a guard (launcher/pack.c) */
     for (; !test && at < r.bytes; at += 2048u, r.text += stride)
@@ -922,6 +921,41 @@ out:
 #endif
     bios_a0(0x44, 0, 0, 0);                         /* FlushCache */
     return ok;
+}
+
+/* BIOS Exec (A0h:43h) in a loader that unpacks the game's programs: such a program is on no sector as it is, so it is
+ * patched here, in memory (Jonah Lomu Rugby). Its name in the pack is the sum over the header's first four words and
+ * the text; r.changed are records like a module's, with nothing in them but what patching changed. The module starter brings that and
+ * comes back, as their entry is a "jr ra". It goes behind the text (r.bss): the loader's stack may have no
+ * room for it (UEFA Challenge: right above the loader's variables). The header can be there (Ace Combat 3), so it is
+ * put back afterwards. One that the pack does not have needs no patch. */
+int pv2_exec_program(volatile uint32_t *header, uint32_t argc, uint32_t argv) {
+    struct pv2_module_start r;
+    uint32_t saved[15];                             /* struct EXEC */
+#ifdef MMCE_STREAM
+    pv2_irq_busy = 1;
+#endif
+    if (find_program(pv2_image_sum(pv2_image_sum(0, header, 16), (const volatile uint32_t *)(uintptr_t)header[2], header[3]), &r)) {
+        volatile uint32_t *const starter = (volatile uint32_t *)(uintptr_t)r.bss;
+        for (uint32_t i = 0; i < 15u; ++i) saved[i] = header[i];
+        while (read_pack(PV2_PACK_STARTER, (uint8_t *)r.bss, PV2_STARTER_MAX)) { }
+        crash_mmce_cancel_read();
+        /* the exception vector stays */
+        for (uint32_t i = 0; i < 4u; ++i) starter[PV2_STARTER_PARAMS / 4u + 6u + i] = R32(0x80000080u + 4u * i);
+        bios_a0(0x44, 0, 0, 0);                     /* FlushCache */
+        for (uint32_t i = 0; i < 4u && r.changed[i]; ++i) {
+            register uint32_t a3 __asm__("$7") = 0, a1 __asm__("$5") = 0, t8 __asm__("$24") = r.changed[i], t9 __asm__("$25") = (uint32_t)(uintptr_t)starter + PV2_STARTER_BY_NAME;
+            __asm__ volatile("move $16,$28\n\tjalr $25\n\tnop\n\tmove $28,$16" : "+r"(a1), "+r"(a3), "+r"(t8), "+r"(t9)
+                             :: "$1", "$2", "$3", "$4", "$6", "$8", "$9", "$10", "$11", "$12", "$13", "$14", "$15", "$16", "$31", "memory");
+        }
+        for (uint32_t i = 0; i < 15u; ++i) header[i] = saved[i];
+    }
+    crash_mmce_cancel_read();
+#ifdef MMCE_STREAM
+    pv2_irq_busy = 0;
+#endif
+    bios_a0(0x44, 0, 0, 0);                         /* FlushCache */
+    return bios_a0(0x43, (uint32_t)(uintptr_t)header, argc, argv);
 }
 
 /* v2_back.S: the module starter onto the stack; does not come back without it. */
@@ -1280,7 +1314,7 @@ extern int cd_worker_pump(int blocking, unsigned budget);
 extern void cd_dispatch_completion(void);
 extern uint32_t mmce_game_gp;
 /* What the last ticks saw; one block, one address (the resident is short of room). */
-static struct irq_state { uint32_t steps_seen, epc[2], at; uint16_t starved, end, start; uint8_t worked, clock, file, spin; } irq_state;   /* worked: 1, or MORE; and RAN */
+static struct irq_state { uint32_t steps_seen, epc, at; uint16_t starved, end, start, due; uint8_t worked, clock, file, spin, here; } irq_state;   /* worked: 1, or MORE; and RAN */
 #define MORE 2u
 #define RAN 4u
 #define LONG 8u   /* more, and the quiet time was long: a sector waits to be told (v2_stream.c FLAGGED) */
@@ -1375,7 +1409,8 @@ extern void worker_invoke_callback(pv2_cd_callback, int, uint8_t *);
 /* One tick for each VBlank. It can come here again before the program ran one instruction, if the kernel serves
  * another interrupt first or a handler opens the interrupts itself (docs/GAME_NOTES.md, One tick for each VBlank). It
  * is the same one if at most 40 lines have passed since the last tick's end and the place is the same, or right
- * behind a mtc0 to SR.
+ * behind a mtc0 to SR. Not if a picture's time has passed since that tick began: with a waiting program a tick can last until shortly before
+ * the next VBlank, and every second one was lost (Need for Speed III).
  *
  * Only a tick that did something is followed by a skipped one, and never are two skipped in a row: in a program that
  * resets root counter 1 at every VBlank the lines always say the same (Street Fighter Alpha 3). After a tick that
@@ -1394,7 +1429,7 @@ __attribute__((noinline)) void pv2_irq_tick(uint32_t epc) {
             if (lines < 41u && R16(0xbf801074u) & 0x10u) { pv2_quiet = LATE_QUIET; return; }   /* the same VBlank again */
             worked = LONG;                                     /* the program has turned that counter's interrupt off: now, then */
         }
-        if (lines < 41u && ((R32(epc - 4u) & 0xffe0ffffu) == 0x40806000u ? (worked & (RAN | MORE)) == RAN :
+        if (lines < 41u && (int16_t)(start - s->due) < 0 && ((R32(epc - 4u) & 0xffe0ffffu) == 0x40806000u ? (worked & (RAN | MORE)) == RAN :
                             lines && worked & 1u && epc == s->at)) { s->worked = 0; return; }
     }
     KEEP(worked);
@@ -1420,7 +1455,7 @@ static struct { uint8_t ticks, closed, open, waited; } lid;
  * disc is still there. */
 static __attribute__((noinline)) void change_disc(void) {
     uint32_t r[3];                                  /* the start of struct pv2_disc_record */
-    _Static_assert(__builtin_offsetof(struct pv2_disc_record, about) == sizeof r, "disc record");
+    _Static_assert(__builtin_offsetof(struct pv2_disc_record, disc_config) == sizeof r, "disc record");
     cd_stream_stop();
     crash_mmce_cancel_read();
     if (read_pack(PV2_PACK_DISC, (uint8_t *)r, sizeof r)) return;
@@ -1554,12 +1589,13 @@ void pv2_thread_work(uint32_t epc, uint32_t *kept) {   /* kept: $s0-$s7, $fp and
 #include "tick_debug.h"
 static unsigned irq_work(uint32_t epc, struct irq_state *s, unsigned worked) {
     const int game_pc = game_code(epc);
+    /* Where the last VBlank found it, but not in VSync: the program waits. Three VBlanks must say so, or this one and the look
+     * after a sector (a loader that unpacks what it has between two waits: Rayman 2). */
+    const uint8_t here = !idle_restore_point && epc - s->epc + IRQ_SPIN_BYTES < 2u * IRQ_SPIN_BYTES;
     if (!(worked & MORE)) {                             /* else the tick goes on after a sector (irq_quiet) */
         DEBUG_TICK_BEGINS();
-        /* the idle restore point recurs every VBlank but is a VSync wait, not a spin */
-        s->spin = !idle_restore_point && epc - s->epc[0] + IRQ_SPIN_BYTES < 2u * IRQ_SPIN_BYTES &&
-                  s->epc[0] - s->epc[1] + IRQ_SPIN_BYTES < 2u * IRQ_SPIN_BYTES;
-        s->epc[1] = s->epc[0]; s->epc[0] = epc;
+        s->spin = here & s->here;
+        s->here = here; s->epc = epc;
         /* paced stream ready event (v2_stream.c), same guards as transfers */
         int may_fire = game_pc && !read_pumping && !bus_taken();
         KEEP(may_fire);
@@ -1576,6 +1612,7 @@ static unsigned irq_work(uint32_t epc, struct irq_state *s, unsigned worked) {
         s->start = T1_COUNT;
         worked &= LONG;                                 /* LONG alone: not late again (pv2_irq_tick) */
     } else if (worked & LATE) s->start = (uint16_t)(T1_COUNT - LATE_LINES);   /* the program may have set the counter meanwhile */
+    else s->spin |= here;                               /* after a sector and its quiet time: it waits for the next one */
     const int spin = s->spin, file = s->file;
     const unsigned stream = cd_stream_extra_lines();    /* 1: a load through the ready callback, more: a movie */
     /* A CdRead that the idle poll does not serve gets the time of a waiting program: a drive would deliver it while
@@ -1613,6 +1650,7 @@ static unsigned irq_work(uint32_t epc, struct irq_state *s, unsigned worked) {
     _Static_assert(IRQ_BACKGROUND_LINES + 39u <= 262u - PAD_QUIET_LINES &&
                    IRQ_FRAME_MARGIN >= PAD_QUIET_LINES, "all end before the quiet time");
     const uint16_t start = s->start;
+    s->due = (uint16_t)(start + frame - 10u);   /* the next VBlank */
     uint32_t empty = 0, releases0 = bus_releases, most = 2048u, rounds = 0;
     /* Bursts: one step for all the time there is (six sectors, five on NTSC). The program's VBlank work must still
      * end in time, so IRQ_BURST_SPARE lines more stay free. A load through the ready callback gets two sectors and

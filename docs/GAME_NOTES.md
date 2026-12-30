@@ -46,6 +46,9 @@ The idle poll in VSync, the program's own polls and the VBlank tick share the wo
   same place, but right behind a `mtc0` to SR.
 - **Street Fighter Alpha 3** resets root counter 1 at every VBlank and waits in a loop of three instructions: the lines and the place always say
   "the same". So only a tick that did something is followed by a skipped one, never two in a row.
+- **Need for Speed III** waits in a short loop while its callback loads. The tick ended less than 40 lines before the next VBlank, which was taken for the
+  same one: every second VBlank was lost. Its callback also registers itself again after each sector, and was taken for one that only sets a flag. From the
+  start to the menu it took 24 s, with both corrected 16; the drive takes 18.5 (emulator).
 - **Final Fantasy VIII's films** ran at half their speed when the place of a tick's first part was compared, for the program had run meanwhile. After a tick that
   went on later, the place of its last part counts.
 

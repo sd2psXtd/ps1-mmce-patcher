@@ -69,16 +69,20 @@ Episode II, PlayStation Picks, Ridge Racer (USA), Ridge Racer Revolution (Europe
 
 - **Packed boot programs** (Gran Turismo, Lunar, Rollcage, NBA Live 96 and others) work if the image was made, or brought up to date, by
   the current app or `mmce_disc.py`: it unpacks them on the computer.
-- **A program that unpacks and starts the next one by itself** is not supported yet. The game stops at that point, mostly after its
-  logos: Ace Combat 3, Destruction Derby Raw, Disney's Donald Duck, Gekido (Europe), Jonah Lomu Rugby, The Jungle Book Groove Party, The Mission,
-  Moto Racer World Tour, Porsche Challenge (Europe), Rayman 2, Rayman Rush, Rollcage (demo), Rollcage Stage II, Spider, Sydney 2000, Time Commando,
-  Trash It, UEFA Challenge, V.I.P., WWF SmackDown! 1 and 2. Asterix & Obelix Take on Caesar goes on after 24 dark seconds.
+- **Programs that unpack others and start them** with the BIOS call `Exec` work if the image was made, or brought up to date, by the current
+  app: it finds these programs on the computer. Seen running in the emulator, next to the unpatched game: Ace Combat 3, Asterix & Obelix Take
+  on Caesar, Destruction Derby Raw, Disney's Donald Duck, Jonah Lomu Rugby, The Mission, Porsche Challenge (Europe), Rayman Rush, Spider,
+  Time Commando, Trash It, UEFA Challenge, V.I.P., WWF SmackDown! 1 and 2. None of them was tried on a console yet.
+- **Not found this way**, so the game stops after its first screens: Moto Racer World Tour, Rollcage (demo), Rollcage Stage II, and the demos of the
+  "Powerline" menu on McDonald's Demo 03 (Europe). The Rayman 2 demo on Play Zone 24 (Germany) goes black after its logos, the reason is not known.
+- **Not known:** Rayman 2 (the full game), Sydney 2000, The Jungle Book Groove Party, Destruction Derby Raw (demo). In the emulator the unpatched discs do not get far either.
 
 ## Known faults
 
 | Game | |
 |---|---|
 | NBA Fastbreak '98 | its films bring a packed CD library of their own, which the patcher does not see: the game stops there |
+| Gekido (Europe) | its copy protection asks the drive for its position and gets no answer it accepts: stops at a black screen |
 | Devil Dice | short gaps in the sound of the film: the game keeps the interrupts off for too long |
 | Spyro: Year of the Dragon (USA, second pressing "Rev 1", Greatest Hits) | on American and Japanese consoles it stops at the dragon egg in front of the title: Sony's check for modified consoles is in a part of the game that the patcher does not see, and waits for the disc drive, which is empty. The first American pressing has no such stop. European consoles run both |
 | Raiden Project (Europe) | stops |

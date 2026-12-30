@@ -31,6 +31,7 @@ First release with the game menu and the companion app.
 
 - **Speed:** reads in bursts without an acknowledge for each byte, up to 1270 KiB/s on a console with a wireless controller and 750 with a
   wired one (137 before). The rate is measured at each start and follows the bus during the game.
+- **Loading** in the background of a waiting program loses no time any more: Need for Speed III, Rayman 2 and others were at half the drive's speed.
 - **Sound of the disc:** films, XA music and audio tracks are played by the console's CD controller.
 - **Films** keep their sound if the console is too slow for all pictures, and the pictures come evenly: the intro of Need for Speed III shows
   15 a second (8 in earlier builds).
@@ -41,8 +42,11 @@ First release with the game menu and the companion app.
 - Music from the disc does not delay the picture any more: parts of the character screen of Street Fighter EX2 Plus flickered.
 - The picture of some films does not stand still any more (Breath of Fire III, Wipeout).
 - **Games on several discs:** playlists (`.m3u`); opening and closing the lid puts in the next disc.
-- **Programs:** all programs of a disc are patched, up to 48, including those in archive files, without a header, or packed. They may start and
+- **Programs:** all programs of a disc are patched, up to 64, including those in archive files, without a header, or packed. They may start and
   return to one another through LoadExec, Load, Exec or their own loaders.
+- **Games that unpack their programs themselves** and start them with the BIOS call Exec: Ace Combat 3, Destruction Derby Raw, Disney's Donald Duck,
+  Jonah Lomu Rugby, The Mission, Porsche Challenge, Rayman Rush, Spider, Time Commando, Trash It, UEFA Challenge, V.I.P., WWF SmackDown! 1 and 2.
+  Use *Bring older images up to date* for existing images of these and of Asterix & Obelix Take on Caesar.
 - All retail BIOS versions are known now, those of the last SCPH-102 and SCPH-1002 too: games had less room for the patcher's code there.
 - 26 more games on European consoles, among them Crash Bash, MLB 2005, Vandal Hearts II and Wild Arms 2: they have Sony's check for modified consoles,
   which is over by itself there.

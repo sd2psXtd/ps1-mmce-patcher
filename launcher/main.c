@@ -19,11 +19,10 @@ struct session g;
 struct iso disc = {.sector = (uint8_t *)(uintptr_t)DISC_SECTOR};
 uint8_t disc_handle;
 uint32_t selected_ack;
-struct disc_about about;
 struct disc_set discs;
 int launched_by_suite;
-char boot_name[NAME_CAP];
-static char image_name[NAME_CAP], game_id[MMCE_GAME_ID_MAX + 1];
+#define image_name EARLY_NAMES.image
+#define game_id EARLY_NAMES.game
 static const char *game_id_state = "GAME ID: NOT SENT";
 /* SYSTEM.CNF text: only parsed before calibration, so it lives in the still
  * free game area below the calibration buffers (loader.ld, 0x801bb000). */
@@ -266,7 +265,7 @@ static void open_data_track(void) {
     g.data_fd = 0xff;
     if (!about.track_type[0]) return;
     int e = open_blob("SECT", MMCE_FS_BLOB_READ, &fd);
-    if (e == 1) { no_blob_views = 1; message("MMCE HAS NO BLOB VIEWS: NO MODULE PACK, NO RAW STREAM"); }
+    if (e == 1) { no_blob_views = 1; message("NO BLOB VIEWS: NO PACK, NO RAW STREAM"); }
     if (e) return;
     struct file f = {g.bus, g.slot, fd};
     g.data_stride = sector_layout(fd, &g.data_offset);
@@ -293,7 +292,7 @@ static uint16_t load_subq(const sio_bus_t *bus, unsigned slot) {
 static int read_about(const sio_bus_t *bus, unsigned slot) {
     uint8_t first, last, unused;
     uint32_t before = 0;
-    for (uint32_t i = 0; i < sizeof about; ++i) ((uint8_t *)&about)[i] = 0;
+    __builtin_memset(&about, 0, sizeof about);
     if (pv2_disc_toc(bus, slot, disc_handle, 0, &first, &last, &about.leadout) || !about.leadout || first != 1 || !last || last > 99) return -1;
     about.tracks = last; about.data_sectors = about.leadout;
     for (uint8_t i = 0; i < last; ++i) {   /* ascending from 0: the payload relies on it */
@@ -423,7 +422,7 @@ static const char *patch_disc(unsigned number, struct extent exe, const struct r
     for (unsigned pass = 0;; ++pass) {
         if (g.pack_fd != 0xff) { struct file pf = {g.bus, g.slot, g.pack_fd}; (void)close_file(&pf); g.pack_fd = 0xff; }
         if (pass)   /* REPACK: modules again, inside the boot EXE's kernel RAM */
-            message(share_off && !boot_kfree_known ? "REPACKING MODULES WITHOUT SHARING" : "REPACKING MODULES INSIDE THE BOOT EXE'S KERNEL RAM");
+            message(share_off && !boot_kfree_known ? "REPACKING MODULES WITHOUT SHARING" : REPACK);
         build_pack(exe);
         if (several_discs() && !g.overlay) die("PATCHED SECTORS REFUSED BY THE MMCE");
         *packed = packed_boot();
@@ -631,8 +630,8 @@ EARLY static struct extent open_disc(struct console_registers *was) {
 #endif
     g.sound_map = find_sound_map();
     g.music = g.sound_map && g.burst && burst_sound(bus, slot, g.burst, g.burst_ladder, (uint16_t)baud, reread + 2048);
-    message(!g.sound_map ? ONCE("DISC SOUND: SILENT, NO SOUND MAP") : g.music ? ONCE("DISC SOUND: PLAYED BY THE CD CONTROLLER") :
-            ONCE("DISC SOUND: PLAYED BY THE CD CONTROLLER, NO AUDIO TRACKS"));
+    message(!g.sound_map ? ONCE("DISC SOUND: SILENT, NO SOUND MAP") : g.music ? ONCE("DISC SOUND: BY THE CD CONTROLLER") :
+            ONCE("DISC SOUND: BY THE CD CONTROLLER, NO AUDIO TRACKS"));
     g.sector_lines = sector_lines(pal);
     if (g.sector_lines != LINES_USUAL) hex_message(ONCE("LINES IN A SOUND SECTOR "), g.sector_lines);
     message(g.overlay ? ONCE("PATCHED SECTORS: SERVED BY THE MMCE") : ONCE("PATCHED SECTORS: REDIRECTED ON THE PS1"));
@@ -649,6 +648,8 @@ void launcher_main(void) {
     struct console_registers was;
     struct extent exe = open_disc(&was);
     __builtin_memset(__early_start, 0, (size_t)(__plan_end - __early_start));   /* the EARLY functions are gone */
+    __builtin_memset(&VALUES, 0, sizeof VALUES);
+
     const sio_bus_t *bus = g.bus; uint32_t baud = g.baud;
     const struct reader source = {read_program, &exe, program_size(exe)};
     struct exe_header h;
@@ -697,13 +698,13 @@ void launcher_main(void) {
     screen_clear();
     message("PATCHED IN RAM - SUMMARY");
     message(boot_name);
-    message(g.disc_mode ? "READS: MMCE DISC MOUNT (SECTOR READS)" : "READS: IMAGE FILE (BYTE READS)");
+    message(g.disc_mode ? "READS: MMCE DISC (SECTORS)" : "READS: IMAGE FILE (BYTES)");
     hex_message("SIO BAUD RELOAD ", baud);
     if (from_pack) message("LARGE BOOT EXE: STARTS FROM THE PACK");
     else {
         if (g.burst) message(boot_target.burst ? "DISC BURSTS: ON" : "DISC BURSTS: NO ROOM");
         message(boot_target.shared ? RESIDENT_SHARED : boot_target.in_libcd ? RESIDENT_LIBCD : RESIDENT_WINDOW);
-        message(boot_target.idle ? "VSYNC IDLE POLL: ON" : "VSYNC IDLE POLL: OFF (NO KNOWN VSYNC WAIT)");
+        message(boot_target.idle ? "VSYNC IDLE POLL: ON" : "VSYNC IDLE POLL: OFF (NO KNOWN WAIT)");
         if (boot_target.stream) message("STREAMING: ON (VBLANK IRQ + IDLE)");
         hex_message("KERNEL RAM AVAILABLE, BYTES ", kernel_bytes);
     }

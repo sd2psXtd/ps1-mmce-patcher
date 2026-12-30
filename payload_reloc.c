@@ -28,7 +28,7 @@ uint32_t pv2_payload_needed(const struct pv2_payload *p, const uint16_t *names, 
                             int mode, uint8_t needed[PV2_MAX_CHUNKS]) {
     uint32_t i, k, total = 0, n = 0;
     uint16_t list[PV2_MAX_CHUNKS];      /* the needed chunks, in the order found */
-    const struct pv2_symref *cfg[32];   /* up to 31 roots below */
+    const struct pv2_symref *cfg[32];   /* up to 32 roots below */
     const int last = PV2_BURSTS_ONLY(mode);
     uint32_t roots = 0;
     if (!p || p->chunk_count > PV2_MAX_CHUNKS) return 0;
@@ -48,6 +48,7 @@ uint32_t pv2_payload_needed(const struct pv2_payload *p, const uint16_t *names, 
     }
     if (mode & PV2_NEED_LOAD_EXEC) cfg[roots++] = &p->load_exec;
     if (mode & PV2_NEED_LOAD) cfg[roots++] = &p->load;
+    if (mode & PV2_NEED_EXEC) cfg[roots++] = &p->exec_program;
     if (mode & PV2_NEED_IDLE) cfg[roots++] = &p->idle_thunk;
     if (mode & PV2_NEED_STREAM) { cfg[roots++] = &p->stream_config; cfg[roots++] = &p->vblank; }
     if (mode & PV2_NEED_SCAN) cfg[roots++] = &p->overlay_check;

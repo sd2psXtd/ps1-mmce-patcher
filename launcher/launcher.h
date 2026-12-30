@@ -12,6 +12,7 @@
 #include <stddef.h>
 #include "core.h"
 #include "screen.h"
+#include "mmce/mmce.h"
 #include "mmce/mmce_fs.h"
 #include "mmce/mmce_disc.h"
 #include "sio/transport.h"
@@ -75,7 +76,6 @@ extern struct iso disc;
 #define DISC_SECTOR 0x801f7800u
 extern uint8_t disc_handle;
 extern uint32_t selected_ack;
-extern char boot_name[NAME_CAP];
 /* What the launcher and the residents know of the mounted disc (read_about). The first part is that of the residents'
  * struct cd_disc_config from `count` on (patch.c install_disc checks it), and of struct pv2_disc_record. */
 struct disc_about {
@@ -83,7 +83,6 @@ struct disc_about {
     uint8_t track_type[99];                   /* 0: audio */
     uint16_t subq;                            /* subchannel Q overrides on the device (0: none) */
 };
-extern struct disc_about about;
 /* The region of the console's ROM, where the games read it too. Sony's check for modified consoles does nothing on a
  * European one (libcd_layout.c): what is kept in an image counts for one kind of console. */
 static inline uint32_t european(void) { return *(const volatile uint8_t *)0xbfc7ff52u == 'E'; }
@@ -272,6 +271,7 @@ extern struct pv2_range boot_kfree[KERNEL_RANGES];
 extern uint32_t boot_kfree_count, boot_kfree_known;
 void parse_game_conf(const char *cnf_text);
 extern uint32_t cnf_tcb, cnf_event, cnf_stack;
+extern struct pv2_range kernel_moved;          /* where modules put the kernel's tables */
 void apply_game_conf(void);
 uint32_t kernel_key(void), card_state(void), *counter_flag(void);
 void kernel_ranges(const struct pv2_target *t, const struct pv2_image_facts *f);
@@ -296,6 +296,10 @@ extern uint8_t entry_module[PV2_MODULES];   /* redirect entry -> module index */
 enum { BOOT_AGAIN = 1, BOOT_PACKED };
 struct module { uint32_t lba, size, hash, boot; };
 extern struct module modules[PV2_MODULES];
+/* From this "sector" on: programs that are on no sector as they are. The boot program unpacks them and hands them to the BIOS's Exec
+ * (blob EEXE, ps1-mmce-image.md); hash is their key (payload/mmce_pipe.c pv2_exec_program). */
+#define FIRST_HANDED 0xf00000u
+#define HANDED(lba) ((lba) >= FIRST_HANDED)
 extern uint32_t module_count;
 /* The pieces of the residents outside the programs: address / 4 below, words above (32 KiB at most). 0: none. */
 extern uint32_t module_seg[PV2_MODULES][PV2_SEGMENTS];
@@ -319,7 +323,16 @@ struct values {
     struct pv2_range forbid[PV2_MODULES];
     struct pv2_range text[PV2_MODULES];   /* of every packed module */
 };
-_Static_assert(sizeof(struct values) <= 0xe00u, "the BIOS' stack is behind it");
+/* Behind them, from the start on: the boot EXE's name and `about`. */
+#define BEHIND_VALUES (*(struct behind_values *)(uintptr_t)(0x801ff000u + sizeof(struct values)))
+struct behind_values { struct disc_about disc; char boot[NAME_CAP]; };
+_Static_assert(sizeof(struct values) + sizeof(struct behind_values) <= 0xe00u, "the BIOS' stack is behind it");
+#define about BEHIND_VALUES.disc
+#define boot_name BEHIND_VALUES.boot
+/* In their place until the first program is looked at: only the EARLY functions need these. */
+#define EARLY_NAMES (*(struct early_names *)(uintptr_t)0x801ff000u)
+struct early_names { char image[NAME_CAP], game[MMCE_GAME_ID_MAX + 1]; };
+_Static_assert(sizeof(struct early_names) <= sizeof(struct values), "early names");
 #define module_forbid VALUES.forbid
 #define module_text VALUES.text
 void build_pack(struct extent boot);

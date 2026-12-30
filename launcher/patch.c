@@ -57,7 +57,7 @@ uint8_t *at_target(void *ctx, uint32_t a) {
     if (!t->module && (a < t->base || a - t->base >= t->size)) return (uint8_t *)(uintptr_t)a;
     uint32_t off = a - t->base;
     if (t->hole && off >= t->hole_at) {
-        if (off - t->hole_at < t->hole) die("PATCH IN ZEROS THAT ARE NOT LOADED");
+        if (off - t->hole_at < t->hole) die("PATCH IN UNLOADED ZEROS");
         off -= t->hole;
     }
     return t->data + off;
@@ -120,7 +120,7 @@ static uint32_t module_reserve(void *ctx, struct pv2_range *r, uint32_t n, uint3
 static void resident_notices(const struct pv2_target *t, unsigned lost) {
     static const char *const text[PV2_RESIDENT_NOTICES] = {
         [PV2_RESIDENT_DROP_BASE] = "NO ROOM FOR READS WITHOUT BURSTS",
-        [PV2_RESIDENT_DROP_SCAN] = "NO ROOM TO CHECK OVERLAYS FOR A MOVIE PLAYER",
+        [PV2_RESIDENT_DROP_SCAN] = "NO ROOM FOR THE OVERLAY CHECK",
         [PV2_RESIDENT_DROP_UNCALLED] = "NO ROOM FOR UNCALLED LIBCD HOOKS",
         [PV2_RESIDENT_DROP_IDLE] = "NO ROOM FOR VSYNC IDLE POLL",
         [PV2_RESIDENT_TRY_WINDOW] = "RESIDENT NEEDS THE STACK WINDOW",
@@ -299,7 +299,7 @@ static int own_names(struct placement *p, int guard) {
 enum { GUARD_BYTES = 27u * 4u, GUARD_SLOT = 12u, GUARD_FEW = 3u, GUARD_MANY = 512u };
 static void plan_guard(struct pv2_resident_request *request, struct placement *p) {
     if (facts.kept_temps < GUARD_FEW || (p->tramp_bytes && p->own.slots)) return;
-    hex_message("TEMPORARY REGISTERS KEPT OVER CALLS ", facts.kept_temps);
+    hex_message("REGISTERS KEPT OVER CALLS ", facts.kept_temps);
     if (!p->tramp_bytes && !own_names(p, 1)) {
         const uint32_t bytes = GUARD_BYTES + GUARD_SLOT * p->own.count;
         p->guard = more_room(request, p, bytes, facts.kept_temps < GUARD_MANY ? 2 : 0);
@@ -373,7 +373,7 @@ static int want_sharing(const struct pv2_target *t, const struct placement *p, i
     for (uint32_t m = 0; m < module_count; ++m)
         if (module_forbid[m].end && module_forbid[m].start < low) low = module_forbid[m].start;
     for (uint32_t i = 0; i < share_kfree_count; ++i) room += share_kfree[i].end - share_kfree[i].start;
-    if (share_off || (boot_again && !part) || t->by_table || t->summed || redirect.count > SHARED_MODULES || (low == 0x80010000u && (p->stream || room < need))) return 0;
+    if (share_off || HANDED(modules[t->index].lba) || (boot_again && !part) || t->by_table || t->summed || redirect.count > SHARED_MODULES || (low == 0x80010000u && (p->stream || room < need))) return 0;
     for (uint32_t i = 0; i + 1u < redirect.count; ++i) if (redirect.e[i].flags & MODULE_SEGMENTS) return 0;
     return !placed || outside_text(t, p);
 }
@@ -446,7 +446,7 @@ static void place_for_modules(struct pv2_target *t, struct placement *p, struct 
         if ((now & HOME) && (plain & ~((request->mode & PV2_NEED_BURST) | (result->use_idle != 0)))) continue;
         place_resident(request, p, result);
         if (now & HOME) t->home = 1;
-        if (want & ~now & HOME) message("NO ROOM TO LET MODULES RETURN");
+        if (want & ~now & HOME) message("NO ROOM FOR MODULE RETURN");
         return;
     }
 }
@@ -459,7 +459,7 @@ static void place_at_home(struct pv2_target *t, struct placement *p, struct pv2_
     request->home = (struct pv2_range){t->base, t->base + t->size};
     t->home = !place_resident(request, p, result) && request->mode == mode && result->use_idle == was.use_idle && result->load_exec == was.load_exec;
     if (!t->home) {
-        message("NO ROOM TO LET PROGRAMS RETURN TO THIS ONE");
+        message("NO ROOM FOR MODULE RETURN");
         request->home = (struct pv2_range){0, 0};
         request->mode = mode; place_resident(request, p, result);
     }
@@ -540,12 +540,13 @@ static const char *choose_payload(struct placement *p, int mode) {
     p->stream = p->payload->stream_config.chunk != 0xffffu;
     return 0;
 }
-/* Which of the ways to start another program must be ours (PV2_NEED_LOAD_EXEC, PV2_NEED_LOAD), 0: none. A module's LoadExec needs
+/* Which of the ways to start another program must be ours (PV2_NEED_LOAD_EXEC, PV2_NEED_LOAD, PV2_NEED_EXEC), 0: none. A module's LoadExec needs
  * an overlay: without one modules read the disc unpatched (pack_module). The only module has none to start but itself (Wizardry). */
 static int starts_others(const struct pv2_target *t, int mode) {
     if (!module_count || !((mode & PV2_NEED_REDIRECT) || (g.overlay && redirect.count && (!t->module || t->boot || module_count > 1)))) return 0;
     int needs = t->by_table ? PV2_NEED_LOAD_EXEC : 0;
     for (uint32_t i = 0; i < facts.exec_sites; ++i) needs |= facts.exec_function[i] > 0x42u ? PV2_NEED_LOAD_EXEC : PV2_NEED_LOAD;
+    for (uint32_t i = 0; facts.exec_stub && i < module_count; ++i) if (HANDED(modules[i].lba)) needs |= PV2_NEED_EXEC;
     return needs;
 }
 /* What the resident needs for the way the program reads. Stream variant (CdReady, CdGetSector, ready callbacks):
@@ -554,7 +555,7 @@ static int starts_others(const struct pv2_target *t, int mode) {
 static int read_needs(struct placement *p, int mode) {
     if (p->stream) {
         if (g.disc_mode && g.data_fd != 0xff) mode &= ~PV2_NEED_DISC;
-        else if (g.disc_mode) message("STREAM: NO RAW DATA FILE, 2048-BYTE SECTORS ONLY");
+        else if (g.disc_mode) message("STREAM: 2048-BYTE SECTORS ONLY");
         mode |= PV2_NEED_STREAM | PV2_NEED_SCAN | PV2_NEED_MDEC;
         if (!facts.detected.count[PV2_LIBCD_StCdInterrupt]) mode |= PV2_NEED_PACE;
         if (g.sound_map) mode |= PV2_NEED_SOUND | PV2_NEED_SKIP;
@@ -573,7 +574,7 @@ static int place_starting_module(struct pv2_target *t, struct placement *p, stru
     request->load_exec = wanted;
     const int failed = place_resident(request, p, result);
     if (!inside || (!failed && !outside_text(t, p))) return failed;
-    message("LOADEXEC NOT HOOKED: NO ROOM IN THE MODULE");
+    message("NO MODULE ROOM FOR LOADEXEC HOOK");
     request->load_exec = without;
     return place_resident(request, p, result);
 }
@@ -608,8 +609,8 @@ static const char *place_returning(struct pv2_target *t, struct placement *p, st
     const int mode = request->mode;
     request->mode |= PV2_NEED_BACK;
     if (!place_resident(request, p, result) && result->load_exec == was.load_exec &&
-        (returns(t) || (request->mode == (mode | PV2_NEED_BACK) && result->use_idle == was.use_idle))) return 0;
-    message("NO ROOM FOR THE MODULE TO RETURN");
+        (facts.leaves_at || returns(t) || (request->mode == (mode | PV2_NEED_BACK) && result->use_idle == was.use_idle))) return 0;
+    message("NO ROOM FOR MODULE RETURN");
     request->mode &= ~PV2_NEED_BACK;
     return place_resident(request, p, result) ? NO_ROOM : 0;
 }
@@ -641,7 +642,7 @@ static struct pv2_range high_pieces(const struct pv2_target *t, const struct pla
 /* What the resident must contain and where it goes: in p, and in t what the module starter must know. Returns why not, or 0. */
 static const char *plan_resident(struct pv2_target *t, int mode, struct placement *p) {
     const char *why;
-    for (uint32_t i = 0; i < sizeof *p; ++i) ((uint8_t *)p)[i] = 0;
+    __builtin_memset(p, 0, sizeof *p);
     if ((why = choose_payload(p, mode))) return why;
     mode &= ~PV2_NEED_WORKER;
 
@@ -650,7 +651,7 @@ static const char *plan_resident(struct pv2_target *t, int mode, struct placemen
     kernel_ranges(t, &facts);
     if (t->module && !t->boot) module_demands(t);
     const int part = part_of_boot(t, &facts);
-    if (part) { message("MODULE IS A PART OF THE BOOT PROGRAM"); kernel_free_count = 0; }   /* no RAM of its own, only the shared resident */
+    if (part) { message("MODULE INSIDE BOOT EXE"); kernel_free_count = 0; }   /* no RAM of its own, only the shared resident */
     if ((!t->module || t->first) && module_ram_taken()) return REPACK;
     int share_idle = 0;
     p->sector_frame = facts.sector_frame; p->whole = facts.whole_reads != 0;
@@ -709,7 +710,7 @@ static const char *plan_resident(struct pv2_target *t, int mode, struct placemen
         t->starter_at = starter_room(t);   /* also to take the VBlank hook out when the module returns */
         if (t->starter_at && t->apart && (why = place_returning(t, p, &request, &result))) return why;
     }
-    if (t->module && !t->inside && !t->starter_at && outside_text(t, p)) message("NO ROOM FOR THE MODULE STARTER IN THE TEXT");
+    if (t->module && !t->inside && !t->starter_at && outside_text(t, p)) message("NO ROOM FOR THE MODULE STARTER");
 
     /* What it has got. */
     t->in_libcd = result.in_libcd;
@@ -1042,9 +1043,17 @@ static const char *install(struct pv2_target *t, const struct placement *p) {
         tput32(t, at, (start ? 0x0c000000u : 0x08000000u) | (placed_at(p, start ? &payload->load_exec : &payload->load) >> 2 & 0x03ffffffu));
         if (!start) tput32(t, at + 4u, 0x34a50001u);
     }
+    if (p->load_exec & PV2_NEED_EXEC) {
+        tput32(t, facts.exec_stub, 0x08000000u | (placed_at(p, &payload->exec_program) >> 2 & 0x03ffffffu)); tput32(t, facts.exec_stub + 4u, 0);
+    }
     note_image(t, p);
     if (!t->module) return 0;
-    if (p->mode & PV2_NEED_BACK) { t->back = placed_at(p, &payload->back); t->notes = placed_at(p, &payload->notes); }
+    if (p->mode & PV2_NEED_BACK) {
+        t->back = placed_at(p, &payload->back); t->notes = placed_at(p, &payload->notes);
+        if (facts.leaves_at) {   /* by the end of the BIOS's Exec, which does the same with $s0: the starter knows the way there */
+            tput32(t, facts.leaves_at, 0x08000000u | (t->back >> 2 & 0x03ffffffu)); tput32(t, facts.leaves_at + 4u, 0x00808021u);
+        }
+    }
     for (uint32_t i = 0; i < plan.count; ++i) tput32(t, plan.entries[i].address, patch_plan_word(&plan.entries[i]));
     return 0;
 }
@@ -1134,7 +1143,7 @@ const char *patch_target(struct pv2_target *t, int mode) {
     }
     if (!t->module || t->first) g.copied_loader = facts.copied_loader != 0;
     t->by_table = facts.copied_loader || (g.copied_loader && jumps_below(t));
-    if (t->by_table) message("PROGRAMS START THROUGH A COPIED LOADER");
+    if (t->by_table) message("PROGRAMS START BY A COPIED LOADER");
     /* A loader: it shows a picture at most and starts the next program with the BIOS's LoadExec. */
     if (loader() && ((!facts.exec_sites && !t->by_table) || module_count <= (uint32_t)t->module)) return NO_LIBCD_CALLS;
     if (!facts.reset_callback) message("NO LIBETC RESETCALLBACK FOUND FOR CDINIT");
@@ -1156,7 +1165,9 @@ const char *patch_target(struct pv2_target *t, int mode) {
         warn(t->module ? WARN_SUBQ_MODULE : WARN_SUBQ_BOOT);
         why = plan_resident(t, mode & ~PV2_NEED_SUBQ, &place);
     }
-    if (why || (t->module && t->shared)) return why;
+    if (why) return why;
+    if (facts.heap_at) tput32(t, facts.heap_at, 0x3484e000u);   /* ori $a0,$a0 */
+    if (t->module && t->shared) return 0;
     why = plan_patches(t, &place);
     if (why) return why;
     t->idle = place.use_idle; t->stream = place.stream;

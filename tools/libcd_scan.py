@@ -613,18 +613,20 @@ def scan_functions(text, base, fsigs, call_rules=None):
                     accepted[name].discard(addr)
     # Callback setters by variable (mirrors libcd_detect.c callbacks_by_cdinit):
     # the setters are twins that differ only in their variable. CdInit stores
-    # the default sync, ready and read callbacks in that order. A resolved
-    # setter name must write its CdInit variable (else no change); an
-    # unresolved name takes the one setter hit writing its variable.
+    # the default sync, ready and read callbacks in that order, or calls the
+    # setters with them. A resolved setter name must write its CdInit variable
+    # (else it is dropped); an unresolved name takes the one setter hit writing
+    # its variable. CdSetDebug, the same words, is not where one of them is.
     def word(a):
         pos = a - base
         return int.from_bytes(text[pos:pos + 4], 'little') if 0 <= pos <= len(text) - 4 else None
     def setter_var(a):
         w = [word(a + 4 * i) for i in range(5)]
+        store, back = (w[4], w[3]) if w[3] == 0x03e00008 else (w[3], w[4])    # behind the return, or before it
         if None in w or w[0] >> 16 != 0x3c02 or w[1] >> 16 != 0x8c42 or w[2] >> 16 != 0x3c01 or \
-                w[3] != 0x03e00008 or w[4] >> 16 != 0xac24:
+                back != 0x03e00008 or store >> 16 != 0xac24:
             return 0
-        if (w[0] & 0xffff) != (w[2] & 0xffff) or (w[1] & 0xffff) != (w[4] & 0xffff):
+        if (w[0] & 0xffff) != (w[2] & 0xffff) or (w[1] & 0xffff) != (store & 0xffff):
             return 0
         lo = w[1] & 0xffff
         return (((w[0] & 0xffff) << 16) + (lo - 0x10000 if lo & 0x8000 else lo)) & 0xffffffff
@@ -635,6 +637,10 @@ def scan_functions(text, base, fsigs, call_rules=None):
         stores = []
         for o in range(0, size, 4):
             w = word(init + o)
+            if w is not None and w >> 26 == 3 and setter_var(init & 0xf0000000 | (w & 0x3ffffff) << 2):
+                stores.append(setter_var(init & 0xf0000000 | (w & 0x3ffffff) << 2))
+                if len(stores) == 3:
+                    break
             if w is None or w >> 26 != 0x2b or (w >> 21) & 31 != 1 or (w >> 16) & 31 == 0:
                 continue
             for back in (4, 8, 12):
@@ -649,20 +655,19 @@ def scan_functions(text, base, fsigs, call_rules=None):
         if len(stores) == 3 and len(set(stores)) == 3:
             picks, ok = {}, True
             for name, var in zip(names, stores):
-                if one(name):
-                    if setter_var(min(accepted[name])) != var:
-                        ok = False
-                        break
+                if one(name) and setter_var(min(accepted[name])) == var:
+                    picks[name] = min(accepted[name])
                     continue
                 cands = {a for fs, a in hits if fs.name == name and setter_var(a) == var}
                 if len(cands) > 1:
                     ok = False
                     break
-                if cands:
-                    picks[name] = cands.pop()
+                if cands or one(name):
+                    picks[name] = cands.pop() if cands else None
             if ok:
                 for name, a in picks.items():
-                    accepted[name] = {a}
+                    accepted[name] = {a} - {None}
+                    accepted['CdSetDebug'].discard(a)
     # CdStatus by its variable (mirrors libcd_detect.c status_by_control):
     # Psy-Q 4.6/4.7 CdStatus / CdMode / CdLastCom are identical accessors.
     # CdControl/F/B each read CD_status, their only lbu of a global.
@@ -701,17 +706,20 @@ def scan_functions(text, base, fsigs, call_rules=None):
                     var = addr
                 break
         return var
-    if not one('CdStatus'):
-        var, ok = 0, True
+    def status_var():
+        """CD_status: what CdControl and its kind read; 0: not known"""
+        var = 0
         for name in ('CdControl', 'CdControlF', 'CdControlB'):
             if not one(name):
                 continue
             v = body_var(name, 0x24)
             if v <= 1 or (var and v != var):
-                ok = False
-                break
+                return 0
             var = v
-        if ok and var:
+        return var
+    if not one('CdStatus'):
+        var = status_var()
+        if var:
             cands = {a for fs, a in hits if fs.name == 'CdStatus' and accessor_var(a) == var}
             if len(cands) == 1:
                 pick = next(iter(cands))
@@ -758,8 +766,8 @@ def scan_functions(text, base, fsigs, call_rules=None):
     rule_pass()
     # CdLastCom, CdMode, CdLastPos by their variables (libcd_detect.c
     # accessors_by_command): CD_cw stores the command from a saved register.
-    if one('CD_cw') and one('CdStatus'):
-        status = accessor_var(min(accepted['CdStatus']))
+    if one('CD_cw') and len(accepted.get('CdStatus', ())) < 2:
+        status = accessor_var(min(accepted['CdStatus'])) if one('CdStatus') else status_var()
         com = body_var('CD_cw', 0x28)
         if status and com - status in (16, 17):
             for name, var in (('CdLastPos', status + 12), ('CdMode', status + 16 if com == status + 17 else 0),

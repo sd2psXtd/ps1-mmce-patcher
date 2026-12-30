@@ -38,15 +38,27 @@ int main(void) {
     kernel_use(&im, img, 4096, s, stubs_of(s), &f);
     assert(f.kernel_cuts == 2 && f.kernel_cut[0].start == 0x8000f6c0u && f.kernel_cut[0].end == 0x8000f740u && !f.kernel_cut[0].exact &&
            f.kernel_cut[1].start == 0x8000dec8u && f.kernel_cut[1].exact);
-    /* SysInitMemory(0xa000e800, 0x1000), and a caller whose arguments do not resolve */
+    /* SysInitMemory(0xa000f000, 0x800), and a caller whose arguments do not resolve */
     reset(); stub(100, 0xa0, 0x72); img[50] = jal(BASE + 400);
     stub(200, 0xc0, 8);
-    img[300] = 0x3c04a000u; img[301] = 0x3484e800u; img[302] = jal(BASE + 800); img[303] = 0x24051000u;
+    img[300] = 0x3c04a000u; img[301] = 0x3484f000u; img[302] = jal(BASE + 800); img[303] = 0x24050800u;
     kernel_use(&im, img, 4096, s, stubs_of(s), &f);
-    assert(f.kernel_cuts == 1 && f.kernel_cut[0].start == 0x8000e800u && f.kernel_cut[0].end == 0x8000f800u && f.kernel_cut[0].exact);
+    assert(f.kernel_cuts == 1 && f.kernel_cut[0].start == 0x8000f000u && f.kernel_cut[0].end == 0x8000f800u && f.kernel_cut[0].exact && !f.heap_at);
     img[400] = jal(BASE + 800);
     kernel_use(&im, img, 4096, s, stubs_of(s), &f);
     assert(f.kernel_cuts == 2 && f.kernel_cut[1].start == 0x8000e000u && f.kernel_cut[1].end == 0x80010000u && !f.kernel_cut[1].exact);
+    /* Sony's library makes new tables at 0xa000e800: the patcher keeps them where they are, so only those are cut out. Its size
+     * comes from the numbers of threads that the callers of that function (word 290) pass; the largest counts */
+    reset(); stub(100, 0xa0, 0x72); img[50] = jal(BASE + 400); stub(200, 0xc0, 8);
+    img[290] = 0x27bdffe0u; img[300] = 0x3c04a000u; img[301] = 0x3484e800u; img[302] = jal(BASE + 800); img[303] = 0x24051000u;
+    kernel_use(&im, img, 4096, s, stubs_of(s), &f);
+    assert(f.heap_at == BASE + 1204 && f.kernel_cuts == 1 && f.kernel_cut[0].start == 0x8000e000u && f.kernel_cut[0].end == 0x8000e300u && f.kernel_cut[0].exact);
+    img[500] = jal(BASE + 1160); img[501] = 0x24050004u; img[510] = jal(BASE + 1160); img[511] = 0x24050008u; img[520] = jal(BASE + 1160); img[521] = 0x24050002u;
+    f.kernel_cuts = f.heap_at = 0; kernel_use(&im, img, 4096, s, stubs_of(s), &f);
+    assert(f.heap_at == BASE + 1204 && f.kernel_cuts == 1 && f.kernel_cut[0].end == 0x8000e900u);
+    img[303] = 0x24050800u;   /* another size: not that function */
+    f.kernel_cuts = f.heap_at = 0; kernel_use(&im, img, 4096, s, stubs_of(s), &f);
+    assert(!f.heap_at && f.kernel_cuts == 1 && f.kernel_cut[0].start == 0x8000e800u && f.kernel_cut[0].end == 0x8000f000u);
     /* the file goes on behind the start of the heap: no place for our code there, unless the library's driver is there too */
     {
         static const uint32_t start[] = {0x3c1d8020u, 0x3c048002u, 0x34842000u, 0x3c05001cu, 0x0c008010u, 0};   /* sp 0x80200000, heap 0x80022000 */
@@ -71,14 +83,14 @@ int main(void) {
     /* the other forms of a stub: and t2; ori t2; and t1; then jr and ori t1, or the other way round */
     reset(); stub(100, 0xa0, 0x72); img[50] = jal(BASE + 400);
     img[200] = 0x01405024u; img[201] = 0x354a00c0u; img[202] = 0x01204824u; img[203] = 0x35290008u; img[204] = 0x01400008u;
-    img[300] = 0x3c04a000u; img[301] = 0x3484e800u; img[302] = jal(BASE + 800); img[303] = 0x24051000u;
+    img[300] = 0x3c04a000u; img[301] = 0x3484f000u; img[302] = jal(BASE + 800); img[303] = 0x24050800u;
     kernel_use(&im, img, 4096, s, stubs_of(s), &f);
-    assert(f.kernel_cuts == 1 && f.kernel_cut[0].start == 0x8000e800u && f.kernel_cut[0].end == 0x8000f800u && f.kernel_cut[0].exact);
+    assert(f.kernel_cuts == 1 && f.kernel_cut[0].start == 0x8000f000u && f.kernel_cut[0].end == 0x8000f800u && f.kernel_cut[0].exact);
     /* it allocates kernel memory: from its own heap; from the BIOS's, behind the tables */
     img[400] = 0x01405024u; img[401] = 0x354a00b0u; img[402] = 0x01204824u; img[403] = 0x01400008u; img[404] = 0x35290000u;
     img[500] = jal(BASE + 1600);
     f.kernel_cuts = 0; kernel_use(&im, img, 4096, s, stubs_of(s), &f);
-    assert(f.kernel_cuts == 1 && f.kernel_cut[0].start == 0x8000e800u);
+    assert(f.kernel_cuts == 1 && f.kernel_cut[0].start == 0x8000f000u);
     img[302] = 0;
     f.kernel_cuts = 0; kernel_use(&im, img, 4096, s, stubs_of(s), &f);
     assert(f.kernel_cuts == 1 && f.kernel_cut[0].start == 0x8000e000u && f.kernel_cut[0].end == 0x80010000u && !f.kernel_cut[0].exact);
@@ -176,7 +188,19 @@ int main(void) {
     assert(!f.starts_programs);
     img[500] = jal(BASE + 400);
     exec_sites(&im, img, 4096, s, stubs_of(s), &f);
-    assert(f.starts_programs && !f.exec_sites);
+    assert(f.starts_programs && !f.exec_sites && f.exec_stub == BASE + 400);
+    img[100] = 0x3c0a0000u; img[101] = 0x354a00a0u; img[102] = 0x01400008u; img[103] = 0x24090043u; f.exec_stub = 0;   /* a stub of another form */
+    exec_sites(&im, img, 4096, s, stubs_of(s), &f);
+    assert(!f.exec_stub);
+    /* goes back to the caller of Exec by itself */
+    {
+        static const uint32_t back[] = {0x24020001u, 0x8c9f0034u, 0x8c9d0028u, 0x8c9e002cu, 0x8c9c0030u, 0x03e00008u, 0x8c900038u};
+        reset(); assert(!own_return(&im, img, 4096));
+        memcpy(img + 700, back, sizeof back); assert(own_return(&im, img, 4096) == BASE + 2800);
+        img[706] = 0; assert(!own_return(&im, img, 4096));
+        img[706] = back[6]; img[700] = 0; assert(!own_return(&im, img, 4096));
+        reset(); memcpy(img + 4091, back, 20); assert(!own_return(&im, img, 4096));   /* cut off at the end */
+    }
     /* LoadTest: its stub, once for all calls, and only if somebody calls it */
     reset(); f.exec_sites = 0; stub(100, 0xa0, 0x41); stub(110, 0xa0, 0x42);
     exec_sites(&im, img, 4096, s, stubs_of(s), &f);

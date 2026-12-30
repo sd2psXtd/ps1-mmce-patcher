@@ -222,6 +222,7 @@ static void counted(int event, uint8_t *result) {
 static void takes(int event, uint8_t *result) {
     (void)result; assert(event == 1 && cd_get_sector(header, 3) && cd_get_sector(data, 512)); check(wanted); ++wanted; ++taken;
 }
+static void takes_again(int event, uint8_t *result) { takes(event, result); (void)cd_ready_callback(takes_again); }
 /* The sector behind the file is refused: no error while the program may still pause. */
 static unsigned errors;
 static void to_end(int event, uint8_t *result) {
@@ -759,9 +760,12 @@ int main(void) {
         cd_stream_set_location(9001); assert(!stream_state.active && !stream_state.available && cd_stream_location() == 9001);
         start(0, 9000); cd_stream_set_location(9001); assert(!stream_state.active);
         /* A program that takes its sectors in the ready callback wants time between two of them: the tick asks for each. */
-        start(takes, 9000); (void)cd_stream_told();
+        /* Also if it registers itself again each time (Need for Speed III): it is no callback that only sets a flag. */
+        for (int again = 0; again < 2; ++again) {
+        start(again ? takes_again : takes, 9000); (void)cd_stream_told();
         for (unsigned v = 0; v < 60; ++v) { const unsigned before = taken; pv2_in_step = 1; cd_stream_tick(4096); pv2_in_step = 0; const unsigned t = cd_stream_told(); assert((t == (taken != before) || (t == 9 && !taken)) && !cd_stream_told()); if (v % 4 == 3) { vblank(0, 0); (void)cd_stream_told(); } }
         assert(taken > 20);
+        }
         /* A count of 0, or more than the sector has left, takes the rest of it and nothing behind it (Ape Escape). */
         static uint32_t rest[2340 / 4];
         for (int count = 0; count <= 2000; count += 1000) {

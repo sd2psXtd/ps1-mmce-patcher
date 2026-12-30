@@ -7,20 +7,17 @@
 #include <string.h>
 struct pv2_range { uint32_t start, end; };
 struct extent { uint32_t lba, size; };
-struct file { void *bus; int slot; uint8_t fd; };
 struct pv2_starter_params { uint32_t w[12]; };
 enum { PV2_SESSION_BYTES = 16 };
 #define CRC16 0x80000000u
-static struct { void *bus; int slot; } g;
 static struct { struct { uint32_t record; } e[2]; } redirect;
 static uint32_t value_at[2][4], value_behind[2][3];
 static uint8_t disc[64][2048], pack[16384];
 static uint32_t le32(const uint8_t *p) { return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 static void wput32(uint8_t *p, uint32_t v) { for (int i = 0; i < 4; ++i) p[i] = (uint8_t)(v >> 8 * i); }
 static int read_sectors(uint32_t lba, uint32_t bytes, uint8_t *to) { if (lba >= 64u) return 1; memcpy(to, disc[lba], bytes); return 0; }
-static int read_file(struct file *f, uint32_t at, void *to, uint32_t bytes) { (void)f; memcpy(to, pack + at, bytes); return 0; }
+static void pack_get(uint8_t fd, uint32_t at, void *to, uint32_t bytes) { (void)fd; memcpy(to, pack + at, bytes); }
 static void pack_put(uint8_t fd, uint32_t at, const void *from, uint32_t bytes) { (void)fd; memcpy(pack + at, from, bytes); }
-static void die(const char *why) { puts(why); exit(1); }
 static void crc_begin(uint32_t crc16) { (void)crc16; }
 static uint32_t crc_words(uint32_t crc, const uint32_t *p, uint32_t bytes) { (void)p; (void)bytes; return crc; }
 static uint32_t crc_behind(uint32_t crc, uint32_t bytes) { (void)bytes; return crc; }

@@ -25,7 +25,7 @@ two = cover.encode(4, 2, bytes((0, 0, 0)) * 4 + bytes((255, 255, 255)) * 4)
 assert [struct.unpack_from('<256H', two, 16)[i] for i in two[528:]] == [0x8000] * 4 + [0x7fff] * 4
 
 # games known not to work
-assert not known.about('SLUS_012.35')['runs'] and known.about('SLUS_012.35')['known'] and known.about('SLUS_006.06')['runs'] and known.about('SLUS_006.06')['known']
+assert not known.about('SLUS_013.21')['runs'] and known.about('SLUS_013.21')['known'] and known.about('SLUS_006.06')['runs'] and known.about('SLUS_006.06')['known']
 assert known.about('SLUS_900.03') == known.about('') == known.about('PSX.EXE') == dict(known='', runs=True)
 assert all(len(s) == 9 and s[:4].isalpha() and s[4:].isdigit() for s in known.GAMES) and len(known.GAMES) == sum(len(s.split()) for _, _, s in known.KNOWN)
 
@@ -82,9 +82,9 @@ assert [(g['title'], len(g['discs']), g['playlist'], g['serial'], g['old']) for 
     ('Bare', 1, False, 'SLES-90020', False), ('Cloud Harvest', 1, False, 'SLUS-90003', False), ('Deep Lantern', 3, True, 'SLUS-90004', False), ('Flat', 1, False, 'SLES-90020', False)], games
 assert call('card', path=str(sd))['folder'] == 'Games' and all(f['there'] for f in call('sources', path=str(discs), card_path=str(sd))['found'] if not f['error'])
 call('clear'); assert call('jobs')['jobs'] == []
-odd = work / 'odd'; odd.mkdir(); samples.disc(odd, 'Not Yet (USA)', 'SLUS_012.35')
+odd = work / 'odd'; odd.mkdir(); samples.disc(odd, 'Not Yet (USA)', 'SLUS_013.21')
 one, = call('sources', path=str(odd))['found']; assert one['known'] and not one['runs'] and not one['error']
-call('pack', card_path=str(sd), items=[dict(path=one['path'], bytes=one['bytes'])], folder='odd'); one, = finish(); assert one['state'] == 'done' and one['note'] == known.about('SLUS_012.35')['known']
+call('pack', card_path=str(sd), items=[dict(path=one['path'], bytes=one['bytes'])], folder='odd'); one, = finish(); assert one['state'] == 'done' and one['note'] == known.about('SLUS_013.21')['known']
 assert [g['runs'] for g in call('card', path=str(sd))['games'] if g['title'] == 'Not Yet'] == [False]
 shutil.rmtree(sd / 'odd'); call('clear')
 
@@ -153,6 +153,16 @@ status, data = ask('GET', '/background_picture?' + urllib.parse.urlencode(dict(p
 assert 'error' in call('background', 400, path=str(sd), name='x', pixels='') and 'error' in call('background_remove', 400, path=str(sd), name='../STATE')
 assert call('background_remove', path=str(sd), name='Hill')['backgrounds'] == there[1:]
 
+# Games that start their programs with Exec: an image without the list of these is an old one.
+lod = work / 'packed.mmcd'
+shutil.copyfile(paths[1], lod)
+with lod.open('r+b') as f:
+    mmce_disc.put_blob(f, 'GMID', b'SLUS_012.34')
+assert not card.read_image(lod)['programs']
+with lod.open('r+b') as f:
+    mmce_disc.put_blob(f, 'EEXE', bytes(2048))
+assert card.read_image(lod)['programs']
+
 # an old image without the list of programs; a job that is stopped; a full card is told before
 with open(paths[1], 'r+b') as f:
     gen, at, blobs = mmce_disc.read_directory(f); f.seek(mmce_disc.DIR_B if at == mmce_disc.DIR_A else mmce_disc.DIR_A)
@@ -169,7 +179,7 @@ assert 'error' in call('playlist', 400, folder=str(sd / 'Games/PS1/Flat'), game=
 whole = next((sd / 'Games').rglob('*.mmcd')); cut = sd / 'Games/Cut.mmcd'; cut.write_bytes(whole.read_bytes()[:-5000])
 found = {g['title']: g for g in call('card', path=str(sd))['games']}; assert 'copy it again' in found['Cut']['error'], found['Cut']; cut.unlink()
 assert 'Cut' not in {g['title'] for g in call('card', path=str(sd))['games']}
-kept = json.loads((work / 'settings-images.json').read_text()); assert kept.pop('format') == 1 and str(whole) in kept and str(cut) not in kept
+kept = json.loads((work / 'settings-images.json').read_text()); assert kept.pop('format') == 3 and str(whole) in kept and str(cut) not in kept
 really, card.read_image = card.read_image, None; assert call('card', path=str(sd))['games']; card.read_image = really
 
 # the launcher

@@ -54,6 +54,9 @@ struct pv2_image_facts {
     uint32_t exec_sites;
     uint32_t cd_init[2];                /* stubs of BIOS _96_init with such a call (0: none) */
     uint32_t starts_programs;           /* calls BIOS Exec: a program may return to it */
+    uint32_t exec_stub;                 /* its stub of Exec, if it has the usual form; 0: none */
+    uint32_t leaves_at;                 /* goes back to the caller of Exec by itself, with what Exec kept: here (li $v0,1; lw $ra,52($a0) ...); 0: does not */
+    uint32_t heap_at;                   /* the instruction with the place where it sets the kernel's tables up again; 0: none known */
     uint32_t copied_loader;             /* has the code that calls LoadExec run at another address */
     uint32_t sector_frame;              /* stack of a function that takes a whole sector onto it (0: none) */
     uint32_t whole_reads;               /* CdRead is asked for whole sectors somewhere */

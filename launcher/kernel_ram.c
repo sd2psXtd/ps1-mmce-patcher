@@ -11,6 +11,7 @@ _Static_assert(PV2_RESIDENT_RANGE_CAP == PV2_LAYOUT_MAX_RANGES + PV2_KERNEL_RANG
 struct pv2_range kernel_free[KERNEL_RANGES], boot_kfree[KERNEL_RANGES];
 uint32_t kernel_free_count, boot_kfree_count, boot_kfree_known, kernel_bytes;
 uint32_t cnf_tcb, cnf_event, cnf_stack;
+struct pv2_range kernel_moved;
 
 uint32_t range_cut(struct pv2_range *r, uint32_t n, uint32_t cap, uint32_t lo, uint32_t hi) {
     for (uint32_t i = 0, m = n; i < m; ++i) {
@@ -151,8 +152,15 @@ void kernel_ranges(const struct pv2_target *t, const struct pv2_image_facts *f) 
     for (uint32_t i = 0; i < kernel_free_count; ++i) { hex_message("KFREE ", kernel_free[i].start); hex_message("  TO ", kernel_free[i].end); }
 #endif
     kernel_free_count = range_cut(kernel_free, kernel_free_count, KERNEL_RANGES, t->base, t->base + t->size);
+    kernel_free_count = range_cut(kernel_free, kernel_free_count, KERNEL_RANGES, kernel_moved.start, kernel_moved.end);
     for (uint32_t c = 0; c < f->kernel_cuts; ++c) {   /* what the program uses itself */
         const struct pv2_kernel_cut *cut = &f->kernel_cut[c];
+        /* A module that sets the kernel's tables up again does it for all that run after it (image_facts.h heap_at). Those that are
+         * patched later do without that RAM, the boot EXE too; if an earlier one has used it, all are packed again (module_ram_taken). */
+        if (t->module && cut->exact && cut->start - PV2_KERNEL_TABLES < 0x1ffcu) {
+            if (!kernel_moved.end || cut->start < kernel_moved.start) kernel_moved.start = cut->start;
+            if (cut->end > kernel_moved.end) kernel_moved.end = cut->end;
+        }
         if (cut->exact) { kernel_free_count = range_cut(kernel_free, kernel_free_count, KERNEL_RANGES, cut->start, cut->end); continue; }
         for (uint32_t i = 0; i < kernel_free_count; ++i)
             if (cut->start < kernel_free[i].end && cut->end > kernel_free[i].start) kernel_free[i].start = kernel_free[i].end;

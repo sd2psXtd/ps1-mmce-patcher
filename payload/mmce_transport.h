@@ -26,4 +26,8 @@ int crash_mmce_prefetch(unsigned, uint8_t, uint32_t, void *, uint32_t);
 int crash_mmce_prepare_read_bus(const sio_bus_t *, unsigned, uint8_t, uint32_t, void *, uint32_t);
 void crash_mmce_cancel_read(void);
 const sio_bus_t *crash_mmce_bus(void);
+/* PV2_DEBUG_MORE: events of the stream. Together, because each variable of its own is one of the PV2_MAX_CHUNKS chunks. */
+struct pv2_dbg_stream { uint32_t ready_fired, get_words, unannounced, get_refused, last_cb, last_ev; };
+extern volatile struct pv2_dbg_stream pv2_dbg_stream;
+
 #endif

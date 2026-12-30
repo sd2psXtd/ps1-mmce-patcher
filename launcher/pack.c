@@ -51,7 +51,7 @@ struct pack_head { uint8_t magic[4]; uint32_t runs, data, crc; struct pack_run r
                    struct pv2_resident_image image[PV2_IMAGES]; struct pv2_disc_record disc; struct pv2_module_names names;
                    struct pv2_module_start starts[PV2_MODULES]; };
 #define head_buffer (*(struct pack_head *)(uintptr_t)(MODULE_LIMIT - 12288u))
-_Static_assert(sizeof(struct pack_head) == PV2_PACK_STARTER && offsetof(struct pack_head, names) == PV2_PACK_NAMES &&
+_Static_assert(sizeof(struct pack_head) == PV2_PACK_HEAD && PV2_PACK_HEAD <= PV2_PACK_STARTER && offsetof(struct pack_head, names) == PV2_PACK_NAMES &&
                offsetof(struct pack_head, starts) == PV2_PACK_STARTS && PV2_PACK_WINDOW <= PV2_PACK_DISC &&
                offsetof(struct pack_head, image) == PV2_PACK_IMAGES && offsetof(struct pack_head, disc) == PV2_PACK_DISC, "pack head");
 _Static_assert(sizeof(struct pack_head) <= 8192u && offsetof(struct pack_head, values) == 2048u, "pack buffers");
@@ -64,6 +64,11 @@ static int read_sectors(uint32_t lba, uint32_t bytes, uint8_t *dst) {
     struct extent e = {lba, bytes};
     return iso_read(&disc, e, 0, dst, bytes);
 }
+static int set_overlay(const char tag[4], uint32_t guard) {
+    uint8_t result = 0xff;
+    return mmce_fs_set_disc_overlay(g.bus, g.slot, disc_handle, tag, guard, &result) || result ? -1 : 0;
+}
+#define HANDED_TAG "EEXE"
 /* Some boot programs unpack the real one and jump to it. The PC has done that for the image, and the blob UEXE has
  * what was inside (ps1-mmce-image.md): that is analysed, patched and started. 1: the program at sector `lba` is one,
  * `inside` is its entry, `f` the open blob. */
@@ -71,6 +76,11 @@ static struct { uint32_t lba, at, bytes, crc; } inside;
 static int find_inside(uint32_t lba, struct file *f) {
     uint32_t count = 0;
     *f = (struct file){g.bus, g.slot, 0};
+    if (HANDED(lba)) {   /* the blob EEXE: at is the sector where the overlay of that name shows it */
+        if (open_blob(HANDED_TAG, MMCE_FS_BLOB_READ, &f->fd)) return 0;
+        if (read_file(f, 1024u + 16u * (lba - FIRST_HANDED), &inside, sizeof inside) || close_file(f)) goto bad;
+        return inside.bytes != 0;
+    }
     if (open_blob("UEXE", MMCE_FS_BLOB_READ, &f->fd)) return 0;
     if (read_file(f, 0, &count, 4) || count > PROGRAMS_MAX) goto bad;
     for (uint32_t i = 0; i < count; ++i) {
@@ -107,13 +117,17 @@ int read_program(void *extent, uint32_t at, void *dst, uint32_t bytes) {
     struct raw_program raw;
     if (!at && bytes >= 2048u && find_raw(e->lba, &raw)) {
         uint32_t *w = dst;
-        for (uint32_t i = 0; i < 512u; ++i) w[i] = 0;
+        __builtin_memset(w, 0, 2048u);
         w[0] = 0x582d5350u; w[1] = 0x45584520u;       /* "PS-X EXE" */
         w[4] = raw.entry; w[6] = raw.to; w[7] = raw.bytes & ~3u;
         at = 2048; dst = w + 512; bytes -= 2048u;
         if (!bytes) return 0;
     }
     if (!find_inside(e->lba, &f)) return iso_read(&disc, *e, at, dst, bytes);
+    if (HANDED(e->lba)) {
+        const int bad = set_overlay(HANDED_TAG, 0) || iso_read(&disc, (struct extent){inside.at, inside.bytes}, at, dst, bytes);
+        return no_overlay() || bad;
+    }
     const int bad = read_file(&f, inside.at + at, dst, bytes);
     return close_file(&f) || bad;
 }
@@ -121,7 +135,7 @@ uint32_t program_size(struct extent e) {
     struct file f;
     if (!find_inside(e.lba, &f)) return e.size;
     close_file(&f);
-    hex_message("PACKED PROGRAM, UNPACKED ON THE PC, LBA ", e.lba);
+    hex_message("PROGRAM UNPACKED ON THE PC, LBA ", e.lba);
     return inside.bytes;
 }
 /* pv2_name_hash over a directory record's name. */
@@ -305,6 +319,12 @@ static void find_modules(struct extent boot) {
         if (read_program(&e, 0, exe_head, 2048)) die("ISO FILE HEADER READ FAILED");
         add_module(&k, 0, limit);
     }
+    struct file f;
+    for (struct extent e = {FIRST_HANDED, 0}; g.overlay && find_inside(e.lba, &f); ++e.lba) {
+        const struct candidate k = {e.lba, inside.bytes, inside.crc};
+        if (read_program(&e, 0, exe_head, 2048)) die("UNPACKED PROGRAMS UNREADABLE");
+        add_module(&k, 0, limit);
+    }
     const uint32_t itself = listed_program(boot_lba) >= 2u;
     if (!(others | packed | itself)) return;
     if (!boot_size) return;
@@ -321,7 +341,7 @@ static void find_modules(struct extent boot) {
  * record would be missed; the record has size and date. */
 #define INDEX_STATE(X) \
     X(module_count) X(modules) X(redirect) X(entry_module) X(VALUES) X(module_seg) \
-    X(pack_warnings) X(boot_room) X(boot_zeros) X(shared_count) X(shared) X(share_kfree_known) X(share_kfree_count) X(share_kfree) X(boot_places)
+    X(pack_warnings) X(boot_room) X(boot_zeros) X(shared_count) X(shared) X(share_kfree_known) X(share_kfree_count) X(share_kfree) X(boot_places) X(kernel_moved)
 static struct pv2_pack_index { uint32_t magic, build, disc_mode, boot_lba, dir_hash[2], kernel_key, sum[2]; } pack_index;   /* sum: of the state behind it */
 #define PART(x) {&x, sizeof x},
 static const struct { void *at; uint32_t bytes; } index_part[] = {INDEX_STATE(PART)};
@@ -354,7 +374,7 @@ static int load_pack_index(void) {
         return 1;
     }
     for (uint32_t p = 0; p < INDEX_PARTS; ++p)   /* as at the start */
-        for (uint32_t i = 0; i < index_part[p].bytes; ++i) ((uint8_t *)index_part[p].at)[i] = 0;
+        __builtin_memset(index_part[p].at, 0, index_part[p].bytes);
     return 0;
 }
 static void write_pack_index(int valid) {
@@ -394,9 +414,9 @@ void pack_put(uint8_t fd, uint32_t at, const void *data, uint32_t bytes) {
 }
 static void forget_modules(void) {
     redirect.count = 0;
-    for (uint32_t i = 0; i < sizeof module_seg; ++i) ((uint8_t *)module_seg)[i] = 0;
-    for (uint32_t i = 0; i < sizeof shared; ++i) ((uint8_t *)shared)[i] = 0;
-    for (uint32_t i = 0; i < sizeof VALUES; ++i) ((uint8_t *)&VALUES)[i] = 0;
+    __builtin_memset(module_seg, 0, sizeof module_seg);
+    __builtin_memset(shared, 0, sizeof shared);
+    __builtin_memset(&VALUES, 0, sizeof VALUES);
     boot_room = shared_count = share_kfree_known = share_kfree_count = segment_groups = 0;
     boot_zeros.start = boot_zeros.end = 0;
     for (uint32_t i = 0; i < PV2_IMAGES; ++i) head_buffer.image[i] = (struct pv2_resident_image){.sum = PV2_NO_IMAGE};
@@ -417,7 +437,8 @@ static uint32_t make_record(struct pv2_target *t, struct pv2_redirect_entry *e, 
     *r = (struct pv2_module_record){.text = text, .to = pv2_kuseg_fold(le32(head + 0x18)), .bytes = bytes, .count = t->seg_count,
                                 .bss = bss & ~3u, .bss_end = bss_bytes ? bss + bss_bytes : 0, .gp = le32(head + 0x14),
                                 .sp = stack ? stack + le32(head + 0x34) : 0, .entry = le32(head + 0x10)};
-    head_buffer.starts[t->index] = (struct pv2_module_start){r->text, r->to, r->bytes, r->bss, r->bss_end, r->gp, r->sp, r->entry};
+    head_buffer.starts[t->index] = (struct pv2_module_start){.text = r->text, .to = r->to, .bytes = r->bytes, .bss = r->bss, .bss_end = r->bss_end,
+                                                              .gp = r->gp, .sp = r->sp, .entry = r->entry};
     if (t->halt_at) {
         uint8_t *halt = at_target(t, t->halt_at);
         wput32(halt, 0x1000ffffu); wput32(halt + 4u, 0);               /* 1: b 1b; nop */
@@ -447,7 +468,7 @@ static uint32_t make_record(struct pv2_target *t, struct pv2_redirect_entry *e, 
     wput32(entry, 0x08000000u | ((t->starter_at >> 2) & 0x03ffffffu)); wput32(entry + 4u, 0);   /* j starter; nop */
     e->flags |= MODULE_ENTRY;
     if (t->back && (t->called || apart(module_text[t->index], boot_text))) e->flags |= MODULE_BACK;
-    message(t->back ? "MODULE ENTRY LEADS TO THE STARTER, MAY RETURN" : "MODULE ENTRY LEADS TO THE STARTER");
+    message(t->back ? "MODULE MAY RETURN, BY THE STARTER" : "MODULE ENTRY LEADS TO THE STARTER");
     return at;
 }
 
@@ -460,6 +481,7 @@ static void add_run(uint32_t lba, uint32_t count, uint32_t group, uint32_t data)
 static __attribute__((noinline)) void refuse_sectors(struct pv2_redirect_entry *e) {
     struct raw_program raw;
     e->flags = MODULE_REFUSED | REFUSED_GROUP << 24;
+    if (HANDED(e->lba)) return;
     const uint32_t first = (uint32_t)find_raw(e->lba, &raw);
     add_run(e->lba + first, e->count - first, REFUSED_GROUP, NO_DATA);
 }
@@ -474,8 +496,8 @@ static void set_group(struct pv2_redirect_entry *e) {
 static void make_runs(uint32_t index, uint32_t sectors, uint32_t pack_off) {
     const struct pv2_redirect_entry *e = &redirect.e[index];
     while (sectors > e->count) if (sector_sum[--sectors][0]) die("BOOT EXE LAYOUT UNSUPPORTED");
-    const uint32_t before = run_count, share = (RUNS - 1u - before) / (module_count - entry_module[index]);
-    const uint32_t most = share < MODULE_RUNS ? share : MODULE_RUNS;
+    const uint32_t handed = HANDED(e->lba), before = run_count, share = (RUNS - 1u - before) / (handed ? 1u : module_count - entry_module[index]);
+    const uint32_t limit = handed ? PV2_CHANGED : MODULE_RUNS, most = share < limit ? share : limit;
     struct raw_program raw;
     const uint32_t first = (uint32_t)find_raw(e->lba, &raw);
     for (uint32_t gap = 2;; ++gap) {
@@ -486,8 +508,10 @@ static void make_runs(uint32_t index, uint32_t sectors, uint32_t pack_off) {
             for (end = s + 1u; end < sectors && end - last <= (marked ? gap : 1u); ++end)
                 if ((sector_sum[end][0] != 0) == (marked != 0)) last = end;
             end = last + 1u;
-            if (marked) { add_run(e->lba + s, end - s, MODULE_GROUP(e->flags), data); data += end - s; }
-            else if (e->flags & MODULE_SEGMENTS) add_run(e->lba + s, end - s, MODULE_GROUP(e->flags), NO_DATA);
+            if (marked) {
+                data += handed && !((run_count - before) % PV2_SEGMENTS);   /* put_places */
+                add_run(e->lba + s, end - s, MODULE_GROUP(e->flags), data); data += end - s;
+            } else if (!handed && e->flags & MODULE_SEGMENTS) add_run(e->lba + s, end - s, MODULE_GROUP(e->flags), NO_DATA);
         }
         if (run_count - before <= most) return;
     }
@@ -769,8 +793,8 @@ static struct pv2_target stage_module(struct packing *k) {
     const uint32_t hi_bytes = room - record_room - K_STAGE < HI_STAGE ? room - record_room - K_STAGE : HI_STAGE;
     uint8_t *const hi = k->record + record_room;
     take_payload_room((struct pv2_range){(uint32_t)(uintptr_t)k->record, (uint32_t)(uintptr_t)hi + K_STAGE + hi_bytes});
-    find_sums(k, room >= START_PROGRAM ? (uint32_t *)(void *)k->record : 0);
-    for (uint32_t b = 0; b < K_STAGE + hi_bytes; ++b) hi[b] = 0;
+    if (!HANDED(k->e->lba)) find_sums(k, room >= START_PROGRAM ? (uint32_t *)(void *)k->record : 0);
+    __builtin_memset(hi, 0, K_STAGE + hi_bytes);
     return (struct pv2_target){
         .base = k->base, .size = k->bytes, .hole_at = k->hole.end > k->hole.start ? (k->hole.start - 1u) * 2048u : 0, .hole = (k->hole.end - k->hole.start) * 2048u,
         .data = k->buf + 2048, .module = 1, .first = k->first, .kuseg = k->kuseg, .index = (int)k->m, .boot = k->boot,
@@ -809,11 +833,28 @@ static void put(struct packing *k, const void *data, uint32_t bytes) {
     if (write_all(k->fd, data, bytes)) die("PACK WRITE FAILED");
     k->end += bytes;
 }
-/* The data of the runs from number `run` on. */
-static void put_runs(struct packing *k, uint32_t run) {
-    for (; run < run_count; ++run) {
+/* A program for Exec: before each PV2_SEGMENTS of its runs a record of where they go (payload/mmce_pipe.c pv2_exec_program). */
+static void put_places(struct packing *k, uint32_t starter, uint32_t run) {
+    struct pv2_module_record *r = (struct pv2_module_record *)(void *)(dir_buffer + 2048) - 1;
+    __builtin_memset(dir_buffer, 0, 2048u);
+    for (uint32_t i = 0; i < PV2_SEGMENTS && run < run_count; ++i, ++run) {
+        const struct pack_run *of = &head_buffer.run[run];
+        r->seg[i].to = k->base + ((of->first & 0xffffffu) - k->e->lba - 1u) * 2048u;
+        r->seg[i].bytes = of->count * 2048u;
+    }
+    r->entry = starter + PV2_STARTER_NOTHING;
+    put(k, dir_buffer, 2048u);
+}
+/* The data of the runs from number `run` on. starter: for a program for Exec, where the module starter goes. */
+static void put_runs(struct packing *k, uint32_t run, uint32_t starter) {
+    for (uint32_t first = run; run < run_count; ++run) {
         const struct pack_run *r = &head_buffer.run[run];
         if (r->data == NO_DATA) continue;
+        const uint32_t n = run - first;
+        if (starter && !(n % PV2_SEGMENTS)) {
+            head_buffer.starts[k->m].changed[n / PV2_SEGMENTS] = k->end + 2048u - sizeof(struct pv2_module_record);
+            put_places(k, starter, run);
+        }
         for (uint32_t s = (r->first & 0xffffffu) - k->e->lba, end = s + r->count, n; s < end; s += n) {
             n = s >= k->hole.start && s < k->hole.end ? 1u : (s < k->hole.start && end > k->hole.start ? k->hole.start : end) - s;
             put(k, program_sector(k->buf, &k->hole, s), n * 2048u);
@@ -840,7 +881,7 @@ static void put_record(struct packing *k, struct pv2_target *t, uint32_t bytes) 
     if (!t->image || !t->image->at) return;
     t->image->at = k->end;
     for (uint32_t s = 0; s < PV2_SEGMENTS; ++s) if (t->image->seg[s].bytes) put(k, at_target(t, t->image->seg[s].to), t->image->seg[s].bytes);
-    for (uint32_t i = 0; i < 512u; ++i) ((uint32_t *)(void *)dir_buffer)[i] = 0;
+    __builtin_memset(dir_buffer, 0, 2048u);
     put(k, dir_buffer, -k->end & 2047u);
 }
 /* The patched module into the pack: the sectors that patching changed (without an overlay: all), and its record. Later starts write into
@@ -873,12 +914,21 @@ static void write_module(struct packing *k, struct pv2_target *t) {
     mark(at[CONFIG], sizeof(struct mmce_config)); mark(at[SESSION], PV2_SESSION_BYTES); mark(at[STARTER], sizeof(struct pv2_starter_params));
     mark(at[SUM], 4u); mark(block, block_bytes);
     const uint32_t runs = run_count, table = k->elsewhere & ~WORD_SUM;
+    uint32_t starter = 0;
     if (!k->packed) make_runs(k->index, k->sectors, k->end);
     e->record = k->end + (table ? 2048u : 0);
+    if (HANDED(e->lba)) {
+        e->record += (run_count - runs + PV2_SEGMENTS - 1u) / PV2_SEGMENTS * 2048u;
+        /* Where the module starter goes meanwhile: behind the text, below the stacks. A loader that this program does not
+         * overwrite may be there. */
+        starter = k->base + k->bytes;
+        if (starter > 0x801fc000u - PV2_STARTER_MAX || boot_text.start - starter < PV2_STARTER_MAX) die("NO ROOM FOR THE MODULE STARTER");
+        head_buffer.starts[k->m] = (struct pv2_module_start){.bss = starter};
+    }
     for (uint32_t i = runs; i < run_count; ++i) if (head_buffer.run[i].data != NO_DATA) e->record += head_buffer.run[i].count * 2048u;
     if (t->starter_at) starter_params((void *)at_target(t, t->starter_at + PV2_STARTER_PARAMS), e->record);
     renew_sums(k);
-    put_runs(k, runs);
+    put_runs(k, runs, starter);
     const uint32_t table_sum = table ? put_table(k, table) : 0;
     put_record(k, t, tail);
 
@@ -887,6 +937,7 @@ static void write_module(struct packing *k, struct pv2_target *t) {
     if (table) value_at[k->index][SUM] = table_sum;
     for (uint32_t i = 0; i < 3u; ++i)
         value_behind[k->index][i] = k->crc && at[i] && !(at[i] & IN_RECORD) ? 2048u + k->bytes - at[i] - (k->crc16 ? CRC16_TRAILER : 0) + k->crc16 : k->elsewhere & WORD_SUM;
+    if (starter) run_count = runs;   /* the disc has no such sectors */
 }
 /* Reads module m, patches it and appends it to the pack at pack_off; returns the new end of the pack. Its redirect
  * entry stays refused (reads of it fail) unless it can run patched or needs no patch. 0: all modules again (REPACK). */
@@ -895,7 +946,6 @@ static uint32_t pack_module(uint8_t fd, uint32_t m, uint32_t pack_off) {
     k.e = &redirect.e[k.index];
     measure(&k);
     entry_module[k.index] = (uint8_t)m;
-    for (uint32_t i = 0; i < 4; ++i) value_at[k.index][i] = 0;
     hex_message(k.first ? "BOOT EXE PACKED, LBA " : k.boot ? "BOOT EXE AGAIN AT LBA " : "MODULE AT LBA ", modules[m].lba);
     if (packed_before(&k)) return pack_off;
     *k.e = (struct pv2_redirect_entry){.lba = modules[m].lba, .count = k.packed || k.of_file < k.sectors ? k.of_file : k.sectors, .pack_offset = pack_off,
@@ -904,7 +954,7 @@ static uint32_t pack_module(uint8_t fd, uint32_t m, uint32_t pack_off) {
     /* The boot EXE again: its resident replaces the one other modules may
      * be calling (share.c). A program that comes back needs it more. */
     if (k.boot && shared_count) {
-        message("BOOT EXE AGAIN: ITS RESIDENT IS SHARED");
+        message("BOOT EXE AGAIN: RESIDENT SHARED");
         share_off = 1;
         return 0;
     }
@@ -920,7 +970,7 @@ static uint32_t pack_module(uint8_t fd, uint32_t m, uint32_t pack_off) {
     }
     if (!judge_module(&k, &t, why)) return pack_off;
     write_module(&k, &t);
-    if (k.packed && !(k.end = pack_wrapper(fd, m, k.e, k.end))) die("PACKED PROGRAM WITHOUT ROOM FOR THE STARTER");
+    if (k.packed && !(k.end = pack_wrapper(fd, m, k.e, k.end))) die("NO ROOM FOR THE MODULE STARTER");
     if (k.first && !k.packed) boot_zeros = (struct pv2_range){k.hole.start - 1u, k.hole.end - 1u};
     return k.end;
 }
@@ -944,8 +994,8 @@ static void write_head(uint8_t fd) {
     }
     head_buffer.crc = ~crc;
     start_values(&head_buffer.values);
-    for (uint32_t i = 0; i < sizeof head_buffer.zero / 4u; ++i) head_buffer.zero[i] = 0;
-    for (uint32_t i = 0; i < sizeof head_buffer.disc / 4u; ++i) ((uint32_t *)&head_buffer.disc)[i] = 0;
+    __builtin_memset(head_buffer.zero, 0, sizeof head_buffer.zero);
+    __builtin_memset(&head_buffer.disc, 0, sizeof head_buffer.disc);
     for (uint32_t i = 0; i < PV2_MODULES; ++i) {
         head_buffer.names.name[i] = i < redirect.count ? redirect.e[i].name_hash : 0;
         head_buffer.names.record[i] = i < redirect.count ? redirect.e[i].record : 0;
@@ -953,14 +1003,17 @@ static void write_head(uint8_t fd) {
     pack_put(fd, 0, &head_buffer, sizeof head_buffer);
     hex_message("CHANGED SECTOR RUNS ", run_count);
 }
+static __attribute__((noinline)) void pack_get(uint8_t fd, uint32_t at, void *data, uint32_t bytes) {
+    struct file f = {g.bus, g.slot, fd};
+    if (read_file(&f, at, data, bytes)) die("PACK READ FAILED");
+}
 static __attribute__((noinline)) void renew(uint8_t fd, uint32_t i, uint32_t k, const void *now, uint32_t bytes) {
     const uint32_t at = value_at[i][k], sum_at = value_at[i][3];
     uint32_t was[12], sum;
-    struct file f = {g.bus, g.slot, fd};
     _Static_assert(sizeof was >= sizeof(struct pv2_starter_params) && sizeof was >= PV2_SESSION_BYTES, "renew");
     if (!at) return;
     if (sum_at && at < redirect.e[i].record) {   /* part of the text (text_sum) */
-        if (read_file(&f, at, was, bytes) || read_file(&f, sum_at, &sum, 4)) die("PACK READ FAILED");
+        pack_get(fd, at, was, bytes); pack_get(fd, sum_at, &sum, 4);
         if (value_behind[i][k] == WORD_SUM) for (uint32_t w = 0; w < bytes / 4u; ++w) sum += was[w] - ((const uint32_t *)now)[w];
         else if (value_behind[i][k]) {
             for (uint32_t w = 0; w < bytes / 4u; ++w) was[w] ^= ((const uint32_t *)now)[w];
@@ -971,29 +1024,36 @@ static __attribute__((noinline)) void renew(uint8_t fd, uint32_t i, uint32_t k, 
     }
     pack_put(fd, at, now, bytes);
 }
+/* What is at `at` of the pack may be from another start: is it something else than `now`, or `always` 1? Then the pack is open for
+ * writing, *fd, until close_pack. */
+static __attribute__((noinline)) int outdated(uint8_t *fd, uint32_t at, const void *now, void *was, uint32_t bytes, int always) {
+    pack_get((uint8_t)g.pack_fd, at, was, bytes);
+    for (uint32_t i = 0; i < bytes / 4u; ++i) if (((const uint32_t *)now)[i] != ((uint32_t *)was)[i]) always = 1;
+    if (always && open_blob("PV2P", MMCE_FS_BLOB_UPDATE, fd)) die("PACK OPEN FOR WRITE FAILED");
+    return always;
+}
+static __attribute__((noinline)) void close_pack(uint8_t fd) {
+    struct file f = {g.bus, g.slot, fd};
+    if (close_file(&f)) die("PACK CLOSE FAILED");
+}
 /* The residents in the pack hold the handles and speed of the start that wrote
  * them: bring them up to date. (The boot EXE is loaded now, perhaps over the buffers.) */
 static void refresh_values(void) {
     struct start_values now, was;
-    uint32_t same = 1;
-    struct file f = {g.bus, g.slot, (uint8_t)g.pack_fd};
-    if (read_file(&f, offsetof(struct pack_head, values), &was, sizeof was)) die("PACK READ FAILED");
+    uint8_t fd;
     start_values(&now);
-    for (uint32_t i = 0; i < START_VALUES; ++i) if (((const uint32_t *)&now)[i] != ((const uint32_t *)&was)[i]) same = 0;
-    if (same) return;
-    uint8_t result = 0xff;
+    if (!outdated(&fd, offsetof(struct pack_head, values), &now, &was, sizeof now, 0)) return;
     struct pv2_starter_params p;
     starter_params(&p, 0);
-    if (open_blob("PV2P", MMCE_FS_BLOB_UPDATE, &f.fd)) die("PACK OPEN FOR WRITE FAILED");
     for (uint32_t i = 0; i < redirect.count; ++i) {
-        renew(f.fd, i, 0, &now.config, sizeof now.config);
-        renew(f.fd, i, 1, now.session, sizeof now.session);
-        renew(f.fd, i, 2, &p, offsetof(struct pv2_starter_params, record));
+        renew(fd, i, 0, &now.config, sizeof now.config);
+        renew(fd, i, 1, now.session, sizeof now.session);
+        renew(fd, i, 2, &p, offsetof(struct pv2_starter_params, record));
     }
-    pack_put(f.fd, PV2_PACK_STARTER + PV2_STARTER_PARAMS, &p, sizeof p);
-    pack_put(f.fd, offsetof(struct pack_head, values), &now, sizeof now);
-    if (mmce_fs_close_file(g.bus, g.slot, f.fd, &result) || result) die("PACK CLOSE FAILED");
-    message("MODULE PACK UPDATED FOR THIS START");
+    pack_put(fd, PV2_PACK_STARTER + PV2_STARTER_PARAMS, &p, sizeof p);
+    pack_put(fd, offsetof(struct pack_head, values), &now, sizeof now);
+    close_pack(fd);
+    message("PACK UPDATED FOR THIS START");
 }
 /* Readable modules: all but the refused ones and those that need the module
  * starter and cannot have it (mark_readable). */
@@ -1002,62 +1062,48 @@ uint32_t guarded_modules(void) {
     for (uint32_t i = 0; i < redirect.count; ++i) if (!module_readable(i)) guard |= 1u << MODULE_GROUP(redirect.e[i].flags);
     return guard;
 }
-static int set_overlay(int on, uint32_t guard) {
-    uint8_t result = 0xff;
-    return mmce_fs_set_disc_overlay(g.bus, g.slot, disc_handle, on ? "PV2P" : "\0\0\0", guard, &result) || result ? -1 : 0;
-}
 int module_readable(uint32_t i) {
     const uint32_t flags = redirect.e[i].flags;
     return !(flags & (MODULE_REFUSED | MODULE_SEGMENTS)) || (flags & MODULE_READABLE);
 }
-int no_overlay(void) { return set_overlay(0, 0); }
+int no_overlay(void) { return set_overlay("\0\0\0", 0); }
 /* The boot resident's pieces for modules that return: the same as at the last start?
  * The record goes last, an interrupted write leaves none. */
 void keep_boot_image(uint32_t at) {
-    uint32_t same = boot_image.sum != PV2_CONFIG_MAGIC, bytes = 0;   /* a loader's sum does not tell */
+    uint32_t bytes = 0;
     if (!at) return;
-    uint8_t result = 0xff;
-    struct file f = {g.bus, g.slot, (uint8_t)g.pack_fd};
     for (uint32_t k = 0; k < PV2_SEGMENTS; ++k) bytes += boot_image.seg[k].bytes;
     if (bytes > BOOT_ROOM) boot_image = (struct pv2_resident_image){.sum = PV2_NO_IMAGE};
     if (boot_image.at) boot_image.at = at; else message("MODULES CANNOT RETURN");
     struct pv2_resident_image was;
-    if (read_file(&f, PV2_PACK_BOOT, &was, sizeof was)) die("PACK READ FAILED");
-    for (uint32_t i = 0; i < sizeof boot_image / 4u; ++i) if (((uint32_t *)&boot_image)[i] != ((uint32_t *)&was)[i]) same = 0;
-    if (same) return;
-    if (open_blob("PV2P", MMCE_FS_BLOB_UPDATE, &f.fd)) die("PACK OPEN FOR WRITE FAILED");
+    uint8_t fd;
+    if (!outdated(&fd, PV2_PACK_BOOT, &boot_image, &was, sizeof was, boot_image.sum == PV2_CONFIG_MAGIC)) return;   /* a loader's sum does not tell */
     was.sum = PV2_NO_IMAGE;
-    pack_put(f.fd, PV2_PACK_BOOT, &was, sizeof was);
+    pack_put(fd, PV2_PACK_BOOT, &was, sizeof was);
     for (uint32_t k = 0; boot_image.at && k < PV2_SEGMENTS; ++k) {
-        if (boot_image.seg[k].bytes) pack_put(f.fd, at, (const void *)(uintptr_t)boot_image.seg[k].to, boot_image.seg[k].bytes);
+        if (boot_image.seg[k].bytes) pack_put(fd, at, (const void *)(uintptr_t)boot_image.seg[k].to, boot_image.seg[k].bytes);
         at += boot_image.seg[k].bytes;
     }
-    pack_put(f.fd, PV2_PACK_BOOT, &boot_image, sizeof boot_image);
-    if (mmce_fs_close_file(g.bus, g.slot, f.fd, &result) || result) die("PACK CLOSE FAILED");
-    hex_message("BOOT RESIDENT KEPT FOR MODULES THAT RETURN, BYTES ", bytes);
+    pack_put(fd, PV2_PACK_BOOT, &boot_image, sizeof boot_image);
+    close_pack(fd);
+    hex_message("BOOT RESIDENT KEPT, BYTES ", bytes);
 }
 void start_pack(uint32_t guard) {
     refresh_values();
-    if (g.overlay && redirect.count && set_overlay(1, guard)) die("PATCHED SECTORS REFUSED BY THE MMCE");
+    if (g.overlay && redirect.count && set_overlay("PV2P", guard)) die("PATCHED SECTORS REFUSED BY THE MMCE");
 }
 void read_disc_seal(struct pv2_disc_seal *seal) {
-    struct file f = {g.bus, g.slot, (uint8_t)g.pack_fd};
-    if (read_file(&f, PV2_PACK_DISC + offsetof(struct pv2_disc_record, seal), seal, sizeof *seal)) die("PACK READ FAILED");
+    pack_get((uint8_t)g.pack_fd, PV2_PACK_DISC + offsetof(struct pv2_disc_record, seal), seal, sizeof *seal);
 }
 void write_disc_record(unsigned next, const struct pv2_disc_seal *seal) {
     struct pv2_disc_record *const now = disc_records(), *const was = now + 1;
-    uint32_t same = 1;
-    uint8_t result = 0xff;
-    struct file f = {g.bus, g.slot, (uint8_t)g.pack_fd};
+    uint8_t fd;
     now->disc = disc_handle; now->next = next; now->seal = *seal;
-    now->bytes = sizeof now->about - sizeof about.track_lba + 4u * discs.tracks;
-    for (uint32_t i = 0; i < sizeof now->about / 4u; ++i) now->about[i] = ((const uint32_t *)&about)[i];
-    if (read_file(&f, PV2_PACK_DISC, was, sizeof *was)) die("PACK READ FAILED");
-    for (uint32_t i = 0; i < sizeof *now / 4u; ++i) if (((uint32_t *)now)[i] != ((uint32_t *)was)[i]) same = 0;
-    if (same) return;
-    if (open_blob("PV2P", MMCE_FS_BLOB_UPDATE, &f.fd)) die("PACK OPEN FOR WRITE FAILED");
-    pack_put(f.fd, PV2_PACK_DISC, now, sizeof *now);
-    if (mmce_fs_close_file(g.bus, g.slot, f.fd, &result) || result) die("PACK CLOSE FAILED");
+    now->bytes = sizeof now->disc_config - sizeof about.track_lba + 4u * discs.tracks;
+    for (uint32_t i = 0; i < sizeof now->disc_config / 4u; ++i) now->disc_config[i] = ((const uint32_t *)&about)[i];
+    if (!outdated(&fd, PV2_PACK_DISC, now, was, sizeof *now, 0)) return;
+    pack_put(fd, PV2_PACK_DISC, now, sizeof *now);
+    close_pack(fd);
 }
 uint32_t packed_boot(void) {
     uint32_t i = 0;
@@ -1074,7 +1120,7 @@ uint32_t load_packed(uint32_t i, uint32_t block[START_WORDS]) {
     const struct pv2_redirect_entry *e = &redirect.e[i];
     struct file pack = {g.bus, g.slot, (uint8_t)g.pack_fd};
     struct pv2_module_record r;
-    if (read_file(&pack, e->record, &r, sizeof r)) die("PACK READ FAILED");
+    pack_get((uint8_t)g.pack_fd, e->record, &r, sizeof r);
     const uint32_t end = r.to + r.bytes, bss = pv2_kuseg_fold(r.bss), bss_end = pv2_kuseg_fold(r.bss_end);
     const uint32_t low = r.bss_end && bss < r.to ? bss : r.to, at = end <= TOP && bss_end <= TOP ? TOP : BOTTOM;
     if (at == BOTTOM && low < BOTTOM + 0x1000u) die("NO ROOM TO START THE BOOT EXE");
@@ -1114,7 +1160,7 @@ static uint8_t create_pack(void) {
     uint8_t fd;
     if (open_blob("PV2P", MMCE_FS_BLOB_REPLACE, &fd)) die("PACK CREATE FAILED");
     g.pack_fd = fd;   /* open_pack will most likely get the same handle */
-    for (uint32_t i = 0; i < PV2_STARTER_MAX; ++i) dir_buffer[i] = 0;
+    __builtin_memset(dir_buffer, 0, PV2_STARTER_MAX);
     read_starter(dir_buffer);
     starter_params((struct pv2_starter_params *)(void *)(dir_buffer + PV2_STARTER_PARAMS), 0);
     pack_put(fd, PV2_PACK_STARTER, dir_buffer, PV2_STARTER_MAX);   /* it ends where the modules begin */
@@ -1128,7 +1174,7 @@ static void find_or_build(struct extent boot) {
     index_key(boot.lba); boot_file = boot;
     if (no_blob_views) {   /* nowhere to keep a pack: only discs without modules run */
         find_modules(boot);
-        if (module_count) die("MODULES NEED A PACK: MMCE FIRMWARE WITHOUT BLOB VIEWS");
+        if (module_count) die("MMCE FIRMWARE TOO OLD FOR A GAME WITH MODULES");
         return;
     }
     if (!boot_kfree_known && !share_off && load_pack_index()) {
@@ -1140,7 +1186,7 @@ static void find_or_build(struct extent boot) {
         }
         return;
     }
-    uint8_t fd = 0xff, result = 0xff;
+    uint8_t fd = 0xff;
     uint32_t pack_off = 0;
 again:
     forget_modules();
@@ -1163,7 +1209,7 @@ again:
             fd = create_pack(); pack_off = PV2_PACK_MODULES;
         }
         if (boot_again == 1 && m + 1u == module_count && shared_count && shared_count + beside_count == redirect.count) {
-            message("THE BOOT EXE STAYS: ALL MODULES ARE PARTS OF IT");
+            message("BOOT EXE STAYS: MODULES ARE PARTS OF IT");
             module_count = m;
             break;
         }
@@ -1174,8 +1220,7 @@ again:
         stage(progress);
         pack_off = pack_module(fd, m, pack_off);
         if (!pack_off) {   /* the boot EXE's kernel RAM is known now: once more inside it; or without sharing */
-            struct file f = {g.bus, g.slot, fd};
-            if (close_file(&f)) die("PACK CLOSE FAILED");
+            close_pack(fd);
             message(share_off && !boot_kfree_known ? "REPACKING MODULES WITHOUT SHARING" : REPACK);
             fd = 0xff;
             walk_directories(); read_programs();   /* the programs were loaded over its list */
@@ -1184,10 +1229,10 @@ again:
     }
     if (fd != 0xff) {
         for (uint32_t i = 0; i < redirect.count; ++i) if ((redirect.e[i].flags & MODULE_BACK) && packed_boot() == redirect.count) boot_room = pack_off;
-        for (uint32_t i = 0; i < 2048u; ++i) dir_buffer[i] = 0;
+        __builtin_memset(dir_buffer, 0, 2048u);
         for (uint32_t i = 0; boot_room && i < BOOT_ROOM; i += 2048u) if (write_all(fd, dir_buffer, 2048u)) die("PACK WRITE FAILED");
         write_head(fd);
-        if (mmce_fs_close_file(g.bus, g.slot, fd, &result) || result) die("PACK CLOSE FAILED");
+        close_pack(fd);
     }
     write_pack_index(1);
     screen_bar_part(disc_number);
@@ -1199,11 +1244,10 @@ void build_pack(struct extent boot) {
     find_or_build(boot);
     if (!g.overlay || !redirect.count) return;
     /* Off again until the start: the boot EXE's trampolines go into the pack. */
-    if (!set_overlay(1, guarded_modules()) && !set_overlay(0, 0)) return;
-    message("PACK REFUSED BY THE MMCE: MODULES AGAIN WITHOUT OVERLAY");
+    if (!set_overlay("PV2P", guarded_modules()) && !no_overlay()) return;
+    message("PACK REFUSED BY THE MMCE: AGAIN WITHOUT OVERLAY");
     g.overlay = 0;
-    struct file f = {g.bus, g.slot, (uint8_t)g.pack_fd};
-    if (close_file(&f)) die("PACK CLOSE FAILED");
+    close_pack((uint8_t)g.pack_fd);
     g.pack_fd = 0xff;
     find_or_build(boot);
 }

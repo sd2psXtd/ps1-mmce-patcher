@@ -98,7 +98,7 @@ volatile uint32_t pv2_dbg_lap[4];   /* two transfers with something in common: f
 #else
 #define MOVIE_DBG(...)
 #endif
-volatile uint32_t pv2_dbg_ready_fired, pv2_dbg_get_words, pv2_dbg_unannounced, pv2_dbg_get_refused, pv2_dbg_last_cb, pv2_dbg_last_ev, pv2_dbg_st_site;
+volatile struct pv2_dbg_stream pv2_dbg_stream;
 #ifdef __clang__
 #define PV2_COLD __attribute__((noinline, minsize))
 #else   /* tests on this computer */
@@ -139,7 +139,7 @@ __attribute__((noinline)) cd_stream_callback_t cd_ready_callback(cd_stream_callb
     cd_stream_callback_t old = *p;
     s->ready_callback = old;   /* for CdReadBreak if the program has its own variable; else overwritten here: */
     *p = callback;
-    s->ring = 0;
+    if (callback != old) s->ring = 0;   /* one that takes data may set itself again each time (Need for Speed III) */
     return old;
 }
 /* CdReadBreak: every version ends in a CdlPause, which cancels the read here; no read callback follows. After a film
@@ -333,7 +333,6 @@ PV2_COLD void cd_overlay_check(uint32_t callback) {
     *(volatile uint32_t *)(uintptr_t)(t + 4u) = 0;
     *(volatile uint32_t *)(uintptr_t)t = s->st_jump;
     s->st_site = t;
-    DBG(pv2_dbg_st_site = t;)
 }
 /* What the drive has told last: its event, and the result or the report that came with it. */
 static int tell(uint8_t *result) {
@@ -800,8 +799,8 @@ static void fire_held(int from_vblank) {
         if (cd_stream_config.overlay_check) ((void (*)(uint32_t))cd_stream_config.overlay_check)((uint32_t)(uintptr_t)callback);
         s->ring &= 0xfeu;
         uint8_t result[8]; const int event = tell(result);
-        DBG(++pv2_dbg_ready_fired;)
-        DBG(if (s->stream_error) pv2_dbg_get_refused += 0x100u;   /* debug: error events (bits 8..) */)
+        DBG(++pv2_dbg_stream.ready_fired;)
+        DBG(if (s->stream_error) pv2_dbg_stream.get_refused += 0x100u;   /* debug: error events (bits 8..) */)
         call_program(callback, event, result);
         s->taken = s->ring <= 1u;
         /* StCdInterrupt without a free place in its ring leaves without a look at the sector, or after one at a
@@ -865,8 +864,8 @@ void cd_stream_tick(unsigned budget) {
                                               (uint8_t *)cd_stream_config.buffer + s->offset, length, 0);
     if (received == CRASH_MMCE_PENDING || received == CRASH_MMCE_BUSY) goto out;
     if ((unsigned)received > length) {     /* below zero too */
-        DBG(pv2_dbg_last_cb = (uint32_t)received;)   /* debug: failing step result */
-        DBG(pv2_dbg_last_ev = (uint32_t)s->sector_bytes | ((uint32_t)mmce_config.stride << 16);)
+        DBG(pv2_dbg_stream.last_cb = (uint32_t)received;)   /* debug: failing step result */
+        DBG(pv2_dbg_stream.last_ev = (uint32_t)s->sector_bytes | ((uint32_t)mmce_config.stride << 16);)
         s->offset = 0; crash_mmce_cancel_read();
         /* A drive tries for a while too, and by then a program that has all it wanted has paused: the next
          * sector may be of a file that nobody may read (World Cup 98: the boot program behind another file). */
@@ -900,7 +899,7 @@ play:
         s->consumed = header; s->available = bytes; s->ready_event = 1; s->asked = 0;
     }
     s->pumping = 0;
-    if (!get_ready()) { DBG(++pv2_dbg_unannounced;) return; }
+    if (!get_ready()) { DBG(++pv2_dbg_stream.unannounced;) return; }
     s->held = 1;
     fire_held(0);
     return;
@@ -994,10 +993,10 @@ int cd_get_sector(void *destination, int words) {
      * bytes of a file's last sector as words, 0 if it is full (Ape Escape). */
     unsigned left = (s->available - s->consumed) / 4, count = (unsigned)words & 0xffffu;
     if (!destination) return 0;
-    DBG(if (!left) ++pv2_dbg_get_refused;)   /* a transfer from the empty controller ends too: programs try again until it "works" */
+    DBG(if (!left) ++pv2_dbg_stream.get_refused;)   /* a transfer from the empty controller ends too: programs try again until it "works" */
     if (count - 1u < left) { left = count; KEEP(left); }
     int one = 1; KEEP(one);
-    DBG(pv2_dbg_get_words += left;)
+    DBG(pv2_dbg_stream.get_words += left;)
     /* Word copy, like the CD DMA it replaces: the DMA ignores the address's
      * low two bits, and the stream buffer and `consumed` are word-aligned. */
     uint32_t *to = (uint32_t *)((uintptr_t)destination & ~(uintptr_t)3);

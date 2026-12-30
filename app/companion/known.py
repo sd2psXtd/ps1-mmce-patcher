@@ -1,5 +1,10 @@
 """Games that are known not to work, or not fully, with this version (docs/COMPATIBILITY.md), by their serial numbers."""
 
+# Their programs start others that they unpack themselves (BIOS call Exec): the image needs a list of these (EEXE, UEXE or REXE), older tools did not make it.
+EXEC_DISCS = '''
+    SCES00409 SCES02060 SCES02066 SLES00224 SLES00256 SLES00377 SLES00488 SLES00682 SLES02475 SLES02619 SLES02806 SLES03095 SLES03097 SLES03234 SLES03251
+    SLES03681 SLES03812 SLPM88502 SLPM88503 SLUS00230 SLUS00342 SLUS00912 SLUS00927 SLUS00972 SLUS01228 SLUS01234 SLUS01242 SLUS01458'''
+
 # what, does it run, serial numbers
 KNOWN = (
     ('Does not start: the patcher refuses this game', False, '''
@@ -11,11 +16,10 @@ KNOWN = (
         SCUS94692 SCUS94695 SLES02448 SLES02469 SLES02514 SLES02598 SLES02701 SLES03889 SLUS00825 SLUS00940 SLUS00987 SLUS01105 SLUS01253 SLUS01254
         SLUS01476'''),
     ('The second pressing (Rev 1, Greatest Hits) stops before its title on American and Japanese consoles', True, 'SCUS94467'),
-    ('Stops after its first screens: it starts its programs in a way that is not supported yet', False, '''
-        SCES00409 SCES01922 SCES02060 SCES02066 SCES03020 SCES03025 SCES03037 SLES00224 SLES00256 SLES00377 SLES00488 SLES00682 SLES01003 SLES01241
-        SLES02619 SLES02806 SLES02859 SLES02862 SLES02906 SLES03095 SLES03097 SLES03234 SLES03251 SLES03681 SLES03812 SLPM88502 SLPM88503 SLPS02020
-        SLPS02021 SLUS00230 SLUS00342 SLUS00492 SLUS00867 SLUS00912 SLUS00927 SLUS00972 SLUS01177 SLUS01228 SLUS01234 SLUS01235 SLUS01242 SLUS01278
-        SLUS01321 SLUS01458 SLUS90052 SLUS90079 SLUS90095'''),
+    ('Stops after its first screens', False, '''
+        SCES01922 SCES03037 SLED01896 SLES01003 SLES01241 SLUS00492 SLUS00867 SLUS01321 SLUS90052'''),
+    ('Could not be judged yet: it does not get far in an emulator, with or without the patcher', True, '''
+        SCES03020 SCES03025 SLES02859 SLES02862 SLES02906 SLUS01177 SLUS01235 SLUS01278 SLUS90079 SLUS90095'''),
     ('Known to stop during the game', False, '''
         SCES01659 SLES00051 SLUS00801'''),
     ('Runs without the sound of its films and the music from the disc', True, '''

@@ -98,14 +98,13 @@ static void debug_report_more(char *line) {
     q = debug_send(line, q);
 #endif
     /* stream events, cumulative */
-    extern volatile uint32_t pv2_dbg_ready_fired, pv2_dbg_get_words, pv2_dbg_unannounced, pv2_dbg_get_refused, pv2_dbg_last_cb, pv2_dbg_last_ev;
-    q = debug_hex(q, "rf", pv2_dbg_ready_fired);
-    q = debug_hex(q, "gw", pv2_dbg_get_words);
-    q = debug_hex(q, "un", pv2_dbg_unannounced | (pv2_dbg_get_refused << 16));
+    q = debug_hex(q, "rf", pv2_dbg_stream.ready_fired);
+    q = debug_hex(q, "gw", pv2_dbg_stream.get_words);
+    q = debug_hex(q, "un", pv2_dbg_stream.unannounced | (pv2_dbg_stream.get_refused << 16));
     q = debug_hex(q, "st", (uint32_t)cd_stream_location());
     q = debug_send(line, q);
-    q = debug_hex(q, "cb", pv2_dbg_last_cb);
-    q = debug_hex(q, "ev", pv2_dbg_last_ev);
+    q = debug_hex(q, "cb", pv2_dbg_stream.last_cb);
+    q = debug_hex(q, "ev", pv2_dbg_stream.last_ev);
     (void)debug_send(line, q);
 }
 #endif

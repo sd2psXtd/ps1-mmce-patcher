@@ -240,7 +240,10 @@ static void kernel_use(const pv2_image *im, const uint32_t *w, uint32_t words, c
     /* C(08h) SysInitMemory(addr, size): the program makes the kernel's heap there, and the BIOS allocates from it
      * (Metal Gear Solid). The address is only an argument, so the scan above does not see it. The arguments of every
      * caller are cut out. If one cannot be resolved, or a caller allocates from the heap that is there already
-     * (Monster Rancher), the whole upper kernel area is. */
+     * (Monster Rancher), the whole upper kernel area is.
+     * Sony's library makes it at 0xa000e800, 4 KB, for new tables. They would stay there for all programs that run later, over a
+     * resident (Destruction Derby Raw). The patcher puts them back to where they are now (heap_at), so only what they take is cut
+     * out; for unknown numbers it is what SYSTEM.CNF asks for, as those come from GetConf. */
     uint32_t heap = 0, allocates = 0, at;
     struct reach reach[32];
     __builtin_memset(reach, 0, sizeof reach);
@@ -259,6 +262,18 @@ static void kernel_use(const pv2_image *im, const uint32_t *w, uint32_t words, c
             } else if (stubs[i].table == 0xc0u) {
                 uint32_t r = 4, start = argument(w, words, j, &r, &at), n = 5, size = argument(w, words, j, &n, &at);
                 heap = 1;
+                if (!r && !n && start == 0xa000e800u && size == 0x1000u) {
+                    uint32_t k = j + 1u, threads = 0;
+                    while (w[k] != 0x3484e800u && k > 8u) --k;
+                    f->heap_at = image_pc(im, 4u * k);
+                    while (k && w[k] >> 15 != 0x4f7bu) --k;          /* addiu sp,sp,-n */
+                    for (uint32_t c = 0, first = image_pc(im, 4u * k); (c = next_call(w, c, words, first)) < words; ++c) {
+                        r = 5; n = argument(w, words, c, &r, &at);   /* SetConf's: events, threads, stack */
+                        if (!r && n > threads) threads = n;
+                    }
+                    kernel_cut(f, 0x8000e000u, 0x8000e300u + threads * 0xc0u, 1);
+                    continue;
+                }
                 if (!r && !n && size && (start >> 16 == 0x8000u || start >> 16 == 0xa000u)) kernel_cut(f, start & 0x9fffffffu, (start & 0x9fffffffu) + size, 1);
                 else kernel_cut(f, 0x8000e000u, 0x80010000u, 0);
             } else if (stubs[i].fn) {   /* the handler, or an argument of the function that opens the event */
@@ -346,7 +361,9 @@ static void exec_sites(const pv2_image *im, const uint32_t *w, uint32_t words, c
         uint32_t fn = stubs[i].fn;
         if (fn != 0x51u && fn - 0x41u > 1u && fn != 0x71u && fn != 0x43u && fn != 0x9cu) continue;
         for (uint32_t k = 0; (k = next_call(w, k, words, image_pc(im, 4u * stubs[i].at))) < words; ++k) {
-            if (fn == 0x43u) { f->starts_programs = 1; break; }
+            const uint32_t *stub = w + stubs[i].at;
+            const int usual = stub[0] == 0x240a00a0u && stub[1] == 0x01400008u;   /* li $t2,0xa0; jr $t2 */
+            if (fn == 0x43u) { f->starts_programs = 1; if (usual) f->exec_stub = image_pc(im, 4u * stubs[i].at); break; }
             if (fn == 0x9cu) { kernel_cut(f, 0x8000e000u, 0x80010000u, 0); break; }
             uint32_t pc = image_pc(im, 4u * k), dead = 0;
             for (uint32_t r = 0; r < f->layout.range_count; ++r)
@@ -354,8 +371,7 @@ static void exec_sites(const pv2_image *im, const uint32_t *w, uint32_t words, c
             if (dead) continue;
             if (fn == 0x71u) { if (inits < 2u) f->cd_init[inits++] = image_pc(im, 4u * stubs[i].at); break; }
             if (f->exec_sites == PV2_FACTS_EXEC_SITES) break;
-            const uint32_t *stub = w + stubs[i].at;
-            if (fn == 0x41u) { if (stub[0] != 0x240a00a0u || stub[1] != 0x01400008u) break; pc = image_pc(im, 4u * stubs[i].at); }
+            if (fn == 0x41u) { if (!usual) break; pc = image_pc(im, 4u * stubs[i].at); }
             f->exec_function[f->exec_sites] = (uint8_t)fn; f->exec_site[f->exec_sites++] = pc;
             if (fn == 0x41u) break;
         }
@@ -384,6 +400,13 @@ static uint32_t thread_table(const uint32_t *w, uint32_t words) {
             if ((w[k] & 0xfc00ffffu) == 0xac000094u) return 1;
     }
     return 0;
+}
+
+/* A program that goes back to the caller of Exec by itself, with what Exec kept in its header (Destruction Derby Raw):
+ * li $v0,1; lw $ra,52($a0); then sp, fp, gp; jr $ra; lw $s0,56($a0). 0: none. */
+static uint32_t own_return(const pv2_image *im, const uint32_t *w, uint32_t words) {
+    const uint32_t k = next_word((const uint8_t *)w, 1, words, 0xffffffffu, 0x8c9f0034u);
+    return k + 5u < words && w[k - 1u] == 0x24020001u && w[k + 5u] == 0x8c900038u ? image_pc(im, 4u * k - 4u) : 0;
 }
 
 /* The frame of the function a call is in, and where it makes it: a function that calls has one. */
@@ -513,7 +536,7 @@ void pv2_image_facts(const struct pv2_program *p, const uint8_t hooked[PV2_LIBCD
                      struct pv2_image_facts *f) {
     const pv2_image text = image_of(p);
     const uint32_t *w = (const uint32_t *)(const void *)p->data, words = image_stored(&text) / 4u;
-    for (uint32_t i = 0; i < sizeof *f / 4u; ++i) ((uint32_t *)(void *)f)[i] = 0;
+    __builtin_memset(f, 0, sizeof *f);
     pv2_libcd_detect(&text, detect_ws, &f->detected);
     if (f->detected.status != PV2_LIBCD_OK) { f->status = PV2_FACTS_WORKSPACE; return; }
     PV2_FACTS_STEP();
@@ -542,6 +565,7 @@ void pv2_image_facts(const struct pv2_program *p, const uint8_t hooked[PV2_LIBCD
     /* Demo discs pass values from one program to the next at 0x8000df00 (up to 0x8000df80). The address is in a variable of theirs. */
     if (next_word(p->data, 0, words, 0xdfffff83u, 0x8000df00u) < words) kernel_cut(f, 0x8000df00u, 0x8000df80u, 1);
     f->thread_table = thread_table(w, words);
+    f->leaves_at = own_return(&text, w, words);
     if (f->callback_slots) { f->own_callbacks = 1; f->ds_reading = ds_reading(w, words); f->ready_slot = f->callback_slots + 4u; }
     else {
         /* Sony's check of the disc's subchannel (LibCrypt), Resident Evil, MediEvil, Ridge Racer: they set them without a call.

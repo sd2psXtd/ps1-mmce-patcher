@@ -9,7 +9,7 @@ afterwards.
 |---|---|---|
 | `MMCE FIRMWARE HAS NO DISC IMAGE SUPPORT` | the card's firmware has no disc commands | update the firmware, see [the user guide](USER_GUIDE.md#the-card) |
 | `MMCE FIRMWARE HAS NO PLAYLISTS (.M3U)` | the same for games on several discs | update the firmware, or start the image of a single disc |
-| `MODULES NEED A PACK: MMCE FIRMWARE WITHOUT BLOB VIEWS` | the firmware is too old for games with several programs | update the firmware |
+| `MMCE FIRMWARE TOO OLD FOR A GAME WITH MODULES` | the firmware is too old for games with several programs | update the firmware |
 | `NOT A .MMCD IMAGE OR UNSUPPORTED VERSION` | the file is damaged, or not made by `mmce_disc.py` or the app | copy it again or make it again |
 | `UNSUPPORTED LIBCD USE`, `BOOT EXE LAYOUT UNSUPPORTED` | the game uses the drive in a way the patcher does not know | the game does not run, see [Compatibility](COMPATIBILITY.md) |
 | `NO ROOM FOR RESIDENT`, `NO ROOM TO START THE BOOT EXE` | the game leaves no memory for the patcher's code | the game does not run |

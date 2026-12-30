@@ -189,11 +189,11 @@ static void by_name(void) {
     names.name[PV2_MODULES - 1u] = name_hash("last.exe");
     static const struct { const char *name; uint32_t i; } ask[] = {{"cdrom:/demo/game.exe", 3}, {"cdrom:last.exe;1", PV2_MODULES - 1u}};
     for (uint32_t k = 0; k < 2u; ++k) {
-        if (find_program(ask[k].name, &start) != 7u * ask[k].i) die("record of a program");
+        if (find_program(name_hash(ask[k].name), &start) != 7u * ask[k].i) die("record of a program");
         for (uint32_t b = 0; b < sizeof start; ++b)
             if (((const uint8_t *)&start)[b] != file_byte(PV2_PACK_STARTS + ask[k].i * (uint32_t)sizeof start + b)) die("start of a program");
     }
-    if (find_program("OTHER.EXE", &start) || find_program("GONE.EXE", &start)) die("a program that is refused, or not there");
+    if (find_program(name_hash("OTHER.EXE"), &start) || find_program(name_hash("GONE.EXE"), &start)) die("a program that is refused, or not there");
     names.name[0] = 0;
 }
 static void many(unsigned rounds) {

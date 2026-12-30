@@ -24,6 +24,8 @@ static void print(const struct pv2_image_facts *f) {
            f->layout.call_count, f->layout.range_count, f->reset_callback);
     printf("  removes CD driver %u, kernel cuts %u:", f->removes_cd_driver, f->kernel_cuts);
     for (uint32_t i = 0; i < f->kernel_cuts; ++i) printf(" %08x-%08x%s", f->kernel_cut[i].start, f->kernel_cut[i].end, f->kernel_cut[i].exact ? "" : "*");
+    if (f->heap_at) printf(" heap at %08x", f->heap_at);
+    if (f->leaves_at) printf(" leaves at %08x", f->leaves_at);
     printf("\n  window %08x-%08x status %u, idle %d at %08x, writes from %08x\n", f->window.start, f->window.end,
            f->window_status, f->idle_found, f->idle.hook, f->writes_from);
     printf("  LoadExec calls %u, _96_init stub %x\n", f->exec_sites, f->cd_init[0]);

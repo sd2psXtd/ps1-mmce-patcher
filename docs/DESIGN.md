@@ -227,7 +227,7 @@ What it gets depends on the callback:
 
 | Callback | Pace |
 |---|---|
-| takes the data itself | up to the drive's rate (150 or 75 sectors a second), from a credit that every VBlank fills |
+| takes the data itself | up to the drive's rate (150 or 75 sectors a second), from a credit that every VBlank fills ; also if it registers itself again each time (Need for Speed III) |
 | libcd's `StCdInterrupt` (a movie) | the same, and more lines of each VBlank (`RING`) |
 | only notes that a sector is there | two sectors per VBlank, 6.4 ms apart as from a drive: the program needs the time between two (see below) |
 | libds, while the program waits for a whole file | as fast as the card |
@@ -240,6 +240,9 @@ never tells such a program (it left the last sector in place when its callback e
 (48 lines) in which the program runs, and tells it then, or at the next VBlank (`flagged()` in `tests/test_stream.c`). If there is no room for
 another sector after that, the tick ends at once: the lines were quiet long enough already. With 48 more the step reached into the next VBlank on
 the console, every second one was lost, and so was half of the speed (NBA Live 96: 60 sectors a second, now 120).
+
+A VBlank right after a tick at the same place counts as the same one again ([GAME_NOTES.md](GAME_NOTES.md#one-tick-for-each-vblank)). A tick for a waiting program
+can last until shortly before the next VBlank, so `due` in `irq_state` tells the two apart: what comes after a picture's time is the next one.
 
 The credit counts in 1/4800 s (`cd_stream_config` in `v2_stream.c`): a VBlank adds 80, in PAL 96, and a sector costs
 64, or 32 at double speed. It never grows above 256 for films and sound and 130 for loads, so a program that did
@@ -451,6 +454,10 @@ is slow, with more the decoder starves (Devil Dice, real PS1: 221 KB/s at 160 li
 curve has dips (190 lines: 230), so measure a new value and its neighbours. A game that loads through its callback
 while it plays gets 50 lines less with bursts: they are fast enough, and the picture needs the time.
 
+**A program that waits** (`spin`) gets the whole picture's time. The sign is that the VBlank finds it at the same place three times in a row, or that it
+is at that place again after a sector and its quiet time. The second one is for loaders that unpack what they have between two short waits:
+Rayman 2's was taken for a busy program and got 75 sectors a second of the drive's 150.
+
 **The quiet time.** After its transfers the step keeps the lines quiet for 48 lines before the game reads the
 controllers. For a movie that time is too good to waste, its decoder needs it. So `irq_quiet` masks the VBlank and
 returns to the game; root counter 0 interrupts twice, 24 lines each, and `v2_irq.S` then lets the VBlank through. Two
@@ -485,7 +492,7 @@ the sector size alone, and the firmware lets two readers take turns.
 
 ## Modules
 
-A disc may have 48 modules with an overlay and 16 without one (`PV2_MODULES`, `launcher/launcher.h`).
+A disc may have 64 modules with an overlay and 16 without one (`PV2_MODULES`, `launcher/launcher.h`).
 
 The disc's directory does not name all programs: about one game in twenty keeps some inside an archive file
 (Ape Escape, Dead or Alive, Rageball). So `mmce_disc.py` looks at every sector and lists all programs in the image (blob
@@ -602,6 +609,26 @@ that piece (`exec_sites` in `image_facts.c`), and the launcher makes a LoadExec 
 
 `Load` runs on the stack of the caller, which may have 700 bytes (the demo discs of Psygnosis): no large arrays there.
 
+### Programs that a loader unpacks and starts with Exec
+
+Some boot programs stay in RAM, unpack one program after the other and start each with the BIOS's `Exec` (SmackDown! 2, Spider, Rayman 2). Such a
+program is on no sector as it is, so the card cannot serve it patched.
+
+- **On the computer** `mmce_disc.py` unpacks them into the blob `EEXE` of the image (`ps1-mmce-image.md`). It is an overlay: while the launcher
+  prepares the game, it sets it and reads them like files (`HANDED`, `find_inside` in `launcher/pack.c`).
+- **In the pack** each of them has up to four records like a module's, under its key (a sum over the header and the text) instead of a name. They
+  hold only the sectors that patching changed, 8 segments each, and their entry is a `jr ra` (`PV2_STARTER_NOTHING`). With one record the gaps between
+  the segments came along: 196 KB instead of 39 in Rayman 2, two seconds of every level load, and a pack of 12.7 MB instead of 4.4.
+- **In the game** the loader's stub of `Exec` becomes a jump to `pv2_exec_program` (`payload/mmce_pipe.c`). It adds up the unpacked program,
+  finds the records, lets the module starter bring the changed sectors, and calls the real `Exec`.
+- **The starter lies behind the program's text** for that time, not on the stack: the loader's stack may be right above its variables (UEFA
+  Challenge). If there is no room, the launcher stops with `NO ROOM FOR THE MODULE STARTER`. The loader may keep the program's header there (Ace
+  Combat 3), so `pv2_exec_program` puts that back before it calls `Exec`.
+- The program returns to the loader like any module that returns.
+
+**Limit:** a program that is not in the blob runs as it is, unpatched, and then waits for the empty drive. The resident cannot
+tell it from one that needs no patch.
+
 ### The boot EXE again
 
 A module can start the boot EXE again. If the disc has modules, the boot EXE is packed as the last one of
@@ -669,5 +696,5 @@ below 0x801fff00, and Cheesy goes through a list there that only ends at such a 
 - Test with whole games, not only with starts: 20 real faults showed only in runs of whole discs. Compare with an unpatched run before looking for a fault here:
   Tekken 2 and Parasite Eve II also stop without the patch in PCSX-Redux.
 - A test with random input proves little about one game: before looking for a fault, run it again with other input (`Resident Evil`, `Omega Boost` and six more only looked dark).
-- The launcher has little more than 1 KB left (`launcher/build.py` prints its end; the limit is 0x801f0c00). Large buffers that are needed only for a
+- The launcher has less than 1 KB left (`launcher/build.py` prints its end; the limit is 0x801f0c00). Large buffers that are needed only for a
   moment belong into the ranges above, not into `.bss`.

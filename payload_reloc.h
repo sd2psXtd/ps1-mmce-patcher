@@ -48,6 +48,7 @@ struct pv2_payload {
         whole, /* stream: cd_read_whole (PV2_NEED_WHOLE) */
         sdk, /* struct pv2_sdk: where CdSyncCallback's variable is */
         thread_tick, invoke_call, threads, /* stream: pv2_thread_tick instead of the tick, what is PV2_THREAD_CALL behind it for the program's callbacks, pv2_threads (PV2_NEED_THREADS) */
+        exec_program, /* pv2_exec_program (PV2_NEED_EXEC) */
         card_state; /* the instruction that reads the BIOS's card states (v2_idle.S) */
 };
 struct pv2_range { uint32_t start, end; };
@@ -82,6 +83,7 @@ void pv2_payload_tracks(const struct pv2_payload *p, uint32_t tracks);
 #define PV2_NEED_WHOLE 262144 /* stream: the program has CdRead bring whole sectors */
 #define PV2_NEED_WORKER 524288 /* stream variant although a smaller one has all that is called: reads go on from the VBlank interrupt */
 #define PV2_NEED_THREADS 1048576 /* stream: the program writes the kernel's current thread, perhaps in a callback */
+#define PV2_NEED_EXEC 4194304 /* BIOS Exec replacement: this disc's loader unpacks programs that are on no sector */
 #define PV2_NEED_PACE 2097152 /* stream, only with PV2_NEED_MDEC: the program may have a movie player of its own, frames come as from a drive */
 #define PV2_THREAD_CALL 104u
 #define PV2_OPTIONAL (PV2_NEED_THREADS | PV2_NEED_WHOLE | PV2_NEED_BASE | PV2_NEED_SCAN | PV2_NEED_MDEC | PV2_NEED_SOUND | PV2_NEED_SKIP)   /* left out if there is no room */

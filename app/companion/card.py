@@ -23,7 +23,7 @@ def remember_in(path):
     memory_file = path
     try:
         known = json.loads(path.read_text('utf-8'))
-        if known.pop('format') == 1:
+        if known.pop('format') == 3:
             memory.update(known)
     except (OSError, ValueError, KeyError, AttributeError):
         pass
@@ -121,6 +121,9 @@ def read_image(path):
             out['programs'] = b'PEXE' in blobs
             for key, tag in (('id', b'GMID'), ('name', b'NAME')):
                 out[key] = (mmce_disc.get_blob(f, tag) or b'').decode('utf-8', 'replace')
+            serial = names.serial(out['id']).replace('-', '')
+            if serial in known.EXEC_DISCS.split():
+                out['programs'] = out['programs'] and bool(blobs & {b'EEXE', b'UEXE', b'REXE'})
             out['cover'] = b'XCOV' in blobs
     except (mmce_disc.DiscError, OSError) as e:
         out['error'] = str(e)
@@ -132,7 +135,7 @@ def keep_memory(root, there):
         del memory[p]
     if memory_file:
         try:
-            replace(memory_file, json.dumps(dict(memory, format=1)).encode())
+            replace(memory_file, json.dumps(dict(memory, format=3)).encode())
         except OSError:
             pass
 

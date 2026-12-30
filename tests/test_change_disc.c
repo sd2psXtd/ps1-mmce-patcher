@@ -79,7 +79,7 @@ static void run(int n) { while (n--) tick(); }
 int main(void) {
     for (int d = 1; d <= DISCS; ++d) {
         record[d] = (struct pv2_disc_record){.disc = 1, .next = (uint32_t)d % DISCS + 1, .bytes = 24 + 4 * 5};
-        for (unsigned i = 0; i < 105; ++i) record[d].about[i] = (uint32_t)d * 1000 + i;
+        for (unsigned i = 0; i < 105; ++i) record[d].disc_config[i] = (uint32_t)d * 1000 + i;
     }
     cd_disc_config.magic = 5; cd_disc_config.subq_find = 6; cd_disc_config.track_lba[5] = 0x12345678;
     sticky = 1;                                    /* since power on */
@@ -103,7 +103,7 @@ int main(void) {
         }
         if (changes != all + 1 || mounted != from % DISCS + 1 || cd_playing) die("not the next disc");
         if (stream || burst_asked != BURST_NONE || read_remaining) die("a read of the old disc goes on");
-        if (memcmp((const void *)&cd_disc_config.count, record[mounted].about, 44) || cd_disc_config.magic != 5 || cd_disc_config.subq_find != 6 ||
+        if (memcmp((const void *)&cd_disc_config.count, record[mounted].disc_config, 44) || cd_disc_config.magic != 5 || cd_disc_config.subq_find != 6 ||
             cd_disc_config.track_lba[5] != 0x12345678) die("track table");
         run(300);
         if (changes != all + 1) die("more than one disc for one opening");
