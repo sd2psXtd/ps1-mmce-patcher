@@ -4,8 +4,9 @@
 #include <stdio.h>
 #include <string.h>
 #include "../libcd_detect.c"
-static uint32_t check_sum;   /* of the made-up console check below */
+static uint32_t check_sum, direct_sum;   /* of the made-up console check below */
 #define CONSOLE_CHECK check_sum
+#define DIRECT_CHECK direct_sum
 #include "../libcd_layout.c"
 
 #define BASE 0x80020000u
@@ -158,25 +159,39 @@ int main(void) {
     }
     img[34] = 0; img[36] = (uint32_t)LH << 26 | 2u << 21 | 3u << 16; assert(run() == PV2_LAYOUT_CUSTOM_CD);
 
-    /* the check for modified consoles (made up: only its first two words are the real ones' form), recognised as a whole
-     * and only on a European console; other code that uses the controller is refused there, too */
+    /* the check for modified consoles (made up: real entry and dispatch branch), recognised as a whole;
+     * other code that uses the controller is refused, here and outside it */
     enum { CHECK = 3000 };
     reset(); for (uint32_t i = 0; i < CHECK_WORDS; ++i) img[CHECK + i] = 0x24020000u + i;
-    img[CHECK] = 0x3c03bfc8u; img[CHECK + 1] = 0x9063ff52u; img[CHECK + 100] = jal(10); img[CHECK + 101] = 0;
+    img[CHECK] = 0x3c03bfc8u; img[CHECK + 1] = 0x9063ff52u; img[CHECK + 37] = 0x1040023au; img[CHECK + 100] = jal(10); img[CHECK + 101] = 0;
     img[CHECK + 200] = lui(1, 0x1f801800u); img[CHECK + 201] = op(LW, 1, 0x1f801800u);
     img[CHECK + 300] = lui(V0, AT(2000)); img[CHECK + 301] = op(LW, V0, AT(2000)); img[2000] = 0x1f801800u;
     check_sum = 2166136261u;
     for (uint32_t i = 0; i < CHECK_WORDS; ++i)
         check_sum = (check_sum ^ (i == 100 ? 3u : i < 2 || i == 200 || i == 201 || i == 300 || i == 301 ? img[CHECK + i] >> 16 : img[CHECK + i])) * 16777619u;
-    assert(run() == PV2_LAYOUT_CUSTOM_CD);
-    pv2_libcd_layout_european(1); assert(!run());
+    assert(!run() && r.check_pc == AT(CHECK));
     img[CHECK + 100] = jal(20); assert(!run());                                                 /* linked elsewhere */
     img[CHECK + 400] ^= 1u; assert(run() == PV2_LAYOUT_CUSTOM_CD); img[CHECK + 400] ^= 1u;      /* changed */
     img[CHECK + 1] ^= 1u; assert(run() == PV2_LAYOUT_CUSTOM_CD); img[CHECK + 1] ^= 1u;          /* another address */
     img[60] = lui(1, 0x1f801800u); img[61] = op(LW, 1, 0x1f801800u); assert(run() == PV2_LAYOUT_CUSTOM_CD);
     img[60] = lui(V0, AT(2000)); img[61] = op(LW, V0, AT(2000)); assert(run() == PV2_LAYOUT_CUSTOM_CD);
     img[60] = img[61] = 0; assert(!run());
-    pv2_libcd_layout_european(0); assert(run() == PV2_LAYOUT_CUSTOM_CD);
+
+    /* Same dispatcher, four-word initialiser. Do not exempt any of the
+     * next 23 words just because the other version has a longer prefix. */
+    img[CHECK] = 0x24020001u; img[CHECK + 1] = 0; img[CHECK + 14] = 0x1040023au;
+    direct_sum = 2166136261u;
+    for (uint32_t i = 0; i < DIRECT_WORDS; ++i)
+        direct_sum = (direct_sum ^ (i == 100 ? 3u : i == 200 || i == 201 || i == 300 || i == 301 ? img[CHECK + i] >> 16 : img[CHECK + i])) * 16777619u;
+    assert(!run() && r.check_pc == AT(CHECK));
+    img[CHECK + DIRECT_WORDS - 1] ^= 1; assert(run() == PV2_LAYOUT_CUSTOM_CD && !r.check_pc);
+    img[CHECK + DIRECT_WORDS - 1] ^= 1;
+    pv2_image short_image = {(const uint8_t *)(img + CHECK), 4u * DIRECT_WORDS, AT(CHECK), 0, 0};
+    assert(find_check(&short_image, DIRECT_WORDS) == AT(CHECK));
+    assert(!find_check(&short_image, DIRECT_WORDS - 1));
+    img[CHECK + DIRECT_WORDS] = lui(1, 0x1f801800u);
+    img[CHECK + DIRECT_WORDS + 1] = op(LW, 1, 0x1f801800u);
+    assert(run() == PV2_LAYOUT_CUSTOM_CD);
 
     /* a function of the library that no signature covers calls getintr: that counts only if the program reaches it */
     enum { UNKNOWN = 1170, READ_SYNC = 1190 };

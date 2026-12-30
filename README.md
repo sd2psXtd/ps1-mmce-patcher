@@ -54,7 +54,7 @@ handle stops with a message. It never runs half patched.
 | [How the patcher works](docs/DESIGN.md) | for changes to `launcher/` and `payload/` |
 | [What games taught us](docs/GAME_NOTES.md) | the games and measurements behind the rules in the code |
 | [Games on several discs](docs/MULTI_DISC.md) | how the disc change works |
-| [The check for modified consoles](docs/MODCHIP_CHECK.md) | why some games start on European consoles only |
+| [The check for modified consoles](docs/MODCHIP_CHECK.md) | how the patcher stops Sony's check from waiting for the drive |
 | [Files](docs/FILES.md) | what lies on the card and in an image |
 | [Development](docs/DEVELOPMENT.md) | layout, build, tests |
 | [Releasing](docs/RELEASING.md) | order of the projects, checklist |

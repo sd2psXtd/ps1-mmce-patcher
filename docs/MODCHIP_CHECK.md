@@ -37,40 +37,63 @@ The patcher replaces Sony's CD library in the game. The check does not use that 
 registers (0x1f801800 to 0x1f801803) itself. So its commands go to the console's real drive, which is empty when a game runs from the
 card. It does not find a modchip then. It waits for a drive that has nothing to read, and the game hangs.
 
-For the patcher, a program with such code has a CD driver of its own, and it refuses all of those (`CUSTOM_CD`, see
-[DESIGN.md](DESIGN.md#finding-libcd)). That is a precaution about unknown code, not a verdict about the console.
+For the patcher, a program with such code has a CD driver of its own. A check of the recognised form is left out of that
+judgement (`find_check` in `libcd_layout.c`); any other use of the controller is still refused (`CUSTOM_CD`, see
+[DESIGN.md](DESIGN.md#finding-libcd)).
 
-## European consoles
+## How the patcher deals with the check
 
-In most of these games the check first reads the region letter in the console's ROM (0xbfc7ff52), and ends at once if it is `E`,
-before the first command. What counts is the console, not the game's region. There the patcher leaves the function as it is and
-starts the game: `find_check` in `libcd_layout.c` recognises the function as a whole, by a sum over its 794 instructions.
+The launcher recognises two versions. Both have a 767-instruction routine that drives the CD controller.
+`find_check` in `libcd_layout.c` locates its state dispatch, then fingerprints the whole routine **and** its initialiser,
+masking address fields that vary between builds. Only the matched drive routine is exempt from the custom driver check.
+A region read alone is insufficient.
+
+- **Region first (794 instructions).** The initialiser reads the console ROM byte at `0xbfc7ff52`. If it is `E`, the game
+  sets its pass state before issuing any command. The launcher leaves European consoles alone. On other consoles it changes
+  only `lbu $3,-0xae($3)` to `li $3,'E'`. The next instruction sets `$2` independently, so removing the load delay has no
+  effect on the comparison. The game's own branch sets both state variables. The disc region does not select this patch.
+- **Direct start (771 instructions).** A four-instruction initialiser stores state one without reading the ROM. On every
+  console the launcher changes its first instruction from `li $2,1` to `li $2,0`. The original store now selects state zero.
+  On all seven examined discs the jump table sends that state to the success return without a drive command.
+
+Each change is a single `PATCH_WORD` in the normal plan. The validator checks the original instruction, bounds and
+overlaps before installation. Neither change alters the BIOS or the answers to CD commands.
 
 ## Which games
 
-| Discs | | European console | other consoles |
+| Discs | Check | European console | Other consoles |
 |---|---|---|---|
-| 42 | the check asks for the region first ([list](COMPATIBILITY.md#games-that-start-on-european-consoles-only)) | start | refused |
-| 12 | *The Legend of Dragoon*: the same check, but its boot program unpacks the real one itself | refused | refused |
-| 7 | *Alundra 2*, *Marvel vs. Capcom*, *The Misadventures of Tron Bonne*: the check does not ask for the region | refused | refused |
-| | *Spyro the Dragon* (Japan, first edition): another form of the check | refused | refused |
+| 43 | the check asks for the region first ([list](COMPATIBILITY.md#games-with-sonys-check-for-modified-consoles)) | unchanged | forced `E` branch |
+| 12 | *The Legend of Dragoon*: the check is in the outer loader | unpack on PC | unpack on PC |
+| 7 | *Alundra 2*, *Marvel vs. Capcom*, *The Misadventures of Tron Bonne*: direct start | state zero | state zero |
+| 1 | *Spyro the Dragon* (Japan, first edition): another form of the check | refused | refused |
 | | *Spyro: Year of the Dragon* (USA, Rev 1, Greatest Hits): the check is in a part that is loaded later, where the patcher does not see it | runs | **hangs** at the dragon egg |
 
 *Dino Crisis* (USA, first pressing) and the demo of *Resident Evil 3* start and stop in a check of their own.
 
 There may be more like the last row of the table: all runs of the disc collection used a European BIOS, where the check ends by itself.
 
-## What the patcher does, and what not
+## The Legend of Dragoon
 
-- It never changes or removes the check, and does not answer its `Test` commands.
-- It does not tell a game a false region of the console.
+The outer loader contains the check, an embedded 512-byte PS-X EXE header and byte-pair encoded text.
+Its drive accesses used to stop the unpacker before it found the game. The companion now decodes the text first
+and stores the complete game in `UEXE` under the original boot LBA. The embedded header is excluded from
+`PEXE` because its following sectors contain compressed data. The launcher starts the unpacked game directly.
+
+All four discs in each of the German, Japanese and North American sets produced the same program as the original
+decompressor for their region. Each regional program has 28 recognised CD call sites. Gameplay and disc changes
+still need runtime testing. For existing images use *Games → Bring older images up to date*.
+
+## Verification and limits
+
+A host scan of 7,681 distinct executables found 49 region-first and seven direct-start matches, including secondary
+programs. These are executable counts, separate from the boot disc figures above. All 56 passed layout analysis and
+the host checks of the patch decision for both ROM cases. This does not establish that each game boots or plays.
+Code loaded later outside the analysed programs and other check implementations remain uncovered.
+
 - `GetID` **through Sony's library** is answered, like every command of the library: with "licensed disc" and the region
   that the name of the boot file stands for (`SCES`, `SLUS` …; `cd_disc_id` in `payload/libcd/disc_services.c`). It describes the
   mounted image. The check above does not get this answer, because it does not call the library.
-
-This is a decision of the project, not a limit of the technique. A drive emulated in full would have to answer the test
-commands as well. But they have one purpose only, to find out whether the disc and the console are genuine, and to answer them in the
-drive's place is to get around a copy protection.
 
 ## With the original disc in the drive
 
@@ -82,8 +105,7 @@ commands, so it shows only that the check goes on when there is a disc. Nobody h
 
 ## Open
 
-1. Try it on a console: the original disc in the drive, the lid closed, the game started from the card.
+1. Test both initialisers with the drive empty, including an American or Japanese BIOS.
 2. Find the check in parts that are loaded later, and stop with a message instead of a hang.
 3. Run the collection with an American BIOS and without input, to find other games like *Spyro* Rev 1.
-4. If 1 works: let the refused games start on other consoles with the message "Insert the original disc". To be solved for
-   that: the resident and the check must not use the drive's registers at the same time (the resident plays sound through the CD controller).
+4. Investigate the different check in the first Japanese edition of *Spyro the Dragon*.

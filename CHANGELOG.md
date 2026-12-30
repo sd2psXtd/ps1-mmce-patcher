@@ -48,8 +48,10 @@ First release with the game menu and the companion app.
   Jonah Lomu Rugby, The Mission, Porsche Challenge, Rayman Rush, Spider, Time Commando, Trash It, UEFA Challenge, V.I.P., WWF SmackDown! 1 and 2.
   Use *Bring older images up to date* for existing images of these and of Asterix & Obelix Take on Caesar.
 - All retail BIOS versions are known now, those of the last SCPH-102 and SCPH-1002 too: games had less room for the patcher's code there.
-- 26 more games on European consoles, among them Crash Bash, MLB 2005, Vandal Hearts II and Wild Arms 2: they have Sony's check for modified consoles,
-  which is over by itself there.
+- **The Legend of Dragoon** now unpacks during image preparation. Use *Bring older images up to date* for existing discs.
+- **Sony's check for modified consoles** now takes its European branch on other consoles too. For the direct check in
+  Alundra 2, Marvel vs. Capcom and The Misadventures of Tron Bonne, the launcher selects the completed state on all consoles.
+  Both forms have passed static checks. Gameplay verification is pending.
 - Large programs, programs with their stack or data in the kernel's memory, and those with checksums over themselves.
 - **Saving** while music plays: reads do not get in the way of the BIOS's memory card functions any more (Need for Speed III).
 - Many games' own ways to use the library, see [How the patcher works](docs/DESIGN.md). Among those that stopped in earlier builds and run now: 2002 FIFA World Cup,

@@ -1,4 +1,5 @@
 #include "../plan.h"
+#include "../launcher/console_check.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -99,11 +100,43 @@ static void hole_tests(void)
     assert(patch_plan_validate(&holed, &plan, 0) == PATCH_INVALID);
 }
 
+/* Use the launcher's actual entries, including at the first word of the image. */
+static void check_bypass_tests(void)
+{
+    for (unsigned off = 0; off <= 2; off += 2) {
+        for (int europe = 0; europe <= 1; ++europe) {
+            reset();
+            uint32_t at = image.base + 4u * off;
+            words[off] = 0x3c03bfc8u; words[off + 1] = 0x9063ff52u;
+            plan.count = pv2_check_patch(plan.entries, at, words[off], europe);
+            assert(plan.count == (unsigned)!europe);
+            if (!europe) {
+                assert(patch_plan_validate(&image, &plan, 0) == PATCH_OK);
+                assert(plan.entries[0].address == at + 4 && patch_plan_word(plan.entries) == 0x24030045u);
+                words[off + 1] ^= 1;
+                assert(patch_plan_validate(&image, &plan, 0) == PATCH_PREIMAGE);
+            }
+            words[off] = 0x24020001u;
+            plan.count = pv2_check_patch(plan.entries, at, words[off], europe);
+            assert(plan.count == 1 && patch_plan_validate(&image, &plan, 0) == PATCH_OK);
+            assert(plan.entries[0].address == at && patch_plan_word(plan.entries) == 0x24020000u);
+            words[off] ^= 2;
+            assert(patch_plan_validate(&image, &plan, 0) == PATCH_PREIMAGE);
+        }
+    }
+    reset();
+    words[0] = 0x08004000u;   /* a jump at the image start still needs its delay slot */
+    plan.count = 1; plan.required_dependencies = plan.resolved_dependencies = 1;
+    plan.entries[0] = (patch_entry){image.base, words[0], 0x80020000u, 0, 1, PATCH_J};
+    assert(patch_plan_validate(&image, &plan, 0) == PATCH_INSTRUCTION);
+}
+
 int main(void)
 {
     retarget_tests();
     hole_tests();
     entry_veneer_tests();
+    check_bypass_tests();
     /* Load-delay hazard: replacement after lw v0 must not read v0. */
     reset();
     words[0] = 0x8c820000u;              /* lw v0, 0(a0) */

@@ -56,7 +56,7 @@ app takes it along. It warns if a disc looks as if it needs one. Without it such
 time after the start.
 
 **Images of an older version** may lack the list of programs. The app finds them and adds it: *Games* → *Bring older images up
-to date*.
+to date*. For **The Legend of Dragoon**, refresh all four discs even if an earlier app already listed their programs. The updated app recognises images missing the unpacked game.
 
 **Covers** are optional: *Get missing covers*, or drop a picture on a game. For this the serial number of a game
 (`SLUS-00594`) goes to the address in *Card* → *Covers from the internet*, and only when you ask for it.

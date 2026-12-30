@@ -15,8 +15,10 @@ looked at here, with the patcher's own analysis:
 | can be patched, but loads a little more slowly | 78 |
 | can be patched, but without the sound of the disc (films, music), as there is too little room | 44, list below |
 | packed, or only a loader for the real program | 110; the companion app unpacks most of them, see below |
-| starts on European consoles only | 43, see below |
-| refused | 83, most of them cheat and magazine discs |
+| Sony's check for modified consoles, region read first (now bypassed on other consoles) | 43, see below |
+| Sony's check for modified consoles, direct start | 7, patch verified by static analysis |
+| The Legend of Dragoon, unpacked on the computer | 12, verified through image preparation and static analysis |
+| refused | 64, most of them cheat and magazine discs |
 
 Of the other programs on these discs (levels, films, bonus games) 5974 can be patched, 653 do not use the CD library,
 and 62 are refused.
@@ -36,22 +38,23 @@ Please report how others do, see [Reporting a fault](TROUBLESHOOTING.md#reportin
 They stop with `UNSUPPORTED LIBCD USE`, `BOOT EXE LAYOUT UNSUPPORTED` or `NO LIBCD CALLS`, mostly because a part of the game drives the CD
 controller itself.
 
-> Alundra 2, Area 51, Baby Universe, Beyond the Beyond, Geom Cube, The Legend of Dragoon, Marvel vs. Capcom,
-> The Misadventures of Tron Bonne, Motor Toon Grand Prix (USA) and 2 (Europe), Myst, Power Play: Sports Trivia,
+> Area 51, Baby Universe, Beyond the Beyond, Geom Cube,
+> Motor Toon Grand Prix (USA) and 2 (Europe), Myst, Power Play: Sports Trivia,
 > Spyro the Dragon (Japan, first edition)
 
 Cheat discs, swap discs and screen savers talk to the drive to change the disc. They are refused too.
 
-## Games that start on European consoles only
+## Games with Sony's check for modified consoles
 
-These have Sony's check for modified consoles, which asks the disc drive questions that only a drive can answer. On a European
-console (its ROM says so, whatever the game's region) the check ends by itself before it asks anything, and the games run
-unchanged. On American and Japanese consoles they are refused. The patcher does not work around the check:
-[how it works](MODCHIP_CHECK.md).
+The following games read the console region before testing the drive. The launcher leaves the European path unchanged
+and selects that same path on other consoles by replacing the region load. See [how it works](MODCHIP_CHECK.md).
 
 > Arc the Lad III, Ballistic, Capcom vs. SNK Pro, Chase the Express (Japan), Crash Bandicoot Racing (Japan), Crash Bash, The Emperor's New Groove,
 > Grind Session, International Track & Field 2 / 2000, MLB 2002 to 2005, NCAA Final Four 2001, NCAA GameBreaker 2001, NFL GameDay 2001 to 2005,
 > NHL Blades of Steel 2000, PoPoLoCrois Monogatari II, Street Fighter EX2 Plus, Tomba! 2 (USA), Vandal Hearts II, Wild Arms 2
+
+Alundra 2, Marvel vs. Capcom and The Misadventures of Tron Bonne start the drive check directly. The patcher now
+selects the completed state on every console. All seven disc versions passed static analysis. Gameplay remains unverified.
 
 ## Games without the sound of the disc
 
@@ -67,6 +70,7 @@ Episode II, PlayStation Picks, Ridge Racer (USA), Ridge Racer Revolution (Europe
 
 ## Programs that start others in their own way
 
+- **The Legend of Dragoon** needs images made or refreshed with the updated companion. All 12 discs passed image preparation. Gameplay and disc changes remain unverified.
 - **Packed boot programs** (Gran Turismo, Lunar, Rollcage, NBA Live 96 and others) work if the image was made, or brought up to date, by
   the current app or `mmce_disc.py`: it unpacks them on the computer.
 - **Programs that unpack others and start them** with the BIOS call `Exec` work if the image was made, or brought up to date, by the current

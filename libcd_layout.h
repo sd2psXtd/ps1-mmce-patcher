@@ -53,6 +53,7 @@ struct pv2_layout_result {
     uint32_t func_count, ref_count, call_count, live_count;
     uint32_t dead_start, dead_end;      /* largest contiguous dead libcd range */
     uint32_t dead_total, dead_ranges;   /* all dead libcd bytes / contiguous ranges */
+    uint32_t check_pc;                  /* Sony's check for modified consoles: first instruction (0: none) */
     uint32_t range_count;               /* kept ranges (the largest if more exist) */
     struct { uint32_t start, end; } ranges[PV2_LAYOUT_MAX_RANGES];
     uint32_t ignored_tables;            /* libcd-private pointer tables proven dead */
@@ -70,10 +71,6 @@ void pv2_libcd_layout_keep_stream(int on);
  * and lui-built addresses 0x00010000-0x001fffff are references too (default
  * off: in a KSEG0 image such values are mostly plain numbers). */
 void pv2_libcd_layout_kuseg(int on);
-/* The console's ROM is European (0xbfc7ff52 is 'E', default off): Sony's check for modified consoles ends by
- * itself there before it touches the drive, so its code does not count as a CD driver of the game's own. */
-void pv2_libcd_layout_european(int on);
-
 /* hooked_names[i] != 0 marks name i as implemented by the adapter. The names of
  * libcd's driver (CD_cw, CD_sync ...) are hooked only where code outside libcd
  * calls them: libds and other libraries built on it. */

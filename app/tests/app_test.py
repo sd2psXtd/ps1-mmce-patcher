@@ -153,8 +153,16 @@ status, data = ask('GET', '/background_picture?' + urllib.parse.urlencode(dict(p
 assert 'error' in call('background', 400, path=str(sd), name='x', pixels='') and 'error' in call('background_remove', 400, path=str(sd), name='../STATE')
 assert call('background_remove', path=str(sd), name='Hill')['backgrounds'] == there[1:]
 
-# Games that start their programs with Exec: an image without the list of these is an old one.
+# Earlier tools listed the embedded BPE header as a second program but never wrote UEXE.
 lod = work / 'packed.mmcd'
+shutil.copyfile(paths[1], lod)
+with lod.open('r+b') as f:
+    mmce_disc.put_blob(f, 'GMID', b'SCUS_944.91')
+assert not card.read_image(lod)['programs'] and known.about('SCUS_944.91')['runs']
+with lod.open('r+b') as f:
+    mmce_disc.put_blob(f, 'UEXE', bytes(2048))
+assert card.read_image(lod)['programs']
+# The same for a game that starts its programs with Exec.
 shutil.copyfile(paths[1], lod)
 with lod.open('r+b') as f:
     mmce_disc.put_blob(f, 'GMID', b'SLUS_012.34')

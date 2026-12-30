@@ -32,6 +32,9 @@ A game that is started from an image instead of a playlist gets none of this cod
 | Not supported as a single disc either | 11: The Legend of Dragoon (3), Lunar: Silver Star Story (2), Arc the Lad III, Wild Arms 2, Chase the Express (Japan), PoPoLoCrois II, two Russian compilations |
 | First start took longer than the test's 2 minutes | 1: PlayStation Underground 3.3 |
 
+These results predate support for The Legend of Dragoon's compressed loader. All three sets now pass image preparation.
+The playlist runs still need to be repeated.
+
 What two games do with it:
 
 - **Red Alert** reads its file list once. Changing the disc in the title menu gives a black screen, as with a real drive.

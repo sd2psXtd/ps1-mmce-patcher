@@ -149,21 +149,24 @@ static patch_result validate_shape(const patch_image *image, const patch_plan *p
         if (!supported_original(e->expected))
             return PATCH_INSTRUCTION;
         /* Do not write a delay slot, or a word whose predecessor cannot be
-         * decoded by this conservative subset. Use a staged predecessor's
-         * preimage so repeat validation sees the same original instruction. */
+         * decoded by this conservative subset. The first word of the image
+         * has no predecessor. Use a staged predecessor's preimage so repeat
+         * validation sees the same original instruction. */
         image_index(image, e->address, &index);
-        if (!index)
+        if (index) {
+            previous = image_word(image, index - 1u);
+            for (j = 0; j < plan->count; ++j)
+                if (plan->entries[j].address == e->address - 4u)
+                    previous = plan->entries[j].expected;
+            if (!supported_original(previous))
+                return PATCH_INSTRUCTION;
+            if (e->kind == PATCH_WORD && is_load(previous) &&
+                reads_register(e->replacement, (previous >> 16) & 31u))
+                return PATCH_INSTRUCTION;
+        } else if (e->kind != PATCH_WORD) {
             return PATCH_INSTRUCTION;
-        previous = image_word(image, index - 1u);
-        for (j = 0; j < plan->count; ++j)
-            if (plan->entries[j].address == e->address - 4u)
-                previous = plan->entries[j].expected;
-        if (!supported_original(previous))
-            return PATCH_INSTRUCTION;
+        }
         if (e->kind == PATCH_WORD && !supported_original(e->replacement))
-            return PATCH_INSTRUCTION;
-        if (e->kind == PATCH_WORD && is_load(previous) &&
-            reads_register(e->replacement, (previous >> 16) & 31u))
             return PATCH_INSTRUCTION;
         if (e->kind == PATCH_J || e->kind == PATCH_JAL || e->kind == PATCH_ENTRY_J) {
             uint32_t slot = 0xffffffffu;

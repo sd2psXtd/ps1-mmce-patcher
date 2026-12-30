@@ -84,7 +84,7 @@ struct disc_about {
     uint16_t subq;                            /* subchannel Q overrides on the device (0: none) */
 };
 /* The region of the console's ROM, where the games read it too. Sony's check for modified consoles does nothing on a
- * European one (libcd_layout.c): what is kept in an image counts for one kind of console. */
+ * European one; on others the launcher makes it take that way (launcher/patch.c). */
 static inline uint32_t european(void) { return *(const volatile uint8_t *)0xbfc7ff52u == 'E'; }
 uint32_t boot_region(const char *boot);        /* patch.c */
 /* A playlist: the resident changes the disc when the lid was opened and closed (payload/mmce_pipe.c). Every disc

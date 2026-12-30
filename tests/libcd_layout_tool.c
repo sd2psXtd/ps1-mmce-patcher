@@ -36,7 +36,6 @@ int main(int argc, char **argv) {
     size &= ~3u;
     /* KUSEG-linked: analysed at its KSEG0 alias, like the launcher */
     if (base >= 0x00010000u && base < 0x00200000u) { base |= 0x80000000u; pv2_libcd_layout_kuseg(1); }
-    pv2_libcd_layout_european(getenv("PV2_EUROPEAN") != 0);   /* as on a European console */
     image.bytes = file + 2048; image.size = size; image.base = base;
 #ifdef PV2_LAYOUT_HIGH_WINDOW
     memcpy(&entry, file + 0x10, 4);
@@ -46,10 +45,10 @@ int main(int argc, char **argv) {
     for (i = 0; i < sizeof supported / sizeof supported[0]; ++i) hooked[supported[i]] = 1;
     pv2_libcd_detect(&image, &dws, &det);
     pv2_libcd_layout(&image, &dws, &det, hooked, &lws, &lay);
-    printf("{\"status\":%d,\"detail\":\"%s\",\"detail_pc\":\"%08x\",\"funcs\":%u,\"refs\":%u,"
+    printf("{\"status\":%d,\"detail\":\"%s\",\"detail_pc\":\"%08x\",\"check_pc\":\"%08x\",\"funcs\":%u,\"refs\":%u,"
            "\"live\":%u,\"tables\":%u,\"dead\":[\"%08x\",\"%08x\"],\"dead_total\":%u,\"dead_ranges\":%u,\"calls\":[",
            lay.status, lay.status && lay.detail_name < PV2_LIBCD_NAMES ? pv2_libcd_name_text[lay.detail_name] : "",
-           lay.detail_pc, lay.func_count, lay.ref_count, lay.live_count, lay.ignored_tables,
+           lay.detail_pc, lay.check_pc, lay.func_count, lay.ref_count, lay.live_count, lay.ignored_tables,
            lay.dead_start, lay.dead_end, lay.dead_total, lay.dead_ranges);
     for (i = 0; i < lay.call_count; ++i)
         printf("%s[\"%08x\",\"%s\"]", i ? "," : "", pv2_call_pc(&lay.calls[i]), pv2_libcd_name_text[lay.calls[i].name]);

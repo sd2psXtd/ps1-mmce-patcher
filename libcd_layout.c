@@ -234,32 +234,43 @@ static int touches_io(const pv2_image *image, const struct pv2_layout_func *f) {
     return 0;
 }
 
-/* Sony's check for modified consoles in the games of 2000 and later (docs/MODCHIP_CHECK.md): 794 instructions, the
- * same in all of them but for addresses. It drives the CD controller by itself, so such a program is refused. On a
- * European console ('E' in the ROM) it ends before the first command: there the program runs as it is, check
- * included. Recognised as a whole or not at all, by a sum that leaves out what the linker fills in. */
+/* Both Sony checks have the same 767-word drive routine after a 27- or 4-word
+ * initialiser. Fingerprint the entire pair, ignoring linker addresses only.
+ * Exempt exactly its own accesses (docs/MODCHIP_CHECK.md). */
 #ifndef CONSOLE_CHECK
 #define CONSOLE_CHECK 0x22f1343bu
+#define DIRECT_CHECK 0xb52ded90u
 #endif
-enum { CHECK_WORDS = 794 };
-static int european_console;
-static uint32_t check_pc;   /* where it is in this program; 0: nowhere, or the console is another one */
-void pv2_libcd_layout_european(int on) { european_console = on != 0; }
-static int in_check(uint32_t pc) { return check_pc && pc - check_pc < 4u * CHECK_WORDS; }
-static void find_check(const pv2_image *image, uint32_t words) {
-    check_pc = 0;
-    if (!european_console) return;
-    for (uint32_t i = 0; (i = next_word(image->bytes, i, words, 0xffe0ffffu, 0x3c00bfc8u)) < words && words - i >= CHECK_WORDS; ++i) {
+enum { CHECK_WORDS = 794, DIRECT_WORDS = 771, DRIVE_WORDS = 767 };
+static uint32_t drive_pc;
+static int in_check(uint32_t pc) { return drive_pc && pc - drive_pc < 4u * DRIVE_WORDS; }
+static uint32_t find_check(const pv2_image *image, uint32_t words) {
+    drive_pc = 0;
+    /* The branch ten words into the dispatcher bounds its state table. */
+    for (uint32_t j = 0; (j = next_word(image->bytes, j, words, ~0u, 0x1040023au)) < words; ++j) {
+        if (j < 14 || words - j < DRIVE_WORDS - 10u) continue;
+        uint32_t i = j - 14u, expected = DIRECT_CHECK;
+        if (load(image->bytes + 4u * i) != 0x24020001u) {
+            if (i < CHECK_WORDS - DIRECT_WORDS) continue;
+            i -= CHECK_WORDS - DIRECT_WORDS;
+            if (load(image->bytes + 4u * i) != 0x3c03bfc8u ||
+                load(image->bytes + 4u * i + 4u) != 0x9063ff52u) continue;
+            expected = CONSOLE_CHECK;
+        }
         uint32_t h = 2166136261u;
-        for (uint32_t k = i; k < i + CHECK_WORDS; ++k) {
+        for (uint32_t k = i; k != j + DRIVE_WORDS - 10u; ++k) {
             uint32_t w = load(image->bytes + 4u * k);
             const uint32_t op = w >> 26, base = w >> 21 & 31u;
             if (op >> 1 == 1u) w = op;                                                        /* j, jal */
             else if (op == 15u || (base && base != 29u && ((op >= 32u ? 0x7fffu : 0x2300u) >> (op & 31u) & 1u))) w >>= 16;   /* lui; addiu, ori, load, store */
             h = (h ^ w) * 16777619u;
         }
-        if (h == CONSOLE_CHECK && (load(image->bytes + 4u * i + 4u) & 0xffffu) == 0xff52u) { check_pc = image_pc(image, 4u * i); return; }
+        if (h == expected) {
+            drive_pc = image_pc(image, 4u * (j - 10u));
+            return image_pc(image, 4u * i);
+        }
     }
+    return 0;
 }
 
 /* The code between the known functions, cut behind every return: functions of the same library without a signature.
@@ -780,6 +791,7 @@ static void layout(const pv2_image *image, const struct pv2_libcd_workspace *dws
     out->func_count = out->ref_count = out->call_count = out->live_count = 0;
     out->dead_start = out->dead_end = 0;
     out->dead_total = out->dead_ranges = out->range_count = 0;
+    out->check_pc = 0;
     out->ignored_tables = out->hooked_count = 0;
     if (!image || !image->bytes || !dws || !detected || !hooked_names || !ws ||
         (image->base & 3u) || (image->size & 3u) || image->size > UINT32_MAX - image->base)
@@ -787,7 +799,7 @@ static void layout(const pv2_image *image, const struct pv2_libcd_workspace *dws
     if (detected->status != PV2_LIBCD_OK) { out->status = PV2_LAYOUT_DETECT_FAILED; return; }
     struct analysis an = {.image = image, .words = image_stored(image) / 4u, .detected = detected, .hooked_names = hooked_names,
                           .unnamed = unnamed, .ws = ws, .out = out};
-    find_check(image, an.words);
+    out->check_pc = find_check(image, an.words);
     if (collect_functions(&an, dws->accepted) || scan_references(&an)) return;
     find_live(&an);
     if (collect_calls(&an) || judge_live(&an) || judge_hw_tables(&an)) return;

@@ -7,6 +7,7 @@
  * The plan depends on the other programs of the disc and on the console (free kernel RAM). Nothing is written to the
  * program before it stands. */
 #include "launcher.h"
+#include "console_check.h"
 #include "mmce_disc.h"
 #include "payload_blob.h"
 
@@ -747,7 +748,7 @@ static uint32_t name_target(const struct placement *p, uint16_t name) {
     return p->tramp + (p->guard ? GUARD_BYTES + GUARD_SLOT * k : SHARE_SLOT * k);
 }
 static int add_patch(struct pv2_target *t, uint32_t at, uint32_t target, patch_kind kind) {
-    if (!target || plan.count >= PATCH_PLAN_MAX_ENTRIES) return -1;
+    if ((!target && kind != PATCH_WORD) || plan.count >= PATCH_PLAN_MAX_ENTRIES) return -1;
     plan.entries[plan.count++] = (patch_entry){.address = at, .expected = tget32(t, at), .replacement = target,
                                                .dependencies = 1, .kind = (uint8_t)kind};
     return 0;
@@ -767,6 +768,8 @@ static const char *plan_patches(struct pv2_target *t, struct placement *p) {
     plan.count = 0;
     plan.required_dependencies = plan.resolved_dependencies = 1;
     plan.jump_base = code.start; plan.jump_words = (code.end - code.start + 3u) / 4u;
+    if (layout->check_pc)
+        plan.count = pv2_check_patch(plan.entries, layout->check_pc, tget32(t, layout->check_pc), european());
     for (uint32_t i = 0; i < layout->call_count; ++i)
         if (!pv2_leave_word(&p->hooks, &layout->calls[i], tget32(t, pv2_call_pc(&layout->calls[i]))) &&
             add_patch(t, pv2_call_pc(&layout->calls[i]), name_target(p, layout->calls[i].name), PATCH_RETARGET)) return HOOKS_BAD;
@@ -1074,7 +1077,6 @@ static void analyse(const struct pv2_target *t) {
     const struct pv2_payload *full = &pv2_payloads[PV2_PAYLOAD_VARIANTS - 1];
     uint8_t hooked[PV2_LIBCD_NAMES] = {0};
     for (unsigned i = 0; i < full->hook_count; ++i) hooked[full->hooks[i].name] = 1;
-    pv2_libcd_layout_european((int)european());
     pv2_image_facts(&program, hooked, detect_ws, layout_ws, &facts);
 }
 static uint32_t facts_sum(void) {

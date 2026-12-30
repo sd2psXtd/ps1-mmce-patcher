@@ -122,6 +122,8 @@ def read_image(path):
             for key, tag in (('id', b'GMID'), ('name', b'NAME')):
                 out[key] = (mmce_disc.get_blob(f, tag) or b'').decode('utf-8', 'replace')
             serial = names.serial(out['id']).replace('-', '')
+            if serial in known.BPE_DISCS.split():
+                out['programs'] = out['programs'] and b'UEXE' in blobs
             if serial in known.EXEC_DISCS.split():
                 out['programs'] = out['programs'] and bool(blobs & {b'EEXE', b'UEXE', b'REXE'})
             out['cover'] = b'XCOV' in blobs
