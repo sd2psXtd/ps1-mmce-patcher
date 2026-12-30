@@ -54,7 +54,9 @@ and selects that same path on other consoles by replacing the region load. See [
 > NHL Blades of Steel 2000, PoPoLoCrois Monogatari II, Street Fighter EX2 Plus, Tomba! 2 (USA), Vandal Hearts II, Wild Arms 2
 
 Alundra 2, Marvel vs. Capcom and The Misadventures of Tron Bonne start the drive check directly. The patcher now
-selects the completed state on every console. All seven disc versions passed static analysis. Gameplay remains unverified.
+selects the completed state on every console. All seven disc versions passed static analysis. The American versions of all three
+were played on a European console with an empty drive on 2026-12-30 (first mission, fights, first dungeon). Of the games that read
+the region first, Crash Bash (USA) ran there as well, which only shows the European path: consoles of other regions are not tried yet.
 
 ## Games without the sound of the disc
 
@@ -70,16 +72,18 @@ Episode II, PlayStation Picks, Ridge Racer (USA), Ridge Racer Revolution (Europe
 
 ## Programs that start others in their own way
 
-- **The Legend of Dragoon** needs images made or refreshed with the updated companion. All 12 discs passed image preparation. Gameplay and disc changes remain unverified.
+- **The Legend of Dragoon** needs images made or refreshed with the updated companion. All 12 discs passed image preparation. Disc 1 (USA) was played on a
+  console up to its first scenes; the other discs and disc changes are not tried yet.
 - **Packed boot programs** (Gran Turismo, Lunar, Rollcage, NBA Live 96 and others) work if the image was made, or brought up to date, by
   the current app or `mmce_disc.py`: it unpacks them on the computer.
 - **Programs that unpack others and start them** with the BIOS call `Exec` work if the image was made, or brought up to date, by the current
   app: it finds these programs on the computer. Seen running in the emulator, next to the unpatched game: Ace Combat 3, Asterix & Obelix Take
   on Caesar, Destruction Derby Raw, Disney's Donald Duck, Jonah Lomu Rugby, The Mission, Porsche Challenge (Europe), Rayman Rush, Spider,
-  Time Commando, Trash It, UEFA Challenge, V.I.P., WWF SmackDown! 1 and 2. None of them was tried on a console yet.
+  Time Commando, Trash It, UEFA Challenge, V.I.P., WWF SmackDown! 1 and 2. On a console, in their levels: Rayman 2, Spider and V.I.P.
+  (2026-12-30, American versions). Their first start takes several minutes, because each of up to 61 programs is prepared; later starts do not.
 - **Not found this way**, so the game stops after its first screens: Moto Racer World Tour, Rollcage (demo), Rollcage Stage II, and the demos of the
   "Powerline" menu on McDonald's Demo 03 (Europe). The Rayman 2 demo on Play Zone 24 (Germany) goes black after its logos, the reason is not known.
-- **Not known:** Rayman 2 (the full game), Sydney 2000, The Jungle Book Groove Party, Destruction Derby Raw (demo). In the emulator the unpatched discs do not get far either.
+- **Not known:** Sydney 2000, The Jungle Book Groove Party, Destruction Derby Raw (demo). In the emulator the unpatched discs do not get far either.
 
 ## Known faults
 

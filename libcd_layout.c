@@ -781,6 +781,22 @@ static void dead_code(const struct analysis *an) {
     }
 }
 
+/* Library code on both sides of 256 KiB without the end of a function: the program keeps its start-up part behind its
+ * data and later loads over it (Marvel vs. Capcom: CdSearchFile, 383 KiB). The smaller side is no room for anything.
+ * Below that nothing is known to do so: Darkstalkers 3 (94 KiB) uses both sides and needs the room of both. */
+static void start_part(const struct analysis *an) {
+    struct pv2_layout_func *const f = an->ws->funcs;
+    enum { APART = 0x40000 };
+    for (uint32_t k = 1; k < an->n; ++k) {
+        if ((int32_t)(f[k].start - f[k - 1u].end) < APART) continue;
+        const uint32_t stop = word_index(an->image, f[k].start);
+        uint32_t i = word_index(an->image, f[k - 1u].end), from;
+        do { from = i; i = next_word(an->image->bytes, i, stop, ~0u, 0x03e00008u) + 1u; } while (i <= stop && i - from <= APART / 4u);
+        if (i - from <= APART / 4u) continue;
+        for (uint32_t j = f[k - 1u].end - f[0].start < f[an->n - 1u].end - f[k].start ? 0 : k, end = j ? an->n : k; j < end; ++j) f[j].taken = 1;
+    }
+}
+
 /* unnamed: also with the functions between the known ones that have no name (add_unnamed). */
 static void layout(const pv2_image *image, const struct pv2_libcd_workspace *dws,
                    const struct pv2_libcd_result *detected,
@@ -803,6 +819,7 @@ static void layout(const pv2_image *image, const struct pv2_libcd_workspace *dws
     if (collect_functions(&an, dws->accepted) || scan_references(&an)) return;
     find_live(&an);
     if (collect_calls(&an) || judge_live(&an) || judge_hw_tables(&an)) return;
+    start_part(&an);
     dead_code(&an);
     dead_data(&an);
     out->status = PV2_LAYOUT_OK;

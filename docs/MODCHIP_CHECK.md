@@ -105,7 +105,8 @@ commands, so it shows only that the check goes on when there is a disc. Nobody h
 
 ## Open
 
-1. Test both initialisers with the drive empty, including an American or Japanese BIOS.
+1. Test both initialisers with the drive empty on an American or Japanese console. The direct one passed on a European console
+   on 2026-12-30: Alundra 2, Marvel vs. Capcom and The Misadventures of Tron Bonne (USA) were played there.
 2. Find the check in parts that are loaded later, and stop with a message instead of a hang.
 3. Run the collection with an American BIOS and without input, to find other games like *Spyro* Rev 1.
 4. Investigate the different check in the first Japanese edition of *Spyro the Dragon*.

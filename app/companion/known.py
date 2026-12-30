@@ -12,13 +12,13 @@ EXEC_DISCS = '''
 KNOWN = (
     ('Does not start: the patcher refuses this game', False, '''
         SCES00245 SCES00982 SCPS10083 SCUS94355 SCUS94602 SCUS94702 SLES00218 SLUS01445'''),
-    ('Packed boot program supported, gameplay and disc changes unverified', True, BPE_DISCS),
-    ('Drive check patched, gameplay unverified', True, 'SLES02305 SLES02600 SLES02602 SLES02795 SLUS00896 SLUS01017 SLUS01059'),
+    ('Packed boot program supported; only disc 1 (USA) was tried on a console', True, BPE_DISCS),
+    ('Drive check patched; only the American version was tried on a console', True, 'SLES02305 SLES02600 SLES02602 SLES02795'),
     ('The second pressing (Rev 1, Greatest Hits) stops before its title on American and Japanese consoles', True, 'SCUS94467'),
     ('Stops after its first screens', False, '''
         SCES01922 SCES03037 SLED01896 SLES01003 SLES01241 SLUS00492 SLUS00867 SLUS01321 SLUS90052'''),
     ('Could not be judged yet: it does not get far in an emulator, with or without the patcher', True, '''
-        SCES03020 SCES03025 SLES02859 SLES02862 SLES02906 SLUS01177 SLUS01235 SLUS01278 SLUS90079 SLUS90095'''),
+        SCES03020 SCES03025 SLES02859 SLES02862 SLES02906 SLUS01177 SLUS01278 SLUS90079 SLUS90095'''),
     ('Known to stop during the game', False, '''
         SCES01659 SLES00051 SLUS00801'''),
     ('Runs without the sound of its films and the music from the disc', True, '''

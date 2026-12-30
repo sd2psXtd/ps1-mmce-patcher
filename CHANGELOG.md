@@ -51,7 +51,11 @@ First release with the game menu and the companion app.
 - **The Legend of Dragoon** now unpacks during image preparation. Use *Bring older images up to date* for existing discs.
 - **Sony's check for modified consoles** now takes its European branch on other consoles too. For the direct check in
   Alundra 2, Marvel vs. Capcom and The Misadventures of Tron Bonne, the launcher selects the completed state on all consoles.
-  Both forms have passed static checks. Gameplay verification is pending.
+  The three games (USA) were played on a European console; the other form is not tried on consoles of other regions yet.
+- Games with very many programs (Rayman 2, V.I.P.) stopped with "PACK CLOSE FAILED" at the end of their first start on a console:
+  the card needs more than a second for the checksum of all of them.
+- Marvel vs. Capcom crashed at its first fight: a part of Sony's library that only its start needs, and that the game loads over later,
+  is no room for the patcher's code any more.
 - Large programs, programs with their stack or data in the kernel's memory, and those with checksums over themselves.
 - **Saving** while music plays: reads do not get in the way of the BIOS's memory card functions any more (Need for Speed III).
 - Many games' own ways to use the library, see [How the patcher works](docs/DESIGN.md). Among those that stopped in earlier builds and run now: 2002 FIFA World Cup,

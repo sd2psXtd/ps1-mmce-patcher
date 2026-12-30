@@ -50,7 +50,7 @@ const char *share_module(struct pv2_target *t, const struct pv2_image_facts *f, 
     if (f->own_callbacks && f->ready_slot != f->callback_slots + 4u) return "SHARED: OWN DRIVER CALLBACKS";
     if (n > SHARE_NAMES) return "SHARED: TOO MANY LIBCD NAMES";
     for (uint32_t k = 0; k < n; ++k) {
-        if (hooks->names[k] >= 256u) return "SHARED: LIBCD NAME OUT OF RANGE";
+        if (hooks->names[k] >= 256u) return "SHARED: BAD NAME";
         s->names[k] = (uint8_t)hooks->names[k];
     }
     s->count = (uint8_t)n; s->idle = idle != 0; s->reset_cb = f->reset_callback; s->file_off = 0;
@@ -79,7 +79,7 @@ const char *share_module(struct pv2_target *t, const struct pv2_image_facts *f, 
     plan.jump_base = block; plan.jump_words = code / 4u;
     for (uint32_t i = 0; i < layout->call_count; ++i) {
         uint32_t k = share_slot(s, layout->calls[i].name);
-        if (k == 0xffffffffu || plan.count >= PATCH_PLAN_MAX_ENTRIES) return "SHARED: HOOK TABLE INCONSISTENT";
+        if (k == 0xffffffffu || plan.count >= PATCH_PLAN_MAX_ENTRIES) return "SHARED: BAD HOOKS";
         if (pv2_leave_word(hooks, &layout->calls[i], *(const uint32_t *)(uintptr_t)at_target(t, pv2_call_pc(&layout->calls[i])))) continue;
         patch_entry *e = &plan.entries[plan.count++];
         e->address = pv2_call_pc(&layout->calls[i]); e->expected = *(const uint32_t *)(uintptr_t)at_target(t, e->address);
@@ -87,16 +87,16 @@ const char *share_module(struct pv2_target *t, const struct pv2_image_facts *f, 
         e->kind = PATCH_RETARGET;
     }
     if (idle) {
-        if (plan.count >= PATCH_PLAN_MAX_ENTRIES) return "SHARED: HOOK TABLE INCONSISTENT";
+        if (plan.count >= PATCH_PLAN_MAX_ENTRIES) return "SHARED: BAD HOOKS";
         patch_entry *e = &plan.entries[plan.count++];
         e->address = idle->hook; e->expected = *(const uint32_t *)(uintptr_t)at_target(t, idle->hook);
         e->replacement = block + SHARE_SLOT * n; e->origin = 0; e->dependencies = 1; e->kind = PATCH_JAL;
     }
     patch_result pr = patch_plan_validate(&words, &plan, 0);
-    if (pr != PATCH_OK) { hex_message("SHARED PLAN REJECTED ", pr); return "SHARED: PLAN VALIDATION FAILED"; }
+    if (pr != PATCH_OK) { hex_message("SHARED PLAN REJECTED ", pr); return "SHARED: BAD PLAN"; }
     for (uint32_t i = 0; i < plan.count; ++i)
         if (plan.entries[i].address + 8u > block && plan.entries[i].address < block + bytes)
-            return "SHARED: CALL SITE INSIDE TRAMPOLINES";
+            return "SHARED: BAD CALL SITE";
     for (uint32_t k = 0; k < n; ++k) {
         uint32_t a = block + SHARE_SLOT * k;
         tput32(t, a, 0x03e00008u); tput32(t, a + 4u, 0x00001021u);   /* jr ra; move v0,zero */
@@ -260,7 +260,7 @@ const char *share_fixup(const struct placement *p, uint32_t thunk) {
                 for (uint32_t w = 0; w < part; ++w) if (share_check[w] != share_words[at + w]) same = 0;
             }
             if (same) continue;
-            if (pass) return "PACK TRAMPOLINE WRITE NOT VERIFIED";
+            if (pass) return "PACK WRITE NOT VERIFIED";
             if (wfd == 0xff) {
                 if (close_file(&pf)) return "PACK CLOSE FAILED";
                 g.pack_fd = 0xff;

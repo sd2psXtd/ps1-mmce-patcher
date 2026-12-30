@@ -265,7 +265,7 @@ static void open_data_track(void) {
     g.data_fd = 0xff;
     if (!about.track_type[0]) return;
     int e = open_blob("SECT", MMCE_FS_BLOB_READ, &fd);
-    if (e == 1) { no_blob_views = 1; message("NO BLOB VIEWS: NO PACK, NO RAW STREAM"); }
+    if (e == 1) { no_blob_views = 1; message("NO BLOB VIEWS: NO PACK"); }
     if (e) return;
     struct file f = {g.bus, g.slot, fd};
     g.data_stride = sector_layout(fd, &g.data_offset);
@@ -437,9 +437,9 @@ static const char *patch_disc(unsigned number, struct extent exe, const struct r
             if (!loaded && !reread_matches(source, h)) break;
             uint32_t next = next_read_baud(*baud);
             if (!next) {
-                die("EXE READ NOT REPRODUCIBLE - REFUSING");
+                die("EXE READ NOT REPRODUCIBLE");
             }
-            message("READ MISMATCH - RETRY SLOWER PIPELINE");
+            message("READ MISMATCH - RETRY SLOWER");
             pv2_disc_use_bursts(0, 0, 0);
             mmce_fs_set_baud(g.slot, 0x88);
             if (mmce_settle(g.bus, g.slot)) die("MMCE READ RECOVERY FAILED");
@@ -538,7 +538,7 @@ EARLY static uint32_t sector_lines(uint32_t pal) {
 }
 
 static const char RESIDENT_SHARED[] = "RESIDENT: SHARED WITH MODULES", RESIDENT_LIBCD[] = "RESIDENT: REPLACED LIBCD CODE",
-                  RESIDENT_WINDOW[] = "RESIDENT: LIBCD CODE + PSY-Q STACK RESERVE";
+                  RESIDENT_WINDOW[] = "RESIDENT: LIBCD CODE + STACK RESERVE";
 struct console_registers { uint16_t timer_count, timer_mode, timer_target, sio_mode, sio_ctrl, sio_baud; };
 /* Everything up to the first look at a program. Leaves its results in g, about and the names; returns the boot program's place. */
 EARLY static struct extent open_disc(struct console_registers *was) {
@@ -557,7 +557,7 @@ EARLY static struct extent open_disc(struct console_registers *was) {
     was->sio_mode = *(volatile uint16_t *)0xbf801048; was->sio_ctrl = *(volatile uint16_t *)0xbf80104a;
     was->sio_baud = *(volatile uint16_t *)0xbf80104e;
     util_time_init(); sio_init();
-#ifdef PV2_TEST_CUE
+#ifdef PV2_TEST_SERIAL
     serial_ready = 1;
 #endif
     mmce_fs_set_read_ack(0, SIO_BLOCK_ACK_LAST); mmce_fs_set_read_ack(1, SIO_BLOCK_ACK_LAST);
@@ -631,7 +631,7 @@ EARLY static struct extent open_disc(struct console_registers *was) {
     g.sound_map = find_sound_map();
     g.music = g.sound_map && g.burst && burst_sound(bus, slot, g.burst, g.burst_ladder, (uint16_t)baud, reread + 2048);
     message(!g.sound_map ? ONCE("DISC SOUND: SILENT, NO SOUND MAP") : g.music ? ONCE("DISC SOUND: BY THE CD CONTROLLER") :
-            ONCE("DISC SOUND: BY THE CD CONTROLLER, NO AUDIO TRACKS"));
+            ONCE("DISC SOUND: NO AUDIO TRACKS"));
     g.sector_lines = sector_lines(pal);
     if (g.sector_lines != LINES_USUAL) hex_message(ONCE("LINES IN A SOUND SECTOR "), g.sector_lines);
     message(g.overlay ? ONCE("PATCHED SECTORS: SERVED BY THE MMCE") : ONCE("PATCHED SECTORS: REDIRECTED ON THE PS1"));
@@ -678,7 +678,7 @@ void launcher_main(void) {
             if ((prepared[n].how & PLAIN) && !redirect.count) prepared[n].seal.places = boot_places;
             if (prepared[n].seal.places != boot_places) wrong = 1;
         }
-        if (wrong) { message("FURTHER DISCS AGAIN, WITH THE BOOT EXE"); clear_kernel_ram(); }
+        if (wrong) { message("FURTHER DISCS AGAIN"); clear_kernel_ram(); }
     }
     warnings = all_warnings;
     if (why) die(why);
@@ -704,7 +704,7 @@ void launcher_main(void) {
     else {
         if (g.burst) message(boot_target.burst ? "DISC BURSTS: ON" : "DISC BURSTS: NO ROOM");
         message(boot_target.shared ? RESIDENT_SHARED : boot_target.in_libcd ? RESIDENT_LIBCD : RESIDENT_WINDOW);
-        message(boot_target.idle ? "VSYNC IDLE POLL: ON" : "VSYNC IDLE POLL: OFF (NO KNOWN WAIT)");
+        message(boot_target.idle ? "VSYNC IDLE POLL: ON" : "VSYNC IDLE POLL: OFF");
         if (boot_target.stream) message("STREAMING: ON (VBLANK IRQ + IDLE)");
         hex_message("KERNEL RAM AVAILABLE, BYTES ", kernel_bytes);
     }

@@ -11,7 +11,7 @@ static uint32_t check_sum, direct_sum;   /* of the made-up console check below *
 
 #define BASE 0x80020000u
 #define AT(word) (BASE + 4u * (word))
-static uint32_t img[4096];
+static uint32_t img[73728];
 static struct pv2_libcd_workspace dws;
 static struct pv2_libcd_result det;
 static struct pv2_layout_workspace ws;
@@ -52,8 +52,23 @@ static int replaced(uint16_t name) {
     return n;
 }
 
+/* Room at the address of `word`? */
+static int room(uint32_t word) {
+    for (uint32_t i = 0; i < r.range_count; ++i) if (AT(word) >= r.ranges[i].start && AT(word) < r.ranges[i].end) return 1;
+    return 0;
+}
+
 int main(void) {
     const uint32_t inside = AT(CONTROL + 7);
+
+    /* a part of libcd behind 256 KiB of data belongs to the start of the program, which loads over it later */
+    enum { FAR = END + 0x10100 };
+    for (int code = 0; code < 2; ++code) {
+        reset(); function(PV2_LIBCD_CdSearchFile, FAR, 40); hooked[PV2_LIBCD_CdSearchFile] = 1; img[11] = jal(FAR);
+        if (code) img[END + 0x2000] = JR_RA;   /* no data: functions of the game */
+        assert(!run() && calls(PV2_LIBCD_CdSearchFile) == 1 && replaced(PV2_LIBCD_CdSearchFile) == 1);
+        assert(room(INIT) && room(FAR + 5) == code);
+    }
 
     /* one call: everything else is dead, the driver too */
     reset();

@@ -1245,7 +1245,7 @@ void build_pack(struct extent boot) {
     if (!g.overlay || !redirect.count) return;
     /* Off again until the start: the boot EXE's trampolines go into the pack. */
     if (!set_overlay("PV2P", guarded_modules()) && !no_overlay()) return;
-    message("PACK REFUSED BY THE MMCE: AGAIN WITHOUT OVERLAY");
+    message("PACK REFUSED: AGAIN WITHOUT OVERLAY");
     g.overlay = 0;
     close_pack((uint8_t)g.pack_fd);
     g.pack_fd = 0xff;

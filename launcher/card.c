@@ -45,34 +45,18 @@ static int part_in_ram(unsigned part) {
 #ifdef PV2_TEST_PAYLOAD_RAM
 /* Test builds only: the EXE also carries the payload file at this address;
  * if it is this build's, it is written to the card first. */
-static void install_test_payload(const sio_bus_t *bus, unsigned slot) {
+EARLY static void install_test_payload(const sio_bus_t *bus, unsigned slot) {
     const uint8_t *blob = (const uint8_t *)(uintptr_t)PV2_TEST_PAYLOAD_RAM;
     uint8_t fd = 0, result = 0xff;
-    uint32_t sum[2];
-    sum_words(blob, payload_size, sum);
-    if (sum[0] != payload_sum[0] || sum[1] != payload_sum[1]) { message("TEST PAYLOAD: NOT THIS BUILD"); return; }
-    int oe = 0;
-    for (unsigned tries = 0; tries < 5; ++tries) {
-        result = 0xff;
-        oe = mmce_fs_open_file(bus, slot, 0x19, payload_name, &fd, &result);
-        if (!oe && !result) break;
-        if (bus->wait_us) bus->wait_us(bus->ctx, 200000);
-        (void)mmce_fs_abort(bus, slot);
-    }
-    if (oe || result) {
-        hex_message("TEST PAYLOAD: OPEN FAILED ", ((uint32_t)(oe & 0xffff) << 16) | result);
-        return;
-    }
+    /* Another payload than this build's is noticed by its size or sums as soon as a part is used. */
+    if (mmce_fs_open_file(bus, slot, 0x19, payload_name, &fd, &result) || result) die(ONCE("TEST PAYLOAD"));
     for (uint32_t at = 0; at < payload_size;) {
         uint32_t n = payload_size - at < 2048u ? payload_size - at : 2048u, written = 0;
-        if (mmce_fs_write_file(bus, slot, fd, blob + at, n, &written, &result) || result || written != n) {
-            message("TEST PAYLOAD: WRITE FAILED"); break;
-        }
+        if (mmce_fs_write_file(bus, slot, fd, blob + at, n, &written, &result) || result || written != n) die(ONCE("TEST PAYLOAD"));
         at += n;
     }
     struct file f = {bus, slot, fd};
     (void)close_file(&f);
-    message("TEST PAYLOAD WRITTEN");
 }
 #endif
 EARLY void check_payload_file(const sio_bus_t *bus, unsigned slot) {

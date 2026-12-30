@@ -178,6 +178,9 @@ What the analysis and the launcher look for (`image_facts.c`, `crt0.c`, `libcd_d
 - **RAM that looks free.** MediEvil calls `InitHeap(0x801d4fdc, 0x623020)`: the heap runs past the end of the real RAM. Breath of Fire III does the same. Tony Hawk's Pro Skater
   2 has an allocator of its own up to 0x801fe000. Castlevania: Symphony of the Night builds 0x801f0000 with a lui alone. Metal Gear Solid keeps the
   kernel's heap at 0xa000e800, Monster Rancher makes a new thread table in it, Space Hulk asks for 16 threads, Wing Commander IV writes to 0xa000f700.
+- **Start-up code behind the data.** Marvel vs. Capcom links the functions that only its start needs, `CdSearchFile` among them, 383 KiB behind the rest
+  of libcd, and loads characters over them. A piece of the resident lay there: crash at the first fight. (`start_part` in `libcd_layout.c`;
+  Darkstalkers 3 has 94 KiB between its two parts and uses both.)
 - **SetConf first.** Dead or Alive asks for 0x16 events. One of its modules lay at 0x8000e900, which was no longer free after SetConf. Its boot EXE also claims that place itself, so
   the modules are packed again.
 - **SetConf resets the root counters.** On a MiSTer the next card read failed, and every game stopped at the volume descriptor.

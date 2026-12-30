@@ -3,7 +3,7 @@
 #define PV2_LOG_C
 #include "launcher.h"
 #include "sio/sio.h"
-#ifdef PV2_TEST_CUE
+#ifdef PV2_TEST_SERIAL
 int serial_ready;
 static void serial_line(const char *s) {
     const sio_bus_t *bus = sio_bus_default();

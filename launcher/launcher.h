@@ -33,8 +33,8 @@ extern uint32_t warnings;
 extern const char *const warning_text[WARN_COUNT];
 extern uint32_t known_warnings;               /* came with the cached pack: an earlier start has shown them (pack.c) */
 void warn(unsigned which);
-#ifdef PV2_TEST_CUE
-/* Test builds: every launcher message also goes to the sd2psx USB serial
+#ifdef PV2_TEST_SERIAL
+/* PV2_TEST_SERIAL (a small image only, it needs 0.5 KiB): every launcher message also goes to the sd2psx USB serial
  * (MMCE command 0x26 of the patched firmware), once the SIO is set up. */
 extern int serial_ready;
 void logged_message(const char *s);

@@ -17,7 +17,7 @@ const uint32_t payload_part[] = PV2_PAYLOAD_PARTS, payload_part_sum[][2] = PV2_P
 const struct pv2_payload *const pv2_variants = pv2_payloads;
 const uint32_t pv2_variant_count = PV2_PAYLOAD_VARIANTS;
 const char NO_LIBCD_CALLS[] = "NO LIBCD CALLS";
-const char REPACK[] = "MODULE KERNEL RAM NOT FREE FOR BOOT EXE";
+const char REPACK[] = "KERNEL RAM NOT FREE FOR BOOT EXE";
 static const char NO_ROOM[] = "NO ROOM FOR RESIDENT";
 static const char HOOKS_BAD[] = "HOOK TABLE INCONSISTENT";
 
@@ -244,7 +244,7 @@ static void stack_window(struct pv2_target *t) {
     if (t->bss_end > w->start && w->end) { message("NO STACK WINDOW: BSS REACHES IT"); t->win = (struct pv2_range){0, 0}; }
     if (facts.window_status == PV2_STACK_WINDOW_GAME_REFERENCE) hex_message("HIGH WINDOW USED BY THE GAME ", w->reference);
     else if (t->module) return;
-    else if (facts.window_status == PV2_STACK_WINDOW_UNKNOWN_CRT0) message("NO STACK WINDOW: CRT0 NOT RECOGNISED");
+    else if (facts.window_status == PV2_STACK_WINDOW_UNKNOWN_CRT0) message("NO STACK WINDOW: UNKNOWN CRT0");
     else if (facts.window_status == PV2_STACK_WINDOW_NO_RESERVE) { hex_message("NO STACK WINDOW: HEAP END ", w->heap_end); hex_message("  SP ", w->sp); }
 }
 /* Loaded by the boot EXE beside itself, without a libcd start of its own (a menu with a film player: FIFA, Euro 2000), or a piece
@@ -306,7 +306,7 @@ static void plan_guard(struct pv2_resident_request *request, struct placement *p
         p->guard = more_room(request, p, bytes, facts.kept_temps < GUARD_MANY ? 2 : 0);
         if (p->guard) { p->tramp_bytes = bytes; return; }
     }
-    message("NO ROOM TO SAVE THEM IN CALLS OF LIBCD");
+    message("NO ROOM TO SAVE THEM");
 }
 void guard_part(uint32_t *to, int tail) {
     if (tail) { *to++ = 0x0020f809u; *to++ = 0; } else *to++ = 0x27bdffc0u;
@@ -392,7 +392,7 @@ static const char *plan_segments(struct pv2_target *t, const struct placement *p
         struct pv2_range a = piece(p, c);
         if (!a.end || (a.start >= t->base && a.end <= t->base + t->size)) continue;
         const struct pv2_range r = free_range(t, a);
-        if (!r.end) return "RESIDENT PIECE OUTSIDE KNOWN RANGES";
+        if (!r.end) return "RESIDENT PIECE MISPLACED";
         uint32_t k;
         for (k = 0; k < t->seg_count && from[k].start != r.start; ++k) { }
         if (k == t->seg_count) {
@@ -669,7 +669,7 @@ static const char *plan_resident(struct pv2_target *t, int mode, struct placemen
 #ifdef PV2_NO_IDLE
     p->use_idle = 0;
 #endif
-    if (facts.idle_found < 0) message("VSYNC WAIT AMBIGUOUS - NO IDLE POLL");
+    if (facts.idle_found < 0) message("VSYNC WAIT AMBIGUOUS");
     if (t->module) { t->starter_at = t->back = t->notes = 0; t->halt_at = 0; t->halt_at = text_room(t, p, HALT_BYTES); }
     struct pv2_resident_request request = {
         .payload = p->payload, .layout = &facts.layout, .names = p->hooks.names,
@@ -784,7 +784,7 @@ static const char *plan_patches(struct pv2_target *t, struct placement *p) {
     if (p->use_idle) {
         if (add_patch(t, facts.idle.hook, placed_at(p, &p->payload->idle_thunk), PATCH_JAL)) return HOOKS_BAD;
         if (patch_plan_validate(&words, &plan, 0) != PATCH_OK) {
-            --plan.count; p->use_idle = 0; message("VSYNC IDLE POLL REFUSED BY PLAN CHECK");
+            --plan.count; p->use_idle = 0; message("VSYNC IDLE POLL: BAD PLAN");
         }
     }
     if (p->use_idle) hex_message("VSYNC IDLE POLL HOOKED AT ", facts.idle.hook);
@@ -794,7 +794,7 @@ static const char *plan_patches(struct pv2_target *t, struct placement *p) {
         const struct pv2_range a = piece(p, c);
         for (uint32_t i = 0; a.end && i < plan.count; ++i)
             if (overlaps(a, (struct pv2_range){plan.entries[i].address, plan.entries[i].address + 4u}))
-                return "CALL SITE INSIDE RESIDENT RANGE";
+                return "CALL SITE IN THE RESIDENT";
     }
     return 0;
 }
@@ -1136,7 +1136,7 @@ static int own_driver(void) {
 }
 const char *patch_target(struct pv2_target *t, int mode) {
     if (t->module) analyse(t); else boot_facts(t);
-    if (facts.status == PV2_FACTS_WORKSPACE) return "LIBCD DETECTION WORKSPACE EXHAUSTED";
+    if (facts.status == PV2_FACTS_WORKSPACE) return "LIBCD WORKSPACE FULL";
     if (t->module && !t->entry && !own_driver()) return NO_LIBCD_CALLS;
     if (facts.status == PV2_FACTS_LAYOUT) {
         hex_message("LAYOUT REFUSAL ", facts.layout.status);
@@ -1148,7 +1148,7 @@ const char *patch_target(struct pv2_target *t, int mode) {
     if (t->by_table) message("PROGRAMS START BY A COPIED LOADER");
     /* A loader: it shows a picture at most and starts the next program with the BIOS's LoadExec. */
     if (loader() && ((!facts.exec_sites && !t->by_table) || module_count <= (uint32_t)t->module)) return NO_LIBCD_CALLS;
-    if (!facts.reset_callback) message("NO LIBETC RESETCALLBACK FOUND FOR CDINIT");
+    if (!facts.reset_callback) message("NO RESETCALLBACK FOR CDINIT");
     if (discs.subq) mode |= PV2_NEED_SUBQ;
     if (several_discs()) mode |= PV2_NEED_CHANGE;
     if (sets_thread(t)) mode |= PV2_NEED_THREADS;

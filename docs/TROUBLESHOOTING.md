@@ -16,7 +16,7 @@ afterwards.
 | `NO .MMCD AT EITHER MMCE ROOT`, `MULTIPLE IMAGES - NAME ONE GAME.MMCD` | the patcher was started without a menu | start the game from the menu |
 | `PV2PAYLD.BIN NOT FOUND AT CARD ROOT`, `PV2PAYLD.BIN IS FROM ANOTHER BUILD` | the patcher's second file is missing or does not fit | start the game from the menu, which writes the file |
 | `PACK ... FAILED`, `PATCHED SECTORS REFUSED BY THE MMCE` | writing into the image failed | check that the SD card has free space and is not write-protected; check it for errors on the computer |
-| `EXE READ NOT REPRODUCIBLE - REFUSING`, `MMCE CALIBRATION FAILED`, `MMCE READ RECOVERY FAILED`, `... READ FAILED` | the card does not answer reliably | clean and reseat the card; try without other devices; try the other slot |
+| `EXE READ NOT REPRODUCIBLE`, `MMCE CALIBRATION FAILED`, `MMCE READ RECOVERY FAILED`, `... READ FAILED` | the card does not answer reliably | clean and reseat the card; try without other devices; try the other slot |
 
 ## The game starts, but something is missing
 
@@ -25,7 +25,7 @@ in the summary before the start. The launcher shows it only with *Settings*, *De
 
 | Message | Effect |
 |---|---|
-| `NO ROOM FOR VSYNC IDLE POLL`, `VSYNC WAIT AMBIGUOUS - NO IDLE POLL` | loading is slower |
+| `NO ROOM FOR VSYNC IDLE POLL`, `VSYNC WAIT AMBIGUOUS` | loading is slower |
 | `NO ROOM FOR BURSTS: SLOW READS` | loading is a lot slower |
 | `NO ROOM FOR THE SOUND OF THE DISC` | films and music from the disc are silent |
 | `NO ROOM TO LEAVE OUT LATE FRAMES` | the sound of films may have gaps |
