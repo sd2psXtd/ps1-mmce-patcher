@@ -3,7 +3,6 @@
 #include <stdint.h>
 #include <stddef.h>
 #define NAME_CAP 240
-struct sector_layout { uint32_t stride, offset; };
 struct extent { uint32_t lba, size; };
 typedef int (*read_at_fn)(void *, uint32_t, void *, uint32_t);
 struct reader { read_at_fn read; void *ctx; uint32_t size; };

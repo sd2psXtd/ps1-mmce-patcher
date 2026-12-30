@@ -20,7 +20,8 @@ struct iso disc = {.sector = (uint8_t *)(uintptr_t)DISC_SECTOR};
 uint8_t disc_handle;
 uint32_t selected_ack;
 struct disc_set discs;
-int launched_by_suite;
+int launched_by_suite, preparing;
+static int careful;   /* PV2_REQUEST_CAREFUL */
 #define image_name EARLY_NAMES.image
 #define game_id EARLY_NAMES.game
 static const char *game_id_state = "GAME ID: NOT SENT";
@@ -34,13 +35,16 @@ static uint32_t header_sum[2];   /* of the boot EXE's header sector */
 EARLY static int take_request(unsigned *slot) {
     volatile struct pv2_request *r = (volatile struct pv2_request *)(uintptr_t)PV2_REQUEST_ADDRESS;
     _Static_assert(PV2_REQUEST_PATH == NAME_CAP, "request path size");
-    if (r->magic != PV2_REQUEST_MAGIC || r->check != (~PV2_REQUEST_MAGIC ^ r->slot) || (r->slot & ~PV2_REQUEST_BAR) > 1) {
+    if (r->magic != PV2_REQUEST_MAGIC || r->check != (~PV2_REQUEST_MAGIC ^ r->slot) || (r->slot & ~PV2_REQUEST_FLAGS) > 1) {
 #ifdef PV2_TEST_CUE   /* test builds only: start this image as if the menu had asked */
         static const char test_cue[] = PV2_TEST_CUE;
         unsigned n = 0;
         while (n < NAME_CAP - 1u && (image_name[n] = test_cue[n])) ++n;
         image_name[n] = 0;
         *slot = PV2_TEST_SLOT;
+#ifdef PV2_TEST_FLAGS
+        careful = (PV2_TEST_FLAGS & PV2_REQUEST_CAREFUL) != 0; preparing = (PV2_TEST_FLAGS & PV2_REQUEST_PREPARE) != 0;
+#endif
         return 1;
 #endif
         return 0;
@@ -50,7 +54,8 @@ EARLY static int take_request(unsigned *slot) {
     while (i < NAME_CAP && (image_name[i] = r->cue[i])) ++i;
     if (i == NAME_CAP) return -1;
     *slot = r->slot & 1u;
-    if (r->slot > 1u) screen_bar.look = *(const struct pv2_bar *)&r->bar;
+    careful = (r->slot & PV2_REQUEST_CAREFUL) != 0; preparing = (r->slot & PV2_REQUEST_PREPARE) != 0;
+    if (r->slot & PV2_REQUEST_BAR) screen_bar.look = *(const struct pv2_bar *)&r->bar;
     return 1;
 }
 /* Whatever holds an MMCE handle when the launcher starts is left from an earlier session: a patched game never closes
@@ -74,16 +79,19 @@ EARLY static void release_stale_handles(const sio_bus_t *bus, unsigned slot) {
  * after the command. It does not if the game's card is in already, and that is every
  * second start of a game: 50 ms each. */
 enum { SWITCH_WAIT = 12 };
+/* Where the search for the fastest rate begins: a burst rate (burst_rate.h; 5 is reload 8) and a reload for the rest. */
+#define FIRST_RATE (careful ? 5u : 0u)
+#define FIRST_RELOAD (careful ? 0x10u : 0x08u)
 EARLY static void find_bursts(const sio_bus_t *bus, unsigned slot, uint32_t lba) {
     pv2_disc_use_bursts(0, 0, 0);
     g.burst = 0;
 #ifndef PV2_NO_BURST
     if (!pv2_disc_read(bus, slot, disc_handle, lba, 1, reread))
-        g.burst = probe_burst(bus, slot, disc_handle, lba, 0x88, reread, reread + 2048, g.burst_ladder);
+        g.burst = probe_burst(FIRST_RATE, bus, slot, disc_handle, lba, 0x88, reread, reread + 2048, g.burst_ladder);
     pv2_disc_use_bursts(g.burst, g.burst_ladder, 0x88);
 #endif
 }
-EARLY static uint32_t calibrate(struct file *image, struct sector_layout layout_, struct extent exe) {
+EARLY static uint32_t calibrate(struct file *image, struct extent exe) {
     selected_ack = SIO_BLOCK_ACK_LAST;
     mmce_fs_set_read_ack(image->slot, SIO_BLOCK_ACK_LAST);
     uint8_t mode_fd = 0, result = 0xff;
@@ -101,13 +109,13 @@ EARLY static uint32_t calibrate(struct file *image, struct sector_layout layout_
     if (result != MMCE_FS_RESULT_NOT_FOUND) die(ONCE("MMCE SPEED OPTION ACCESS FAILED"));
     uint32_t positions[4] = {16, exe.lba, exe.lba + exe.size / 4096, exe.lba + (exe.size - 1) / 2048};
     for (unsigned i = 0; i < 4; ++i) {
-        positions[i] = positions[i] * layout_.stride + layout_.offset;
+        positions[i] *= 2048;
         if (positions[i] > disc.image.size || 4096 > disc.image.size - positions[i])
             positions[i] = disc.image.size - 4096;
     }
     uint32_t best;
     /* Once more after a failure: the card switch of the game ID may come late. The disc stays mounted. */
-    for (unsigned tries = 0; calibrate_image(&disc.image, image->bus, image->slot, positions, g.burst != 0, &best); ++tries) {
+    for (unsigned tries = 0; calibrate_image(FIRST_RELOAD, &disc.image, image->bus, image->slot, positions, g.burst != 0, &best); ++tries) {
         mmce_fs_set_baud(image->slot, 0x88);
         if (tries || mmce_settle(image->bus, image->slot)) die(ONCE("MMCE CALIBRATION FAILED"));
         message(ONCE("CALIBRATION FAILED, AGAIN"));
@@ -174,7 +182,7 @@ static _Noreturn void leave(uint32_t at, const uint32_t block[START_WORDS]) {
 }
 /* The game finds zeros wherever neither its text nor the resident lies, not what the launcher left there. Some
  * programs depend on it without knowing (Williams Arcade's Greatest Hits). */
-static _Noreturn void start_boot(const struct exe_header *h, struct pv2_range high) {
+static __attribute__((noinline)) _Noreturn void start_boot(const struct exe_header *h, struct pv2_range high) {
     const uint32_t end = (h->base + h->size + 3u) & ~3u;
     if (!high.end) high.start = high.end = HI_COPY_AT;
     const uint32_t block[START_WORDS] = {h->base, exe_load, h->size, h->bss, h->bss_size,
@@ -191,7 +199,7 @@ static _Noreturn void start_boot(const struct exe_header *h, struct pv2_range hi
 #else
 #define HASH_SOURCE 0
 #endif
-static int load_source(const struct reader *source, struct exe_header *h, uint8_t hash[32]) {
+static __attribute__((noinline)) int load_source(const struct reader *source, struct exe_header *h, uint8_t hash[32]) {
     /* No upper limit: the directory may give the file the rest of the disc (Madden NFL 2004). The header tells. */
     if (source->size < 2048 || source->read(source->ctx, 0, reread, 2048)) return -1;
     sum_words(reread, 2048, header_sum);
@@ -218,7 +226,7 @@ static int load_source(const struct reader *source, struct exe_header *h, uint8_
 }
 /* The boot EXE is read once. The header and seven sectors spread over the file (16 KiB) are read again and compared
  * with what was loaded; the calibration has compared 16 KiB read five times before. */
-static int reread_matches(const struct reader *source, const struct exe_header *h) {
+static __attribute__((noinline)) int reread_matches(const struct reader *source, const struct exe_header *h) {
     if (source->read(source->ctx, 0, reread, 2048)) return -1;
     uint32_t sum[2];
     sum_words(reread, 2048, sum);
@@ -232,6 +240,21 @@ static int reread_matches(const struct reader *source, const struct exe_header *
         for (uint32_t i = 0; i < n; ++i) if (reread[i] != ram[i]) return -1;
     }
     return 0;
+}
+/* PV2_REQUEST_PREPARE. A failure in here stops. */
+_Noreturn void back_to_host(const char *why) {
+    struct pv2_answer *const answer = (struct pv2_answer *)(uintptr_t)PV2_REQUEST_ADDRESS;
+    struct file f = {g.bus, g.slot, 0};
+    const struct reader source = {read_file, &f, UINT32_MAX};
+    struct exe_header h;
+    uint8_t hash[32], result = 0xff;
+    preparing = 0;
+    if (mmce_settle(f.bus, f.slot) || mmce_fs_open_file(f.bus, f.slot, 0, PV2_REQUEST_HOST, &f.fd, &result) || result ||
+        load_source(&source, &h, hash) || reread_matches(&source, &h)) die("CANNOT GO BACK: " PV2_REQUEST_HOST " READ FAILED");
+    __builtin_memset(answer, 0, sizeof *answer);
+    answer->magic = PV2_ANSWER_MAGIC;
+    for (unsigned i = 0; why && why[i] && i < sizeof answer->why - 1u; ++i) answer->why[i] = why[i];
+    start_boot(&h, (struct pv2_range){PV2_REQUEST_ADDRESS, PV2_REQUEST_ADDRESS + sizeof *answer});
 }
 static uint32_t irq_save(void *c) {
     uint32_t s; (void)c;
@@ -309,9 +332,7 @@ static int read_about(const sio_bus_t *bus, unsigned slot) {
 }
 
 static struct pv2_disc_reader disc_reader;
-EARLY static int mount_image(const sio_bus_t *bus, unsigned slot, struct file *image, struct sector_layout *sectors,
-                       uint32_t *length) {
-    image->bus = bus; image->slot = slot;
+EARLY static void mount_image(const sio_bus_t *bus, unsigned slot) {
     int de = pv2_disc_open(bus, slot, image_name, &disc_handle);
     /* no answer, or a wrong one (seen once, after a controller was pulled out of the running console): once more */
     for (unsigned tries = 0; de < 0 && tries < 3; ++tries) {
@@ -330,10 +351,7 @@ EARLY static int mount_image(const sio_bus_t *bus, unsigned slot, struct file *i
     disc.image = (struct reader){pv2_disc_reader_read, &disc_reader, 0};
     disc.stride = 2048; disc.offset = 0;
     if (read_about(bus, slot)) die(ONCE("MMCE DISC TOC FAILED"));
-    *length = disc.image.size; image->fd = disc_handle;
-    sectors->stride = 2048; sectors->offset = 0;
     hex_message(ONCE("MMCE DISC MOUNTED, TRACKS "), about.tracks);
-    return 1;
 }
 
 /* ---- a playlist ---- */
@@ -493,20 +511,11 @@ static void link_discs(uint32_t usable) {
     }
 }
 
-/* Can the drive's controller play sound sectors that the CPU gives it (cd_stream_sound)? It says at once that there
- * is room for one if it is asked to; emulators do not have this. Its interrupts stay off, the volumes are as libcd
- * sets them, and its own Mute is taken back. */
+/* Sets up the drive's controller to play sound sectors from the CPU, if it can. The volumes are as libcd sets them, and its own
+ * Mute is taken back. */
 EARLY static int find_sound_map(void) {
     volatile uint8_t *cd = (volatile uint8_t *)(uintptr_t)0xbf801800u;
-    enum { READY = 0x10, CLEAR = 0x3f };
-    cd[0] = 1; cd[2] = 0; cd[3] = CLEAR;
-    cd[0] = 0; cd[3] = 0; cd[3] = 0x20;
-    util_delay_us(50);
-    cd[0] = 1;
-    const int found = (cd[3] & READY) != 0;
-    cd[3] = CLEAR;
-    cd[0] = 0; cd[3] = 0;
-    if (!found) return 0;
+    if (!sound_map_found()) return 0;
     *(volatile uint16_t *)0xbf80105eu = 0x88;   /* the serial port's baud timer: the clock that cd_stream_sound needs */
     cd[0] = 2; cd[2] = 0x80; cd[3] = 0;
     cd[0] = 3; cd[1] = 0x80; cd[2] = 0; cd[3] = 0x20;
@@ -574,15 +583,14 @@ EARLY static struct extent open_disc(struct console_registers *was) {
     }
     hex_message(ONCE("MMCE CONNECTOR INDEX "), slot); message(image_name);
     release_stale_handles(bus, slot);
-    struct file image = {bus, slot, 0}; uint32_t length;
-    struct sector_layout sectors;
-    int disc_mode = mount_image(bus, slot, &image, &sectors, &length);
+    g.bus = bus; g.slot = slot;   /* for back_to_host */
+    mount_image(bus, slot);
     struct extent exe;
     if (read_cnf(cnf_text, CNF_TEXT_BYTES)) die(ONCE("ISO SYSTEM.CNF READ FAILED"));
     parse_game_conf(cnf_text);
     /* Game ID as the transmission protocol specifies it: the whole BOOT value
        ("cdrom:\\SLUS_000.03;1"); devices derive the title ID themselves. */
-    if (mmce_game_id_from_cnf(cnf_text, game_id, sizeof game_id)) game_id[0] = 0;
+    if (preparing || mmce_game_id_from_cnf(cnf_text, game_id, sizeof game_id)) game_id[0] = 0;
     if (boot_parse(cnf_text, boot_name, sizeof boot_name) || iso_find(&disc, boot_name, &exe)) die(ONCE("ISO BOOT EXE NOT FOUND"));
     about.region = boot_region(boot_name);
     const uint32_t pal = about.region == 0x45454353u;   /* "SCEE" */
@@ -602,8 +610,7 @@ EARLY static struct extent open_disc(struct console_registers *was) {
         uint8_t a8, b8; uint32_t l32;
         for (; waited < SWITCH_WAIT; ++waited) {
             if (bus->wait_us) bus->wait_us(bus->ctx, 50000);
-            int alive = disc_mode ? !pv2_disc_toc(bus, slot, disc_handle, 0, &a8, &b8, &l32) : !file_size(&image, &l32);
-            if (!alive) break;
+            if (pv2_disc_toc(bus, slot, disc_handle, 0, &a8, &b8, &l32)) break;
         }
         if (waited < SWITCH_WAIT) {
             unsigned pings = 0;
@@ -611,19 +618,19 @@ EARLY static struct extent open_disc(struct console_registers *was) {
             if (pings >= 500) die(ONCE("MMCE DID NOT RETURN AFTER GAME ID"));
             if (bus->wait_us) bus->wait_us(bus->ctx, 300000);
             release_stale_handles(bus, slot);   /* since protocol 1.0 the disc stays mounted over the switch */
-            disc_mode = mount_image(bus, slot, &image, &sectors, &length);
+            mount_image(bus, slot);
             message(game_id_state = "GAME ID: CARD SWITCHED, IMAGE REMOUNTED");
         } else {
             message(game_id_state = "GAME ID: SENT, NO CARD SWITCH");
         }
     }
     stage(ONCE("Measuring the card's speed"));
-    if (disc_mode) find_bursts(bus, slot, exe.lba);   /* first: with them the reference data of the calibration comes at once */
-    uint32_t baud = calibrate(&image, sectors, exe);
+    find_bursts(bus, slot, exe.lba);   /* first: with them the reference data of the calibration comes at once */
+    struct file image = {bus, slot, disc_handle};
+    uint32_t baud = calibrate(&image, exe);
     pv2_disc_use_bursts(g.burst, g.burst_ladder, (uint16_t)baud);
     check_payload_file(bus, slot);
-    g.disc_mode = disc_mode; g.slot = slot; g.fd = image.fd; g.stride = sectors.stride;
-    g.offset = sectors.offset; g.baud = baud; g.length = length; g.bus = bus; g.pack_fd = 0xff; g.data_fd = 0xff;
+    g.fd = disc_handle; g.baud = baud; g.pack_fd = 0xff; g.data_fd = 0xff;
     open_data_track();
 #ifndef PV2_NO_OVERLAY
     g.overlay = g.data_fd != 0xff && !no_overlay();
@@ -685,20 +692,18 @@ void launcher_main(void) {
     const int from_pack = packed < redirect.count;
     uint32_t start_at = 0, start_block[START_WORDS];
     if (!from_pack) {
-        message(boot_target.shared ? RESIDENT_SHARED : boot_target.in_libcd ? RESIDENT_LIBCD : RESIDENT_WINDOW);
         patch_image words = {h.base, h.size / 4u, (const uint32_t *)(uintptr_t)exe_load, 1, 0, 0};
         enum p2_commit_result cr = p2_guarded_commit(&words, &plan, commit_record(), &commit_ops);
         if (cr != P2_COMMIT_OK) { hex_message("COMMIT RESULT ", cr); die("GUARDED COMMIT FAILED"); }
     }
-    hex_message("LIVE IMAGE FD ", g.fd);
     if (redirect.count || several_discs()) { start_pack(prepared[1].seal.guard); keep_boot_image(boot_room); }
     if (several_discs()) link_discs(usable);
+    if (preparing) back_to_host(0);
     if (from_pack) start_at = load_packed(packed, start_block);
     /* Summary. The game starts at once unless there is a warning to read. */
     screen_clear();
     message("PATCHED IN RAM - SUMMARY");
     message(boot_name);
-    message(g.disc_mode ? "READS: MMCE DISC (SECTORS)" : "READS: IMAGE FILE (BYTES)");
     hex_message("SIO BAUD RELOAD ", baud);
     if (from_pack) message("LARGE BOOT EXE: STARTS FROM THE PACK");
     else {

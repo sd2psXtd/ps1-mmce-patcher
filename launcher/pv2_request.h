@@ -22,16 +22,30 @@
  * (the bar inside it, offset 0), 512 columns, and the texture page with the font: 4 bits, 25 letters in a row from
  * the space on, 9 pixels apart, 8 x 8 and a shadow. */
 #define PV2_REQUEST_BAR 0x100u
+/* In slot: reads begin at half the usual speed (some receivers of wireless controllers lose their way on a fast bus). */
+#define PV2_REQUEST_CAREFUL 0x200u
+/* In slot: patch the game into its image and do not start it. Then, or if it cannot be patched, the program
+ * PV2_REQUEST_HOST of the same card starts, and finds the answer at PV2_REQUEST_ADDRESS. */
+#define PV2_REQUEST_PREPARE 0x400u
+#ifndef PV2_REQUEST_HOST       /* test builds have another one */
+#define PV2_REQUEST_HOST "BOOT.EXE"
+#endif
+#define PV2_REQUEST_FLAGS (PV2_REQUEST_BAR | PV2_REQUEST_CAREFUL | PV2_REQUEST_PREPARE)
+#define PV2_ANSWER_MAGIC 0x41325650u       /* "PV2A" */
 enum { PV2_BAR_WIDTH = 256, PV2_BAR_HEIGHT = 6, PV2_BAR_PERCENT = -13, PV2_BAR_STAGE = 12,       /* lines from the bar's top */
        PV2_FONT_ACROSS = 25, PV2_FONT_CELL = 9, PV2_FONT_STEP = 8 };
 
 struct pv2_request {
     uint32_t magic, check;                 /* check = ~magic ^ slot */
-    uint32_t slot;                         /* 0 or 1; PV2_REQUEST_BAR */
+    uint32_t slot;                         /* 0 or 1, and PV2_REQUEST_FLAGS */
     char cue[PV2_REQUEST_PATH];            /* path of the image or playlist on that slot's card, NUL at the end */
     struct pv2_bar {                       /* with PV2_REQUEST_BAR */
         uint32_t color, back, at, clut;         /* 0xBBGGRR twice; y << 16 | x in VRAM; the text's palette */
     } bar;
+};
+struct pv2_answer {                        /* to PV2_REQUEST_PREPARE */
+    uint32_t magic;
+    char why[60];                          /* empty: the game is ready; else why it cannot be patched */
 };
 
 #endif

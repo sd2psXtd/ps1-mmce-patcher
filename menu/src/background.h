@@ -3,7 +3,10 @@
 /* What is behind everything: something drawn, the cover of the chosen game, or a picture from the card
  * (MMCE-LAUNCHER/BACKGROUNDS/NAME.mcv, docs/FILES.md), read in small steps while the list stays in use. */
 #include "mmce/mcfs.h"
-enum { BACKGROUND_PLAIN, BACKGROUND_GRADIENT, BACKGROUND_SHAPES, BACKGROUND_STARS, BACKGROUND_COVER, BACKGROUND_PICTURE };
+enum {
+    BACKGROUND_PLAIN, BACKGROUND_GRADIENT, BACKGROUND_SHAPES, BACKGROUND_STARS,
+    BACKGROUND_COVER, BACKGROUND_PICTURE
+};
 enum { LIGHTS = 4 };
 void background_find(mcfs_t *fs);       /* the pictures on the card; it has changed */
 int background_step(mcfs_t *fs);        /* 1: there was something to do */

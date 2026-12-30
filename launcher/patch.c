@@ -80,7 +80,6 @@ uint32_t module_file_off(const struct pv2_target *t, uint32_t a) {
     return 2048u + (a - t->base);
 }
 int read_mode(int redirecting) {
-    if (!g.disc_mode) return 0;
     return redirecting && g.data_fd != 0xff ? 0 : PV2_NEED_DISC;
 }
 static int overlaps(struct pv2_range a, struct pv2_range b) { return a.start < b.end && b.start < a.end; }
@@ -195,7 +194,6 @@ static void sector_stack(struct pv2_resident_request *request, struct placement 
         return;
     }
     if (!p->sector_frame) return;
-    hex_message("STACK FOR A SECTOR, BYTES ", p->sector_frame);
     if (more_room(request, p, p->sector_frame, 1)) p->scratch_bytes += p->sector_frame;
     else message("NO ROOM FOR A SECTOR ON THE STACK");
 }
@@ -555,8 +553,8 @@ static int starts_others(const struct pv2_target *t, int mode) {
  * have real headers. Its sector buffer is the extra block placed with the resident. */
 static int read_needs(struct placement *p, int mode) {
     if (p->stream) {
-        if (g.disc_mode && g.data_fd != 0xff) mode &= ~PV2_NEED_DISC;
-        else if (g.disc_mode) message("STREAM: 2048-BYTE SECTORS ONLY");
+        if (g.data_fd != 0xff) mode &= ~PV2_NEED_DISC;
+        else message("STREAM: 2048-BYTE SECTORS ONLY");
         mode |= PV2_NEED_STREAM | PV2_NEED_SCAN | PV2_NEED_MDEC;
         if (!facts.detected.count[PV2_LIBCD_StCdInterrupt]) mode |= PV2_NEED_PACE;
         if (g.sound_map) mode |= PV2_NEED_SOUND | PV2_NEED_SKIP;
@@ -622,8 +620,7 @@ static const char *check_overlap(const struct placement *p) {
         const struct pv2_range a = piece(p, c);
         for (uint32_t k = a.end ? c + 1u : count; k < count; ++k)
             if ((k >= p->payload->chunk_count || (p->needed[k] && p->addr[k] < a.end)) && overlaps(a, piece(p, k))) {
-                hex_message("OVERLAP A ", a.start); hex_message("  CHUNK ", c);
-                hex_message("OVERLAP B ", piece(p, k).start); hex_message("  CHUNK ", k);
+                hex_message("OVERLAP AT ", a.start);
                 return "RESIDENT PLACEMENT OVERLAP";
             }
     }
@@ -658,7 +655,6 @@ static const char *plan_resident(struct pv2_target *t, int mode, struct placemen
     p->sector_frame = facts.sector_frame; p->whole = facts.whole_reads != 0;
     p->sharing = !t->module && shared_count;
     if (p->sharing && (why = share_hooks(&facts, p, &share_idle))) return why;
-    if (t->win.end) hex_message("HIGH WINDOW (STACK RESERVE) ", t->win.start);
 
     /* What must be in it. */
     const int starts = starts_others(t, mode), by_name = starts | (p->stream && discs.tracks > 1 ? PV2_NEED_AUDIO : 0);
@@ -726,7 +722,6 @@ static const char *plan_resident(struct pv2_target *t, int mode, struct placemen
     p->scratch = p->scratch_bytes ? result.scratch + p->tramp_bytes : 0;
     if (!t->module || t->first) { mark_readable(t, p); boot_places = places_of(p); }
     if (p->sharing && !facts.own_callbacks) facts.callback_slots = facts.ready_slot = 0;   /* other programs' memory */
-    if (facts.own_callbacks) message("THE GAME SETS CD CALLBACKS ITSELF");
     if ((why = check_overlap(p))) return why;
 #if defined(PV2_TEST_CUE) && defined(PV2_TRACE_PIECES)   /* every placed piece (serial log), 0.8 s */
     for (uint32_t c = 0; c < piece_count(p); ++c) {
@@ -735,7 +730,6 @@ static const char *plan_resident(struct pv2_target *t, int mode, struct placemen
     }
 #endif
     t->high = high_pieces(t, p);
-    if (t->high.end) hex_message("RESIDENT IN STACK RESERVE, BYTES ", t->high.end - t->high.start);
     return plan_segments(t, p);
 }
 
@@ -859,7 +853,6 @@ static const char *install_stream(struct pv2_target *t, const struct placement *
     if (threads) {
         tput_call(t, placed_at(p, &p->payload->invoke_call), threads + PV2_THREAD_CALL);
         if (change) SET(t, placed_at(p, &p->payload->threads), pv2_threads, tick, change);
-        message("THREADS OF CALLBACKS");
     }
     /* reclaimed kernel RAM: a VBlank there interrupted the resident, not the BIOS */
     for (uint32_t i = 0, k = 0; i < kernel_free_count && k < PV2_IRQ_OWN; ++i)
@@ -983,7 +976,6 @@ static const char *install(struct pv2_target *t, const struct placement *p) {
         tput32(t, at, jump ? 0x08000000u | ((target >> 2) & 0x03ffffffu) : 0x03e00008u);
         tput32(t, at + 4u, jump ? 0 : 0x00001021u);   /* jr ra; move v0,zero */
     }
-    if (p->hooks.entry_count) hex_message("LIBCD ENTRY JUMPS ", p->hooks.entry_count);
     /* BIOS _96_init, before a game starts another program: the BIOS CD driver would look
      * for a disc that is not there and stop in SystemError. Nothing here needs it. */
     for (uint32_t i = 0; i < 2u && facts.cd_init[i]; ++i) {
@@ -999,15 +991,15 @@ static const char *install(struct pv2_target *t, const struct placement *p) {
         tput32(t, state_at + 4u, state >> 16 ? state - 0x94040000u + 0x8c050000u - 0xacu : 0x00002821u);
     }
     /* The read path: which file, how fast, and the chain of read steps. */
-    const int sectors_path = (p->mode & PV2_NEED_DISC) != 0, data_file = g.disc_mode && !sectors_path;
+    const int sectors_path = (p->mode & PV2_NEED_DISC) != 0, data_file = !sectors_path;
     uint32_t config = placed_at(p, &payload->config), session = placed_at(p, &payload->session);
     uint32_t impl_at = placed_at(p, &payload->read_impl);
     uint32_t step = placed_at(p, PV2_BURSTS_ONLY(p->mode) ? &payload->burst_last : sectors_path ? &payload->sector_step : &payload->file_step);
     if (!config || !session || !impl_at || !step) return "PAYLOAD CONFIG MISSING";
     SET(t, config, mmce_config, magic, PV2_CONFIG_MAGIC); SET(t, config, mmce_config, slot, g.slot);
     SET(t, config, mmce_config, fd, data_file ? g.data_fd : g.fd);
-    SET(t, config, mmce_config, stride, data_file ? g.data_stride : g.stride);
-    SET(t, config, mmce_config, user_offset, data_file ? g.data_offset : g.offset);
+    SET(t, config, mmce_config, stride, data_file ? g.data_stride : 2048u);
+    SET(t, config, mmce_config, user_offset, data_file ? g.data_offset : 0);
     SET(t, session, pv2_session, baud, g.baud); SET(t, session, pv2_session, ack, selected_ack); SET(t, session, pv2_session, pack_fd, g.pack_fd);
     SET(t, session, pv2_session, burst, g.burst);   /* always: modules that burst copy the boot resident's session */
     for (uint32_t i = 0; i < LADDER_WORDS; ++i) tput32(t, session + (uint32_t)offsetof(struct pv2_session, ladder) + 4u * i, ladder_word(i));

@@ -60,7 +60,9 @@ names that begin with a dot.
 | File | |
 |---|---|
 | `LIBRARY.DAT` | the list of games: `MLB1`, number of games, bytes of names, checksum, the entries (`game_t` in `menu/src/library.h`), the paths. Without it, or with a wrong checksum, the list is empty until the search has ended |
-| `STATE.DAT` | settings, recent games, favourites: `state_t` in `menu/src/state.h`, begins with `MLS2` and a checksum. `MLS1` files, without the background, are read too. A favourite is the checksum of the game's path |
+| `STATE.DAT` | settings, recent games, favourites: `state_t` in `menu/src/state.h`, begins with `MLS3` and a checksum. `MLS1` files, without the background, and `MLS2` files, without the link speed, are read too. A favourite is the checksum of the game's path |
+| `CONSOLE.DAT` | what differs from console to console, for preparing games with the app: `MCON`, version 1, flags (1: European, 2: the BIOS kernel is a known one, 4: the CD controller plays sound that it is given), then two values that the patcher's resident needs from the BIOS (`launcher/console_facts.h`). Words of 32 bits |
+| `PREPARE.DAT` | only while games are prepared: which ones, how far it is, what failed (`list_t` in `menu/src/prepare.c`) |
 | `BACKGROUNDS/*.mcv` | background pictures: the format of a cover with 512 × 240 pixels; at offset 8 the checksum of everything from offset 16 on (0: not checked), then four bytes of 0. The name is what the settings show: up to 47 bytes with `.mcv`. The launcher takes 48 pictures |
 | `Disc queue.m3u` | the last disc queue |
 | `SAVES/*.mcs` | a save: its directory entry (128 bytes), then its blocks of 8192 bytes. The usual format of memory card programs |

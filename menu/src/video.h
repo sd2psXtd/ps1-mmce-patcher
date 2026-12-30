@@ -24,7 +24,8 @@ void video_init(int mode);
 void video_set_mode(int mode);
 void video_begin(void);
 void video_end(void);                /* shows it at the next vertical blank */
-/* For a program that goes on with the picture that is shown: the display is off, drawing goes there. Returns its y in VRAM. */
+/* For a program that goes on with the picture that is shown: the display is off, drawing goes there.
+ * Returns its y in VRAM. */
 uint32_t video_hand_over(uint32_t color, uint32_t *palette);   /* of a text in this colour */
 uint32_t mix(uint32_t from, uint32_t to, unsigned part);   /* part of 256 */
 void fill(int x, int y, int w, int h, uint32_t color);
@@ -41,15 +42,19 @@ int text_width(font_t font, const char *s);
 int text_width_n(font_t font, const char *s, unsigned n);
 int text_fit(font_t font, const char *s, int width);       /* characters of s that fit */
 int text_line(font_t font);
-/* VRAM right of the two buffers: 8-bit pictures with their own palette (two slots), and 4-bit icons of 16 x 16. */
+/* VRAM right of the two buffers: 8-bit pictures with their own palette (two slots), and 4-bit icons of 16
+ * x 16. */
 enum { PICTURE_MAX_W = 256, PICTURE_MAX_H = 200 };
 void picture_palette(unsigned slot, const uint16_t palette[256]);
 void picture_rows(unsigned slot, unsigned width, unsigned y, unsigned rows, const uint8_t *pixels);
-void picture_draw(unsigned slot, int x, int y, int w, int h, unsigned from_w, unsigned from_h, unsigned light);   /* light: 128 as it is */
+/* light: 128 as it is */
+void picture_draw(unsigned slot, int x, int y, int w, int h, unsigned from_w, unsigned from_h,
+                  unsigned light);
 /* One more, for the whole screen */
 void backdrop_palette(const uint16_t palette[256]);
 void backdrop_rows(unsigned y, unsigned rows, const uint8_t *pixels);      /* 512 a row */
 void backdrop_draw(unsigned light);
-void icon_load(unsigned index, const uint8_t *palette, const uint8_t *pixels);   /* 32 and 128 bytes; index < 128 */
+/* 32 and 128 bytes; index < 128 */
+void icon_load(unsigned index, const uint8_t *palette, const uint8_t *pixels);
 void icon_draw(unsigned index, int x, int y, int w, int h, unsigned light);
 #endif

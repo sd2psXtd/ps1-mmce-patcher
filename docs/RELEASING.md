@@ -7,11 +7,14 @@ Each needs the one before:
 1. **Card firmware** (sd2psXtd) with the disc commands. Put its version into [the user guide](USER_GUIDE.md#the-card).
 2. **ps1-mmce**, tag `v1.1.0` or newer.
 3. **This project.** `PS1_MMCE_REF` and `PS1_EXE_LOADER_REF` in `.github/workflows/build.yml` name the tags it is built with.
+   The boot cards in the companion app come from the release `PS1_MMCE_BOOT_REF` of ps1-mmce-boot.
 4. **MMCE Suite**: `PATCHER_REF` there names the tag of this project. The Suite embeds `loader.bin` and `PV2PAYLD.BIN`.
 
 ## Checklist
 
-1. `VERSION`, and a heading with the date in `CHANGELOG.md`.
+1. `VERSION`, and a heading with the date in `CHANGELOG.md`. The form is `1.2.3`, or `1.2.3-beta.4` for test versions. The version
+   is in the header of `mmce-launcher.exe` (at 0x60, after `MMCE LAUNCHER` at 0x4c); the companion app compares it with the one on
+   a card and offers the update. So give every file that leaves this computer its own version.
 2. `./build.sh all test check dist`.
 3. `python3 menu/tests/emulator_test.py FOLDER`.
 4. After changes of `launcher/` or `payload/`: a survey of many games in the emulator against the version before, then on a console at

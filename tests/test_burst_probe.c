@@ -31,17 +31,19 @@ int burst_rx(uint32_t *data, uint32_t bytes, uint32_t seed, unsigned speed) {
     return bad;
 }
 static uint16_t ladder[BURST_LADDER];
-static uint32_t probe(void) {
+static uint32_t probe_from(unsigned rate) {
     static uint32_t sample[1 + 512];
     static const sio_bus_t bus = {.select = bus_select, .deselect = bus_deselect, .xfer = bus_xfer, .set_baud = bus_baud};
-    return probe_burst(&bus, 0, 1, 1000, 0x88, sector, (uint8_t *)(sample + 1), ladder);
+    return probe_burst(rate, &bus, 0, 1, 1000, 0x88, sector, (uint8_t *)(sample + 1), ladder);
 }
+static uint32_t probe(void) { return probe_from(0); }
 static void all(double v) { for (unsigned r = 0; r < 64; ++r) for (unsigned m = 0; m < 16; ++m) loss[r][m] = v; }
 static void die(const char *what) { fprintf(stderr, "burst probe: %s (%04x %04x %04x)\n", what, ladder[0], ladder[1], ladder[2]); exit(1); }
 int main(void) {
     for (unsigned i = 0; i < sizeof sector; ++i) sector[i] = (uint8_t)rand();
     all(0);
     if (probe() != 1 || ladder[0] != 3 || ladder[1] != 4 || (ladder[6] & 0xfffu) != 10) die("a clean link");
+    if (probe_from(5) != 1 || (ladder[0] & 0xfffu) != 8 || (ladder[1] & 0xfffu) != 10) die("a careful start");
     all(1);
     if (probe() || ladder[0]) die("a dead link");
     all(0);   /* the console without a controller: reload 3 only without hysteresis */

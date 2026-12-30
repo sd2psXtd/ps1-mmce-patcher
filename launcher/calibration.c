@@ -44,11 +44,10 @@ static unsigned trial(const struct reader *image, const uint32_t positions[4]) {
     }
     return good;
 }
-int calibrate_image(const struct reader *image, const sio_bus_t *bus, unsigned slot, const uint32_t positions[4], int checked,
+int calibrate_image(uint32_t rate, const struct reader *image, const sio_bus_t *bus, unsigned slot, const uint32_t positions[4], int checked,
                     uint32_t *baud) {
     mmce_fs_set_read_ack(slot, SIO_BLOCK_ACK_LAST);
     mmce_fs_set_baud(slot, 0x88);
-    message("CALIBRATING PIPELINE WITH ACK");
     for (unsigned i = 0; i < 4; ++i) {
         if (positions[i] > image->size || sizeof sample > image->size - positions[i] ||
             image->read(image->ctx, positions[i], reference[i], sizeof sample))
@@ -59,9 +58,9 @@ int calibrate_image(const struct reader *image, const sio_bus_t *bus, unsigned s
                                    * a passing 0x22. A rate that is too fast fails in its first sectors; one that
                                    * fails later gets a second chance, as that may have been something else. */
 #ifdef PV2_TEST_RELOAD
-    for (uint32_t rate = PV2_TEST_RELOAD; rate; rate = next_read_baud(rate)) {
+    for (rate = PV2_TEST_RELOAD; rate; rate = next_read_baud(rate)) {
 #else
-    for (uint32_t rate = 0x08; rate <= 0x88; rate += 2) {
+    for (; rate <= 0x88; rate += 2) {
 #endif
         for (unsigned tries = 0, good = TRIAL / 4; tries < 2 && good >= TRIAL / 4; ++tries) {
             mmce_fs_set_baud(slot, (uint16_t)rate);

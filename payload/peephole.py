@@ -381,10 +381,33 @@ def jump_tables(text):
     return far | set(re.findall(r'\t\.4byte\t(\$[\w.]+)', text))
 
 
+def check(text, far):
+    """LLVM 23 can lose the copy of a call's result into $1: when tail merging leaves $1 alive across a jump, which is said to
+    overwrite it, copy propagation takes the copy for a dead one (iso_read, a failed read went unnoticed). No function returns
+    anything in $1, so whoever still reads it after a call has met that."""
+    lines = text.split('\n')
+    functions = {name: parse(lines[start:end]) for name, start, end in bodies(lines)}
+    ends = {name for name, code in functions.items() if not any(c.kind == 'return' or c.kind == 'jump' and c.target in functions for c in code)}
+    for name, code in functions.items():
+        at = {c.label: k for k, c in enumerate(code) if c.label}
+        ways, seen = [k + 2 for k, c in enumerate(code) if c.kind == 'call' and c.args[0] not in ends], set()
+        while ways:                      # from behind every call on, as long as nothing has written $1
+            k = ways.pop()
+            if k in seen or k >= len(code): continue
+            seen.add(k)
+            c, before = code[k], code[k - 1]
+            if '$1' in (re.findall(r'\$\w+', c.opaque) if c.opaque is not None else c.uses) and c.op not in ('lwl', 'lwr'):
+                raise SystemExit('%s: LLVM has lost the result of a call before "%s"; build it with -disable-copyprop' % (name, c.text().strip()))
+            if '$1' in c.defs or c.kind == 'call': continue
+            if before.jumps and before.target in at: ways.append(at[before.target])
+            if before.kind not in ('jump', 'return', 'away'): ways.append(k + 1)
+
+
 def optimise(text):
     lines, out, k = text.split('\n'), [], 0
     far = jump_tables(text)
     learn(text)
+    check(text, far)
     for _, start, end in bodies(lines):
         out += lines[k:start]
         body = lines[start:end]

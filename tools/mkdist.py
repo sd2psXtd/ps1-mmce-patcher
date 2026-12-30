@@ -15,10 +15,11 @@ mmce-companion.pyz    the app for the computer: python3 mmce-companion.pyz
                       Windows and Linux is a file of its own in the release)
 
 1. Start the app and choose the SD card.
-2. Card -> Install the launcher.
+2. Card -> Install the launcher. Without a boot disc or boot cartridge also:
+   Card -> Boot card.
 3. Add games -> choose the folder with your disc images -> Make images.
 4. Put the card into the console and start BOOT.EXE from a boot disc, a boot
-   cartridge or the MMCE Suite.
+   cartridge, the boot card or the MMCE Suite.
 
 The card needs firmware with the MMCE disc commands. The first start of a game
 takes longer than the later ones.
@@ -28,6 +29,7 @@ https://github.com/sd2psXtd/ps1-mmce-patcher
 
 LICENSE: this project. OFL.txt: the app's font (Barlow by Jeremy Tribby).
 spleen-LICENSE.txt: the launcher's large font (Spleen by Frederic Cambus).
+freepsxboot-LICENSE.txt: the boot cards (FreePSXBoot by brad-lin).
 '''
 
 
@@ -56,10 +58,13 @@ def main():
     with zipfile.ZipFile(app) as z:
         if z.read('companion/mmce-launcher.exe') != inside:
             raise SystemExit('%s has another launcher inside: make all' % app)
+        if 'companion/boot-cards.zip' not in z.namelist():
+            raise SystemExit('%s has no boot cards: build ps1-mmce-boot beside this project, then make all' % app)
     out = a.build / 'dist'
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
-    licences = [('LICENSE', ROOT / 'LICENSE'), ('OFL.txt', ROOT / 'menu/assets/OFL.txt'), ('spleen-LICENSE.txt', ROOT / 'menu/assets/spleen-LICENSE.txt')]
+    licences = [('LICENSE', ROOT / 'LICENSE'), ('OFL.txt', ROOT / 'menu/assets/OFL.txt'), ('spleen-LICENSE.txt', ROOT / 'menu/assets/spleen-LICENSE.txt'),
+                ('freepsxboot-LICENSE.txt', ROOT / 'app/freepsxboot-LICENSE.txt')]
     name = 'mmce-game-patcher-' + version
     pack(out / (name + '.zip'), name, [(menu.name, menu), (app.name, app), ('README.txt', README % version), ('CHANGELOG.md', ROOT / 'CHANGELOG.md'), *licences])
     name = 'mmce-game-patcher-core-' + version

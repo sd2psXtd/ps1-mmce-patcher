@@ -1,10 +1,12 @@
 # MMCE Game Patcher: the patcher, the game menu (MMCE Launcher) and the companion app.
 #   make            everything          make test     tests on this computer
 #   make dist       the release files   make check    looks at the PS1 programs
-# Beside this folder: ps1-mmce and ps1-exe-loader (and pcsx-redux for the emulator tests).
+# Beside this folder: ps1-mmce and ps1-exe-loader; a built ps1-mmce-boot for the app's boot cards; pcsx-redux
+# for the emulator tests.
 # ./build.sh does the same in a container, without a toolchain here.
 SDK_ROOT ?= ../ps1-mmce
 LOADER_ROOT ?= ../ps1-exe-loader
+BOOT_CARDS ?= ../ps1-mmce-boot/build/images
 BUILD ?= build
 PYTHON ?= python3
 VERSION := $(shell cat VERSION)
@@ -27,12 +29,12 @@ menu: patcher
 
 # build/mmce-companion.pyz: one file for Python 3.9 or newer, with the launcher and the image tool inside.
 app: menu
-	$(PYTHON) tools/mkapp.py $(BUILD)/mmce-companion.pyz --sdk $(SDK_ROOT) --launcher $(BUILD)/menu/mmce-launcher.exe
+	$(PYTHON) tools/mkapp.py $(BUILD)/mmce-companion.pyz --sdk $(SDK_ROOT) --boot-cards $(BOOT_CARDS) --launcher $(BUILD)/menu/mmce-launcher.exe
 
 # build/standalone/mmce-companion: needs no Python, for the system this runs on. Needs PyInstaller, and
 # build/menu/mmce-launcher.exe from 'make menu' or ./build.sh.
 standalone:
-	$(PYTHON) tools/mkapp.py $(BUILD)/standalone --standalone --sdk $(SDK_ROOT) --launcher $(BUILD)/menu/mmce-launcher.exe
+	$(PYTHON) tools/mkapp.py $(BUILD)/standalone --standalone --sdk $(SDK_ROOT) --boot-cards $(BOOT_CARDS) --launcher $(BUILD)/menu/mmce-launcher.exe
 
 test: test-patcher test-menu test-app
 test-patcher:

@@ -3,7 +3,6 @@
 /* Kernel RAM that is free without the BIOS CD driver, and the kernel's configuration. The ranges were measured
  * (kernel_ranges.h); above the kernel's thread and event tables they depend on SYSTEM.CNF. Used only if the program
  * calls _96_remove, less anything it uses itself, and only where the RAM is still zero at the start. */
-#include "kernel_ranges.h"
 _Static_assert(KERNEL_RANGES == PV2_KERNEL_RANGES + 1 + 4, "kernel RAM ranges");
 /* Each segment of 16 modules may cut a range in two; with more, range_cut may have to give up the part behind a cut. */
 _Static_assert(PV2_RESIDENT_RANGE_CAP == PV2_LAYOUT_MAX_RANGES + PV2_KERNEL_RANGES +
@@ -90,32 +89,18 @@ void apply_game_conf(void) {
     }
 }
 #define PV2_KERNEL_PATCH_LO 0x8000df80u
-/* Is this one of the kernels surveyed (memoised)? Retail consoles have only two, whatever the version of their BIOS, and
- * changes of a ROM for a fast boot or the region (MiSTer) are not in them. */
+/* Is this one of the kernels surveyed (memoised)? */
 static uint32_t kernel_known(void) {
     static uint32_t known;   /* 2: no */
-    uint32_t h = 2166136261u;
     if (known) return known == 1u;
-    for (uint32_t a = 0xbfc10000u; a < 0xbfc18000u; ++a) h = (h ^ *(volatile const uint8_t *)(uintptr_t)a) * 16777619u;
+    const uint32_t h = kernel_hash();
     known = h == pv2_kernels[0] || h == pv2_kernels[1] ? 1u : 2u;
     if (known != 1u) hex_message("KERNEL RAM: UNKNOWN BIOS ", h);
     return known == 1u;
 }
 _Static_assert(sizeof pv2_kernels == 8, "two kernels");
-/* The BIOS has a state for each memory card, two bytes at one of two places: its _card_status(card) tells (lui, addu, lbu, jr).
- * The instruction that reads them for the resident (payload/v2_idle.S): lhu $a0; of a BIOS that has none move $a0,$zero. */
-uint32_t card_state(void) {
-    const uint32_t *w = (const uint32_t *)(uintptr_t)0x80005f00u;
-    for (; w < (const uint32_t *)(uintptr_t)0x80006100u; ++w)
-        if (w[0] == 0x3c020000u && w[2] >> 16 == 0x9042u && w[3] == 0x03e00008u) return w[2] ^ (0x9042u ^ 0x9404u) << 16;
-    return 0x00002021u;
-}
-/* Where the kernel notes if it acknowledges root counter 0's interrupt itself (payload/v2_irq.S): its ChangeClearRCnt, C(0Ah), starts
- * with lui $t7,1; addiu $t7. Else a word that nobody uses. */
-uint32_t *counter_flag(void) {
-    const uint32_t *w = *(const uint32_t *const *)(uintptr_t)(0x80000674u + 4u * 0x0au);
-    return (uint32_t *)(uintptr_t)(((uint32_t)(uintptr_t)w & 0x1fff0003u) || w[0] != 0x3c0f0001u ? 0x80000008u : 0x80010000u + (uint32_t)(int16_t)w[1]);
-}
+uint32_t card_state(void) { return find_card_state(); }
+uint32_t *counter_flag(void) { return (uint32_t *)(uintptr_t)find_counter_flag(); }
 /* Part of the index's key: the kernel ranges this BIOS gives, not the hash of its ROM, so a pack stays valid under
  * another BIOS with the same ranges (a MiSTer patches its ROM in place). 0: unknown BIOS, no kernel RAM. */
 uint32_t kernel_key(void) {

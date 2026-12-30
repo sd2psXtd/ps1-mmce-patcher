@@ -275,7 +275,6 @@ const char *share_fixup(const struct placement *p, uint32_t thunk) {
             if (mmce_fs_close_file(g.bus, g.slot, wfd, &result) || result) return "PACK CLOSE FAILED";
             if (open_blob("PV2P", PACK_OPEN, &fd)) return "PACK OPEN FAILED";
             g.pack_fd = fd;
-            message("SHARED TRAMPOLINES WRITTEN");
         }
     }
     return 0;

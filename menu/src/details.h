@@ -1,6 +1,7 @@
 #ifndef DETAILS_H
 #define DETAILS_H
-/* What an image tells about its game: ID, title and cover, read in small steps while the list stays in use. */
+/* What an image tells about its game: ID, title and cover, read in small steps while the list stays in
+ * use. */
 #include "mmce/mcfs.h"
 #include <stdint.h>
 typedef struct {

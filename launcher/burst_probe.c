@@ -56,13 +56,13 @@ out:
 /* A rate goes on the list with the clock mode that lost the fewest pieces, if that is no more than one of sixteen:
  * the payload copes with more, and one piece must not cost the best rate for the whole game. The first one found is
  * what the game will use, so it is tried longer; the others are a reserve. */
-uint32_t probe_burst(const sio_bus_t *bus, unsigned slot, uint8_t disc, uint32_t lba, uint16_t reload,
+uint32_t probe_burst(unsigned rate, const sio_bus_t *bus, unsigned slot, uint8_t disc, uint32_t lba, uint16_t reload,
                      const uint8_t *reference, uint8_t *sample, uint16_t ladder[BURST_LADDER]) {
     static const uint8_t modes[2][6] = {{0, 8, 12, 13, 14, 15}, {8, 0, 12, 13, 14, 15}};
     unsigned found = 0;
     for (unsigned i = 0; i < BURST_LADDER; ++i) ladder[i] = 0;
     if (!bus->set_baud || disc > 15u) return 0;   /* the payload keeps the handle in 4 bits */
-    for (unsigned rate = 0; rate < BURST_RATES && found < BURST_LADDER - 1u; ++rate) {
+    for (; rate < BURST_RATES && found < BURST_LADDER - 1u; ++rate) {
         const unsigned rounds = found ? 2u : ROUNDS;
         unsigned least = rounds * PIECES / 16u + 1u;
         for (unsigned mode = 0; mode < sizeof modes[0] && least; ++mode) {

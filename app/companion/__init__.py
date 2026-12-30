@@ -4,7 +4,10 @@ import pathlib
 import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
-try:                                    # packed together with this program (make app), or the SDK's checkout beside this repository
+
+# mmce_disc, the image tool of the SDK: packed together with this program (make app), or in the SDK's
+# checkout beside this repository.
+try:
     import mmce_disc
 except ImportError:
     sys.path.append(str(HERE.parents[2] / 'ps1-mmce/tools'))
@@ -12,8 +15,10 @@ except ImportError:
 
 
 def resource(name, *folders):
-    """Bytes of a file packed beside these modules (make app), or in one of these folders of the project; None without it."""
-    for p in (importlib.resources.files(__name__) / name, *(HERE.parents[1] / f / name for f in folders)):
+    """Bytes of a file packed beside these modules (make app), or in one of these folders of the project;
+    None without it."""
+    packed = importlib.resources.files(__name__) / name
+    for p in (packed, *(HERE.parents[1] / f / name for f in folders)):
         if p.is_file():
             return p.read_bytes()
     return None

@@ -17,6 +17,8 @@ First release with the game menu and the companion app.
 - Looks as you like it: eight sets of colours, backgrounds (moving shapes, stars, the cover of the game, your own pictures), two sizes
   of text and of covers.
 - Measures how fast the link to the card may be, and reads back what it writes.
+- *Prepare*: does the long first start of a game beforehand, for one game or for all.
+- *Link test* and a *Careful* link speed, for all games or for one, if a wireless receiver does not cope with the fast speeds.
 
 ### MMCE Companion (new)
 
@@ -25,7 +27,10 @@ First release with the game menu and the companion app.
 - Tells which games are known not to work.
 - On Windows it reaches all drives, shows a card by its name, and waits for virus scanners. Runs with or without Python.
 - Names with accents and umlauts, also in CUE sheets of any encoding.
-- Covers, titles, playlists, background pictures for the launcher; brings images of older versions up to date; installs the launcher.
+- Covers, titles, playlists, background pictures for the launcher; brings images of older versions up to date.
+- Prepares games for the console: their first start is as short as every other.
+- Installs the launcher and sees which version is on the card, to offer an update.
+- Installs boot cards (ps1-mmce-boot), so that the console starts the launcher without a boot disc or cartridge.
 
 ### Patcher
 
@@ -38,6 +43,7 @@ First release with the game menu and the companion app.
 - The sound of films is whole again: the CD controller lost bytes if the program had set the bus to its fastest (Need for Speed III), and
   the gaps that are left are fewer.
 - Consoles with both video clocks: the sound of films ran by the wrong one in 60 Hz games, and in some starts of 50 Hz games.
+- Films are not torn any more: the game sees its vertical blank before the patcher reads. Wipeout's intro also shows more pictures, 21 a second instead of 18.
 - Wipeout's menu music has no holes any more.
 - Music from the disc does not delay the picture any more: parts of the character screen of Street Fighter EX2 Plus flickered.
 - The picture of some films does not stand still any more (Breath of Fire III, Wipeout).

@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MMCE Companion</title>
+  <link rel="stylesheet" href="page.css">
+</head>
+<body>
+<header>
+  <div>
+    <h1>MMCE Companion</h1>
+    <nav role="tablist">
+      <button role="tab" data-tab="games" aria-selected="true">Games</button>
+      <button role="tab" data-tab="add" aria-selected="false">Add games</button>
+      <button role="tab" data-tab="setup" aria-selected="false">Card</button>
+    </nav>
+    <button id="card"><span>Choose the SD card</span><small></small></button>
+  </div>
+</header>
+
+<main>
+  <!-- the games on the card -->
+  <section id="games">
+    <div class="tools" hidden>
+      <input type="search" id="filter" placeholder="Search" aria-label="Search the games">
+      <span class="dim" id="total"></span>
+      <button id="update" hidden></button>
+      <button id="old" hidden></button>
+      <button id="prepare" hidden title="Otherwise the console does it at each game's first start"></button>
+      <button id="missing" hidden>Get missing covers</button>
+      <button id="again">Read again</button>
+    </div>
+    <div class="grid" id="grid"></div>
+    <div class="empty" id="nothing"></div>
+  </section>
+
+  <!-- discs on the computer -->
+  <section id="add" hidden>
+    <div class="tools">
+      <button id="from">Choose a folder with disc images</button>
+      <span class="dim" id="fromwhere"></span>
+    </div>
+    <div id="found" hidden>
+      <div class="tools">
+        <label style="display:flex;gap:9px;align-items:center">
+          <input type="checkbox" id="all"> <span id="allof">All new ones</span>
+        </label>
+        <input type="search" id="sift" placeholder="Search" aria-label="Search the disc images">
+        <span class="dim push" id="count"></span>
+      </div>
+      <div class="rows" id="sources"
+        style="max-height:max(300px,calc(100vh - 330px));overflow:auto"></div>
+      <div class="options">
+        <label>Folder on the card <input type="text" id="folder" value="PS1-Games"></label>
+        <label><input type="checkbox" id="own" checked> A folder for every game</label>
+        <label><input type="checkbox" id="covers"> Get covers from the internet</label>
+        <label><input type="checkbox" id="ready" checked> Prepare them for the console</label>
+        <button class="main push" id="make" disabled>Make images</button>
+      </div>
+      <p class="dim">The images on the computer stay as they are. Discs of one game get a playlist, so that
+        the console can change discs.</p>
+    </div>
+    <div class="empty" id="addhelp">
+      <h2>Make images for the card</h2>
+      <p>CUE with BIN files, ISO, single BIN files, zip archives with one of these and CHD (if chdman is
+        installed) become .mmcd images. SBI and LSD files beside them are taken along.</p>
+    </div>
+  </section>
+
+  <!-- the card itself -->
+  <section id="setup" hidden>
+    <div class="panel">
+      <h2>Launcher</h2>
+      <p id="launcher"></p>
+      <button class="main" id="install">Install the launcher</button>
+    </div>
+    <div class="panel">
+      <h2>Boot card</h2>
+      <p>Starts the launcher without a boot disc or cartridge: the memory card device shows the console a
+        memory card with a small program on it. Choose your console; the model is on its underside. If there
+        is an early and a late one, install both and try.</p>
+      <div class="field">
+        <select id="console" aria-label="Your console"></select>
+        <button id="boot-add" disabled>Install the boot card</button>
+      </div>
+      <ul id="bootcards"></ul>
+      <small>Then: device in memory card slot 1, turn on <em>Autoboot</em> in its PS1 settings and choose the
+        channel. Start the console with the lid open and open the memory card manager.</small>
+    </div>
+    <div class="panel" id="scenes">
+      <h2>Backgrounds for the launcher</h2>
+      <p>A picture fills the screen behind the lists. Choose it in the launcher: Settings, Background.</p>
+      <div class="scenes"></div>
+      <button id="scene-add">Add a picture</button><input type="file" accept="image/*" multiple hidden>
+      <small>Or drop pictures here.</small>
+    </div>
+    <div class="panel">
+      <h2>Covers from the internet</h2>
+      <p>Only the serial number of a game goes to this address, and only when you ask for covers. {serial}
+        stands for it, such as SLUS-00594.</p>
+      <div class="field">
+        <input type="text" id="address" aria-label="Address of the covers">
+        <button id="address-save">Save</button>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div id="work" hidden><div><div class="list"></div></div></div>
+<div id="said" role="status" hidden></div>
+
+<!-- the folder chooser -->
+<dialog id="pick">
+  <h2></h2>
+  <div class="places"></div>
+  <div class="field"><input type="text" aria-label="Path"><button>Go</button></div>
+  <div class="folders"></div>
+  <div class="foot">
+    <button data-close>Cancel</button><button class="main" id="take">Use this folder</button>
+  </div>
+</dialog>
+
+<!-- one game -->
+<dialog id="detail">
+  <h2></h2>
+  <div class="detail">
+    <div>
+      <div class="art"></div>
+      <div class="stack">
+        <button id="find">Find a cover online</button>
+        <button id="choose">Choose a picture</button>
+        <input type="file" accept="image/*" hidden>
+        <small>Or drop a picture on the cover.</small>
+      </div>
+    </div>
+    <div>
+      <label for="name">Title</label>
+      <div class="field">
+        <input type="text" id="name" maxlength="110"><button id="name-save">Save</button>
+      </div>
+      <div id="facts"></div>
+      <ul></ul>
+      <button id="list" hidden>Make the playlist</button>
+    </div>
+  </div>
+  <div class="foot"><button data-close>Close</button></div>
+</dialog>
+
+<script type="module" src="main.js"></script>
+</body>
+</html>

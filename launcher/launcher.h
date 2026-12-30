@@ -51,8 +51,8 @@ void placement_hex(const char *s, unsigned v);   /* serial only */
 /* ---- the running session (main.c) ---- */
 struct file { const sio_bus_t *bus; unsigned slot; uint8_t fd; };
 struct session {
-    int disc_mode; unsigned slot; uint8_t fd; uint32_t stride, offset, baud, length, pack_fd;
-    /* Disc mode only: the data track's own file (0xff: none). With a module pack the residents read the game's data
+    unsigned slot; uint8_t fd; uint32_t baud, pack_fd;
+    /* The data track's own file (0xff: none). With a module pack the residents read the game's data
      * through it, so they need only the file read path, which the pack needs anyway. */
     uint8_t data_fd; uint32_t data_stride, data_offset;
     const sio_bus_t *bus;
@@ -83,9 +83,7 @@ struct disc_about {
     uint8_t track_type[99];                   /* 0: audio */
     uint16_t subq;                            /* subchannel Q overrides on the device (0: none) */
 };
-/* The region of the console's ROM, where the games read it too. Sony's check for modified consoles does nothing on a
- * European one; on others the launcher makes it take that way (launcher/patch.c). */
-static inline uint32_t european(void) { return *(const volatile uint8_t *)0xbfc7ff52u == 'E'; }
+#include "console_facts.h"
 uint32_t boot_region(const char *boot);        /* patch.c */
 /* A playlist: the resident changes the disc when the lid was opened and closed (payload/mmce_pipe.c). Every disc
  * has its own modules and pack. The program that runs may be of any of them, so the resident of the boot EXE must lie at the
@@ -100,6 +98,8 @@ extern struct disc_set discs;
 extern uint32_t disc_number;
 static inline int several_discs(void) { return (discs.usable & (discs.usable - 1u)) != 0; }
 extern int launched_by_suite;
+extern int preparing;                         /* only fill the pack (PV2_REQUEST_PREPARE) */
+_Noreturn void back_to_host(const char *why);
 /* Boot re-read buffer; also the shared trampoline words, each at its own time. */
 /* 4 KB in the detection workspace: a program ends below it, and it is only used while none is analysed. */
 #define reread (*(uint8_t (*)[4096])(uintptr_t)0x801f8000u)

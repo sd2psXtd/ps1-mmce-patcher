@@ -2,12 +2,14 @@
 #define STR_H
 #include <stdint.h>
 unsigned str_len(const char *s);
-unsigned str_put(char *to, unsigned at, unsigned room, const char *s);    /* appends; returns the new end, always terminated */
-unsigned str_number(char *to, unsigned at, unsigned room, unsigned value);
+/* appends; returns the new end, always terminated */
+unsigned str_put(char *to, unsigned end, unsigned room, const char *s);
+unsigned str_number(char *to, unsigned end, unsigned room, unsigned value);
 int str_same(const char *a, const char *b);                              /* without regard to case (ASCII) */
 unsigned lower(unsigned c);
 int has_suffix(const char *name, const char *suffix);                    /* the suffix in lower case */
-void latin1(char *to, unsigned room, const char *utf8, unsigned length); /* what the fonts have; '?' for the rest */
+/* what the fonts have; '?' for the rest */
+void latin1(char *to, unsigned room, const char *utf8, unsigned length);
 void copy(void *to, const void *from, unsigned bytes);
 void clear(void *to, unsigned bytes);
 uint32_t checksum(const void *data, unsigned bytes);

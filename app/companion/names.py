@@ -2,12 +2,14 @@
 import re
 
 DISC = re.compile(r' ?\((?:disc|disk|cd) (\d+)[^)]*\)', re.I)
-REGIONS = (('usa', 'USA'), ('europe', 'Europe'), ('japan', 'Japan'), ('france', 'Europe'), ('germany', 'Europe'),
-           ('spain', 'Europe'), ('italy', 'Europe'), ('austral', 'Europe'), ('uk', 'Europe'))
+REGIONS = (('usa', 'USA'), ('europe', 'Europe'), ('japan', 'Japan'), ('france', 'Europe'),
+           ('germany', 'Europe'), ('spain', 'Europe'), ('italy', 'Europe'), ('austral', 'Europe'),
+           ('uk', 'Europe'))
 BAD = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 
 
 def disc_number(stem):
+    """1 to 16 from "(Disc 2)", "(CD 2)" ..., else 0."""
     m = DISC.search(stem)
     return int(m[1]) if m and 1 <= int(m[1]) <= 16 else 0
 
@@ -18,11 +20,13 @@ def game_name(stem):
 
 
 def title(stem):
+    """The name without the remarks in brackets at its end."""
     m = re.search(r' [(\[]', stem)
     return stem[:m.start()] if m and m.start() else stem
 
 
 def region(stem):
+    """USA, Europe or Japan from a remark in brackets, else ''."""
     for remark in re.findall(r' [(\[]([^)\]]*)', stem):
         for start, name in REGIONS:
             if remark.lower().startswith(start):

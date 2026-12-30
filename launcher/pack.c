@@ -342,7 +342,7 @@ static void find_modules(struct extent boot) {
 #define INDEX_STATE(X) \
     X(module_count) X(modules) X(redirect) X(entry_module) X(VALUES) X(module_seg) \
     X(pack_warnings) X(boot_room) X(boot_zeros) X(shared_count) X(shared) X(share_kfree_known) X(share_kfree_count) X(share_kfree) X(boot_places) X(kernel_moved)
-static struct pv2_pack_index { uint32_t magic, build, disc_mode, boot_lba, dir_hash[2], kernel_key, sum[2]; } pack_index;   /* sum: of the state behind it */
+static struct pv2_pack_index { uint32_t magic, build, console, boot_lba, dir_hash[2], kernel_key, sum[2]; } pack_index;   /* sum: of the state behind it */
 #define PART(x) {&x, sizeof x},
 static const struct { void *at; uint32_t bytes; } index_part[] = {INDEX_STATE(PART)};
 #undef PART
@@ -394,7 +394,7 @@ static void wput32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)
 static void index_key(uint32_t boot_lba) {
     pack_index.magic = 0x49415650u;   /* the launcher build is part of the key */
     pack_index.build = launcher_build_id();
-    pack_index.disc_mode = (uint32_t)g.disc_mode | (g.data_fd != 0xff ? 2u : 0u) | (g.burst ? 4u : 0u) | (g.overlay ? 8u : 0u) |
+    pack_index.console = (g.data_fd != 0xff ? 2u : 0u) | (g.burst ? 4u : 0u) | (g.overlay ? 8u : 0u) |
                           (several_discs() ? 16u : 0u) | (discs.subq ? 32u : 0u) | (g.sound_map ? 64u : 0u) | (g.music ? 128u : 0u) | discs.tracks << 8 | european() << 18 |
                           (g.sector_lines != LINES_USUAL ? (g.sector_lines & 0xffffu) == (LINES_USUAL & 0xffffu) ? 1u << 16 : 2u << 16 : 0u);
     pack_index.boot_lba = boot_lba; pack_index.dir_hash[0] = dir_hash[0]; pack_index.dir_hash[1] = dir_hash[1];
@@ -468,7 +468,6 @@ static uint32_t make_record(struct pv2_target *t, struct pv2_redirect_entry *e, 
     wput32(entry, 0x08000000u | ((t->starter_at >> 2) & 0x03ffffffu)); wput32(entry + 4u, 0);   /* j starter; nop */
     e->flags |= MODULE_ENTRY;
     if (t->back && (t->called || apart(module_text[t->index], boot_text))) e->flags |= MODULE_BACK;
-    message(t->back ? "MODULE MAY RETURN, BY THE STARTER" : "MODULE ENTRY LEADS TO THE STARTER");
     return at;
 }
 
@@ -765,7 +764,6 @@ static void find_sums(struct packing *k, uint32_t *room) {
     const uint32_t *header = (const uint32_t *)(const void *)k->buf;
     const int whole = !k->packed && !(k->bytes & 2047u);   /* the text ends with the file */
     if (g.overlay && whole && !k->boot && room) k->elsewhere = sum_elsewhere(k->e->lba, k->buf, &k->hole, k->sectors, room, &k->was);
-    if (k->elsewhere) message("PROGRAM WITH A SUM KEPT ELSEWHERE");
     k->summed = raw_count && k->bytes > 4u && le32(text_word(k, 4)) == text_sum(k->buf, &k->hole, k->bytes);
     if (whole && header[HEADER_CRC / 4u]) {
         crc_begin(0);
@@ -774,7 +772,6 @@ static void find_sums(struct packing *k, uint32_t *room) {
     if (raw_count && k->bytes > CRC16_TRAILER && le32(text_word(k, 12)) == 0x46435243u && le32(text_word(k, 4)) == text_crc(k->buf, &k->hole, k->bytes, 1)) {
         k->crc16 = CRC16; k->crc = 1;
     }
-    if (k->crc) message("PROGRAM WITH A CRC");
 }
 /* The sums again, now that the program is patched. */
 static void renew_sums(struct packing *k) {
@@ -1086,7 +1083,6 @@ void keep_boot_image(uint32_t at) {
     }
     pack_put(fd, PV2_PACK_BOOT, &boot_image, sizeof boot_image);
     close_pack(fd);
-    hex_message("BOOT RESIDENT KEPT, BYTES ", bytes);
 }
 void start_pack(uint32_t guard) {
     refresh_values();

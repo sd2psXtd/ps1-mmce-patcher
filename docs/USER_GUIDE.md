@@ -25,7 +25,12 @@ The card can be in either slot. The other slot is free for an ordinary memory ca
    exception: covers, see below).
 2. Choose the SD card. An SD card that stays in the memory card device can be used through the device's USB mass storage mode.
 3. *Card* → *Install the launcher* writes `BOOT.EXE` into the top folder. Boot discs and boot cartridges for these cards
-   start that file. A program that was there stays as `BOOT-OLD.EXE`.
+   start that file. A program that was there stays as `BOOT-OLD.EXE`. The app sees which version of the launcher is on the
+   card and offers an update when it comes with a newer one.
+4. Without a boot disc or cartridge: *Card* → *Boot card*, choose your console, *Install the boot card*. This is a memory card
+   image with [FreePSXBoot](https://github.com/brad-lin/FreePSXBoot) that starts `BOOT.EXE`; it becomes a new channel of the
+   device's boot card, and boot cards that are there stay. Then put the device into slot 1, turn on *Autoboot* in its PS1
+   settings, choose the channel, start the console with the lid open and open the memory card manager.
 
 Instead of installing it you can put `mmce-launcher.exe` anywhere on the card and start it from the MMCE Suite. The Suite
 can also start a `.mmcd` or `.m3u` file by itself.
@@ -58,6 +63,11 @@ time after the start.
 **Images of an older version** may lack the list of programs. The app finds them and adds it: *Games* → *Bring older images up
 to date*. For **The Legend of Dragoon**, refresh all four discs even if an earlier app already listed their programs. The updated app recognises images missing the unpacked game.
 
+**Prepare them for the console** (beside *Make images*, and *Prepare N games for your console* on the *Games* page) lets the app do
+what the console otherwise does at a game's first start; see [Starting a game](#starting-a-game). It takes about a second for most games. The app has to
+know your console for that: start the launcher on it once with this card, it leaves a note there. The launcher on the card and the app
+must be of the same version.
+
 **Covers** are optional: *Get missing covers*, or drop a picture on a game. For this the serial number of a game
 (`SLUS-00594`) goes to the address in *Card* → *Covers from the internet*, and only when you ask for it.
 
@@ -71,7 +81,7 @@ to date*. For **The Legend of Dragoon**, refresh all four discs even if an earli
 | L2, R2 | the letter before, the next letter |
 | Cross | start, open |
 | Square | favourite; in *Folders*: put in the disc queue |
-| Triangle | menu |
+| Triangle | menu: start, favourite, [link speed](#a-controller-that-loses-its-way), [prepare](#preparing-games), show in its folder |
 | Circle | back |
 | START | the last game; in *Folders*: start the disc queue |
 | SELECT | in *Folders*: empty the disc queue |
@@ -92,6 +102,9 @@ The list is there at once after the start; a search in the background finds what
 | Debug | Off: a game's start shows a bar; On: everything the patcher does, as text |
 | Video | NTSC or PAL for the menu; games choose for themselves |
 | Games card | the slot of the card with the games |
+| Link speed | Automatic, or [Careful](#a-controller-that-loses-its-way) for all games |
+| Link test | how fast the card can be read, and whether the controllers keep up |
+| Prepare games | [makes the first start of games short](#preparing-games) |
 | Search for games again | reads the whole card anew |
 
 Beside the slot is the speed of the link that the menu measured: about 850 kHz with a
@@ -129,7 +142,29 @@ run as it should.
 - With Debug on, a line in the summary such as `NO ROOM FOR ...` means that the game runs without that part. See
   [Troubleshooting](TROUBLESHOOTING.md).
 
-**Speed.** The patcher measures the bus at each start. With a wireless adapter in the controller port, a card can deliver up to
+### Preparing games
+
+The long first start can be done beforehand, for one game (Triangle, *Prepare*) or for many (*Settings*, *Prepare games*: all, or the
+favourites). The console does one after the other, 10 to 30 seconds for most, and starts the launcher again in between; hold a button when the list
+appears to stop it.
+Games that are ready already are left out. At the end the launcher says which games cannot be prepared, and why. If the console is switched off
+meanwhile, the launcher asks at its next start whether to go on.
+
+For this the launcher has to be the card's `BOOT.EXE`. The companion app does the same in a fraction of the time.
+
+### A controller that loses its way
+
+Controllers and memory cards share their lines. Some receivers of wireless controllers do not cope with the fast speeds of the card: the
+controller disconnects, or vibrates again and again, while a game loads. *Settings*, *Link test* reads a game at each speed that works, asks the
+controllers in between, and counts the answers that are missing. If they are missing at the fast speeds only, choose *Link speed*: *Careful*,
+in the settings for all games or in the menu (Triangle) of one. Reading is then at most 490 KiB/s, still more than the 300 of a
+disc drive.
+
+![The link test](images/link-test.png)
+
+### Speed
+
+The patcher measures the bus at each start. With a wireless adapter in the controller port, a card can deliver up to
 about 1270 KiB/s, with a wired controller about 750, because it shares the lines and makes them slower. A disc drive has 300.
 Games get less than that, for they work in between. If a controller is plugged in during a game, the rate goes down by itself.
 
@@ -153,7 +188,7 @@ console's lid, wait a second, close it.** That puts in the next disc, and after 
 
 ## What is written to the SD card
 
-- `MMCE-LAUNCHER/`: the list of games, settings, background pictures, saves you kept as files,
+- `MMCE-LAUNCHER/`: the list of games, settings, a note about the console, background pictures, saves you kept as files,
 - `PV2PAYLD.BIN` in the top folder: part of the patcher; it is replaced when it does not fit the launcher,
 - playlists beside games on several discs,
 - in each image: what the patcher found and the patched sectors. The game's own sectors are never changed.

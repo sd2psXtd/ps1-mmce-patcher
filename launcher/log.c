@@ -38,6 +38,7 @@ void placement_hex(const char *s, unsigned v) {
 #endif
 
 _Noreturn void die(const char *s) {
+    if (preparing) back_to_host(s);
     if (BAR) { screen_bar.look.color = 0; screen_init(); }
     message("STOPPED - NO PATCH APPLIED / NOT STARTED");
     message(s);   /* reason last, so it stays visible after scrolling */

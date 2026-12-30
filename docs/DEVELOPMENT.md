@@ -5,8 +5,8 @@
 | Path | Content |
 |---|---|
 | `menu/` | the game menu, *MMCE Launcher*: a PS-X EXE in C with the patcher inside |
-| `app/` | the companion app: Python, standard library only; `companion/page.*` is its page |
-| `launcher/` | the patcher's start program (`loader.bin`, linked at 0x801c0000): mounts the image, analyses, places, patches, starts. Not the menu, in spite of its name |
+| `app/` | the companion app: Python, standard library only; `companion/page/` is its page, `companion/page/prepare/` a model of the console that runs `loader-pc.bin` |
+| `launcher/` | the patcher's start program (`loader.bin`, linked at 0x801c0000): mounts the image, analyses, places, patches, starts. Not the menu, in spite of its name. `launcher/build.py` links the same sources once more, without what is hardware, as `loader-pc.bin` for the companion app |
 | `payload/` | the resident, the code that stays in RAM beside the game: replacement of libcd (`payload/libcd/`), transport to the card, streams, VBlank interrupt. Each replacement declares the libcd name it serves with `PV2_STUB(Name, symbol)`; `payload/build.py` makes the hook table from that |
 | `payload/shared_config.h` | every structure that the launcher writes into the resident |
 | `payload/tick_debug.h` | what test builds measure and report (`PV2_PAYLOAD_DEFINES`), nothing in a release |
@@ -34,6 +34,7 @@ Checked out beside this one; the folder of this one may have any name.
 |---|---|
 | [ps1-mmce](https://github.com/sd2psXtd/ps1-mmce) 1.1.0 or newer | client library for MMCE, the disc commands, `tools/mmce_disc.py` |
 | [ps1-exe-loader](https://github.com/sd2psXtd/ps1-exe-loader) 1.x | starts programs from the menu; CMake toolchain file |
+| [ps1-mmce-boot](https://github.com/sd2psXtd/ps1-mmce-boot) 1.x, built (`build/images`) | the boot cards in the companion app; without it the app has none, and `make dist` stops |
 | `pcsx-redux` (optional) | tests in the emulator. Needs its MMCE card device |
 
 The disc commands of ps1-mmce are **experimental**: commands and the `.mmcd` format may change in a 1.x release, and the
@@ -63,6 +64,7 @@ patcher fits into its place with little more than 1 KB to spare, LLVM 19 makes i
 
 - `make test`: sanitizers are on. Some tests cut functions out of the sources with `sed` and run them against a model of the drive, the
   card or a program; `test.sh` says which.
+- `test-app` runs the patcher on a made-up disc too if Node.js is there.
 - The test of the disc commands needs `pcsx-redux` and is left out without it.
 - **With your own games** (none is part of this project): `PV2_TEST_EXE`, `PV2_PROFILE_DIR`, `PV2_CORPUS`, see `test.sh`.
   `tools/corpus_db.py` makes a database of all programs of a disc collection. After a change of the analysis compare all of them with the version
