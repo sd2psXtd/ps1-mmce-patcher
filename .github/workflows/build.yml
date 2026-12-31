@@ -9,7 +9,7 @@ env:
   # Tags of the projects it is built with (public repositories, checked out without credentials).
   PS1_MMCE_REF: v1.1.0
   PS1_EXE_LOADER_REF: v1.0.0
-  PS1_MMCE_BOOT_REF: v1.0.0       # its release has the boot cards for the companion app
+  PS1_MMCE_BOOT_REF: v1.0.0       # the boot cards for the companion app are built from it
 
 permissions:
   contents: read
@@ -31,12 +31,15 @@ jobs:
           repository: sd2psXtd/ps1-exe-loader
           ref: ${{ env.PS1_EXE_LOADER_REF }}
           path: ps1-exe-loader
+      - uses: actions/checkout@v4
+        with:
+          repository: sd2psXtd/ps1-mmce-boot
+          ref: ${{ env.PS1_MMCE_BOOT_REF }}
+          path: ps1-mmce-boot
       - name: Boot cards for the companion app
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download "$PS1_MMCE_BOOT_REF" --repo sd2psXtd/ps1-mmce-boot --pattern '*.zip' --output boot.zip
-          mkdir -p ps1-mmce-boot/build && unzip -q boot.zip -d ps1-mmce-boot/build
+          docker build -q -t ps1-mmce-boot-builder ps1-mmce-boot
+          docker run --rm -v "$GITHUB_WORKSPACE:/work" ps1-mmce-boot-builder
       - name: A tag must fit the version
         if: startsWith(github.ref, 'refs/tags/v')
         run: test "$GITHUB_REF_NAME" = "v$(cat ps1-mmce-patcher/VERSION)"

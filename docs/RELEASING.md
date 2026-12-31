@@ -7,7 +7,7 @@ Each needs the one before:
 1. **Card firmware** (sd2psXtd) with the disc commands. Put its version into [the user guide](USER_GUIDE.md#the-card).
 2. **ps1-mmce**, tag `v1.1.0` or newer.
 3. **This project.** `PS1_MMCE_REF` and `PS1_EXE_LOADER_REF` in `.github/workflows/build.yml` name the tags it is built with.
-   The boot cards in the companion app come from the release `PS1_MMCE_BOOT_REF` of ps1-mmce-boot.
+   The boot cards in the companion app are built from the tag `PS1_MMCE_BOOT_REF` of ps1-mmce-boot.
 4. **MMCE Suite**: `PATCHER_REF` there names the tag of this project. The Suite embeds `loader.bin` and `PV2PAYLD.BIN`.
 
 ## Checklist
