@@ -55,6 +55,13 @@ jobs:
           path: ps1-mmce-boot/build/images
       - uses: actions/upload-artifact@v4
         with:
+          name: preparing       # what the app prepares games with
+          path: |
+            ps1-mmce-patcher/launcher/build/loader-pc.bin
+            ps1-mmce-patcher/launcher/build/loader-pc.json
+            ps1-mmce-patcher/launcher/build/PV2PAYLD.BIN
+      - uses: actions/upload-artifact@v4
+        with:
           name: maps
           path: |
             ps1-mmce-patcher/launcher/build/loader.map
@@ -67,7 +74,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-14, name: mmce-companion-macos }
+          - { os: macos-15, name: mmce-companion-macos }
           - { os: ubuntu-22.04, name: mmce-companion-linux }
           - { os: windows-2022, name: mmce-companion-windows.exe }
     runs-on: ${{ matrix.os }}
@@ -95,6 +102,10 @@ jobs:
         with:
           name: boot-cards
           path: ps1-mmce-boot/build/images
+      - uses: actions/download-artifact@v4
+        with:
+          name: preparing
+          path: ps1-mmce-patcher/launcher/build
       - run: python app/tests/app_test.py ../dist/mmce-companion.pyz
       - run: python -m pip install pyinstaller==6.*
       - run: python tools/mkapp.py out --standalone --sdk ../ps1-mmce --launcher ../dist/mmce-launcher.exe
