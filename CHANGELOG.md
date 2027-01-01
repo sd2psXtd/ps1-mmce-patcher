@@ -3,7 +3,7 @@
 Versions follow [Semantic Versioning](https://semver.org/). Until 1.0.0 the interface for programs that embed the patcher
 (`launcher/pv2_request.h`) may change.
 
-## 0.9.0 (unreleased)
+## 0.9.0-beta.6 (2027-01-01)
 
 First release with the game menu and the companion app.
 

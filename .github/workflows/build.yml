@@ -213,7 +213,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir out && cp files/dist/* files/mmce-companion-*/* out/
-          (cd out && rm SHA256SUMS && sha256sum * > SHA256SUMS)
-          awk '/^## /{n++} n==1' CHANGELOG.md > notes.md
-          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "MMCE Game Patcher ${GITHUB_REF_NAME#v}" --notes-file notes.md out/*
+          kind=
+          case "$GITHUB_REF_NAME" in *-*) kind=--prerelease ;; esac
+          tools/release_files.sh files out
+          gh release create "$GITHUB_REF_NAME" --draft $kind --verify-tag --title "MMCE Game Patcher ${GITHUB_REF_NAME#v}" --notes-file notes.md out/*

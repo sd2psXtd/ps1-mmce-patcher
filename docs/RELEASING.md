@@ -23,7 +23,7 @@ Each needs the one before:
 5. [Compatibility](COMPATIBILITY.md): version, figures, games; the serial numbers in `app/companion/compatibility.json` belong to it.
 6. Look through `git status` and the changes for game data, names, paths and addresses of your own machine.
 7. Tag `vVERSION` and push it. The workflow builds everything again, makes the app for macOS, Windows and Linux, and creates a **draft** release with all
-   files.
+   files (`tools/release_files.sh`), a pre-release if the version has a `-`.
 8. Try the files of the draft: the app on each system, the launcher from a freshly prepared card. Then publish it.
 
 ## Files of a release
@@ -33,7 +33,8 @@ Each needs the one before:
 | `mmce-game-patcher-VERSION.zip` | launcher, app for Python, short instructions, licences |
 | `mmce-launcher.exe` | the game menu; becomes `BOOT.EXE` on the card |
 | `mmce-companion.pyz` | the app, for Python 3.9 or newer |
-| `sd2psXtd Companion` desktop packages | Tauri app as a macOS DMG, Windows installer, or Linux Debian package |
+| `sd2psXtd-Companion-VERSION-windows-setup.exe`, `-macos.dmg`, `-linux.deb` | the companion app, with the launcher and the boot cards inside |
+| `mmce-sd-card-VERSION.zip` | for the top folder of the SD card: the launcher as `BOOT.EXE`, the boot cards |
 | `mmce-companion-macos`, `-linux`, `-windows.exe` | legacy standalone companion builds |
 | `mmce-game-patcher-core-VERSION.zip` | `loader.bin`, `PV2PAYLD.BIN`, `pv2_request.h`, for programs that embed the patcher |
 | `SHA256SUMS` | |
