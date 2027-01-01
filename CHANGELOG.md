@@ -23,7 +23,7 @@ First release with the game menu and the companion app.
 
 ### sd2psXtd Companion (new)
 
-- A desktop app for macOS, Windows and Linux that needs no Python. The Python app stays for The Legend of Dragoon and other systems.
+- A desktop app for macOS, Windows and Linux that needs no Python. The Python app stays for other systems.
 - Sends a program to a PlayStation over DevLink.
 - Makes `.mmcd` images from CUE/BIN, BIN, ISO, zip and CHD, with the `.sbi` or `.lsd` file beside them; warns if a disc looks as if
   that file is missing.
