@@ -98,6 +98,10 @@ uint32_t pv2_payload_needed(const struct pv2_payload *p, const uint16_t *names, 
 int pv2_payload_place(const struct pv2_payload *p, const uint8_t needed[PV2_MAX_CHUNKS],
                       struct pv2_range *ranges, uint32_t range_count, const struct pv2_range *home, uint32_t extra_size,
                       uint32_t addr[PV2_MAX_CHUNKS], uint32_t *extra_addr);
+/* Same constraints, with a choice between filling the smallest or largest suitable range first. */
+int pv2_payload_place_fit(const struct pv2_payload *p, const uint8_t needed[PV2_MAX_CHUNKS],
+                          struct pv2_range *ranges, uint32_t range_count, const struct pv2_range *home, uint32_t extra_size,
+                          uint32_t addr[PV2_MAX_CHUNKS], uint32_t *extra_addr, int spread);
 
 /* In needed[]: the chunk is something of the program itself, at addr[]. */
 #define PV2_CHUNK_NOT_OURS 2u

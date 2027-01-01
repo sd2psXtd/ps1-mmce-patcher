@@ -21,7 +21,7 @@ int pv2_crt0_analyse(const pv2_image *im, uint32_t entry, struct pv2_crt0 *out);
  * about the stack's top, so the caller passes hi_end = $sp - 0x180. */
 uint32_t pv2_high_refs(const uint8_t *text, uint32_t size, uint32_t lo, uint32_t hi_end);
 
-#define PV2_STACK_WINDOW_BASE 0x801f0c00u   /* behind the launcher (launcher/pv2_request.h) */
+#define PV2_STACK_WINDOW_BASE 0x801f0c00u   /* a module can stage this range while the launcher is still there */
 #define PV2_STACK_WINDOW_STAGE 0x8000u
 
 enum pv2_stack_window_status {

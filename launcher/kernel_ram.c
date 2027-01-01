@@ -119,6 +119,7 @@ void remove_cd_driver(void) {
 }
 void kernel_ranges(const struct pv2_target *t, const struct pv2_image_facts *f) {
     kernel_free_count = 0;
+    if (!t->module) kernel_bytes = 0;
     if (!kernel_known()) return;
     if (!f->removes_cd_driver && !part_of_boot(t, f)) { message("KERNEL RAM: GAME KEEPS BIOS CD DRIVER"); return; }
     for (uint32_t i = 0; i < PV2_KERNEL_RANGES; ++i) {
@@ -168,9 +169,11 @@ void kernel_ranges(const struct pv2_target *t, const struct pv2_image_facts *f) 
     /* The ranges are free only without the BIOS CD driver. The game removes it in libcd's CdInit, which is replaced:
      * so it is removed now, before any of the resident lands on its interrupt handler and buffers. */
     if (t->module) { hex_message("MODULE KERNEL RAM, BYTES ", total); return; }
-    if (total) remove_cd_driver();
-    hex_message("KERNEL RAM RECLAIMED, BYTES ", total);
     kernel_bytes = total;
+}
+void claim_kernel_ram(void) {
+    if (kernel_bytes) remove_cd_driver();
+    hex_message("KERNEL RAM RECLAIMED, BYTES ", kernel_bytes);
 }
 /* As it was before the boot EXE was patched (a playlist: that happens once for every disc). */
 void clear_kernel_ram(void) {

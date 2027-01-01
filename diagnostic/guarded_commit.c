@@ -29,7 +29,7 @@ enum p2_commit_result p2_guarded_commit(const patch_image *image,
     uint32_t prior_state;
     patch_result validation;
 
-    if (!image || image->hole || !plan || !record || !ops || !ops->irq_save_disable ||
+    if (!image || image->hole || !plan || !ops || !ops->irq_save_disable ||
         !ops->irq_restore || !ops->read_word ||
         !ops->flush_instruction_cache || !ops->fatal)
         return P2_COMMIT_BAD_ARGUMENT;
@@ -76,7 +76,7 @@ enum p2_commit_result p2_guarded_commit(const patch_image *image,
     }
     if (ops->flush_instruction_cache(ops->context) != 0)
         return fatal_result(ops, P2_COMMIT_CACHE_FLUSH_FAILED);
-    if (patch_plan_record(image, plan, record) != PATCH_OK)
+    if (record && patch_plan_record(image, plan, record) != PATCH_OK)
         return fatal_result(ops, P2_COMMIT_VERIFY_FAILED);
     ops->irq_restore(ops->context, prior_state);
     return P2_COMMIT_OK;

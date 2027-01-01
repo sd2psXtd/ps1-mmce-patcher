@@ -24,7 +24,10 @@ struct pv2_layout_func {
     uint8_t hooked, live;  /* hooked: implemented by the adapter; DRIVER: only if live code calls it */
     uint8_t keep, taken;   /* keep: stream library kept in place; taken: the game uses its place (see .c) */
 };
-struct pv2_layout_ref { uint32_t pc, to; int16_t src, dst; uint8_t kind, deferred; };
+/* The function indices are -1 or below PV2_LAYOUT_MAX_FUNCS. Keep references compact so the
+ * layout workspace and the checked patch plan both fit in high RAM. */
+struct pv2_layout_ref { uint32_t pc, to; int32_t src : 9, dst : 9; uint32_t kind : 3, deferred : 2; };
+_Static_assert(PV2_LAYOUT_MAX_FUNCS <= 256 && sizeof(struct pv2_layout_ref) == 12, "layout reference");
 /* A J/JAL to a hooked function: word index in the 2 MB of KSEG0, name. */
 /* data: perhaps no call (words around it that are no instruction): a number that looks like one. */
 struct pv2_layout_call { uint32_t word : 19, data : 1, name : 12; };

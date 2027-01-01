@@ -69,6 +69,7 @@ const char *share_module(struct pv2_target *t, const struct pv2_image_facts *f, 
     }
     for (uint32_t e = 0; e < hooks->entry_count; ++e)
         rn = range_cut(r, rn, CAP, hooks->entries[e], hooks->entries[e] + 8u);
+    if (t->halt_at) rn = range_cut(r, rn, CAP, t->halt_at, t->halt_at + HALT_BYTES);
     for (uint32_t i = 0; i < rn && !block; ++i)
         if (r[i].end - r[i].start >= bytes) block = r[i].start;
     if (!block) return "SHARED: NO ROOM FOR TRAMPOLINES";
@@ -92,10 +93,19 @@ const char *share_module(struct pv2_target *t, const struct pv2_image_facts *f, 
         e->address = idle->hook; e->expected = *(const uint32_t *)(uintptr_t)at_target(t, idle->hook);
         e->replacement = block + SHARE_SLOT * n; e->origin = 0; e->dependencies = 1; e->kind = PATCH_JAL;
     }
+    if (f->heap_at && bound_word(t, f->heap_at, 0x3484e000u)) return SHARE_FAILED;
+    if (t->halt_at && bound_pair(t, t->halt_at, 0x1000ffffu, 0)) return SHARE_FAILED;
+    for (uint32_t e = 0; e < hooks->entry_count; ++e) {
+        const uint32_t k = share_slot(s, hooks->entry_names[e]), a = hooks->entries[e];
+        if (bound_pair(t, a, k == NO_SLOT ? 0x03e00008u : 0x08000000u | (((block + SHARE_SLOT * k) >> 2) & 0x03ffffffu),
+                       k == NO_SLOT ? 0x00001021u : 0)) return SHARE_FAILED;
+    }
+    if (movie_library(t, block + code, 0)) return SHARE_FAILED;
     patch_result pr = patch_plan_validate(&words, &plan, 0);
     if (pr != PATCH_OK) { hex_message("SHARED PLAN REJECTED ", pr); return "SHARED: BAD PLAN"; }
     for (uint32_t i = 0; i < plan.count; ++i)
-        if (plan.entries[i].address + 8u > block && plan.entries[i].address < block + bytes)
+        if (plan.entries[i].address + (plan.entries[i].kind == PATCH_BOUND_WORD ? 4u : 8u) > block &&
+            plan.entries[i].address < block + bytes)
             return "SHARED: BAD CALL SITE";
     for (uint32_t k = 0; k < n; ++k) {
         uint32_t a = block + SHARE_SLOT * k;
@@ -104,14 +114,6 @@ const char *share_module(struct pv2_target *t, const struct pv2_image_facts *f, 
     }
     if (idle) { tput32(t, block + SHARE_SLOT * n, 0x03e00008u); tput32(t, block + SHARE_SLOT * n + 4u, 0x8fa20010u); }
     for (uint32_t i = 0; i < plan.count; ++i) tput32(t, plan.entries[i].address, patch_plan_word(&plan.entries[i]));
-    /* original libcd entries (indirect callers, overlays): to the trampolines; what nobody
-     * here calls has none and does nothing */
-    for (uint32_t e = 0; e < hooks->entry_count; ++e) {
-        uint32_t k = share_slot(s, hooks->entry_names[e]), a = hooks->entries[e];
-        tput32(t, a, k == NO_SLOT ? 0x03e00008u : 0x08000000u | (((block + SHARE_SLOT * k) >> 2) & 0x03ffffffu));
-        tput32(t, a + 4u, k == NO_SLOT ? 0x00001021u : 0);
-    }
-    movie_library(t, block + code, 0);   /* the buffer has no place yet */
     t->shared = 1;
     hex_message("MODULE USES THE BOOT RESIDENT, CALLS ", layout->call_count);
     return 0;

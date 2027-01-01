@@ -19,16 +19,20 @@ static int place(const struct pv2_resident_request *r, const struct room *room, 
     const int mode = (r->mode & ~PV2_OPTIONAL) | result->parts | result->load_exec | (result->use_idle ? PV2_NEED_IDLE : 0);
     result->need_bytes = pv2_payload_needed(r->payload, names, name_count, mode, needed);
     if (!result->need_bytes) return -1;
-    for (uint32_t pass = 0; pass <= (uint32_t)allow_window; ++pass) {
-        uint32_t na = pass ? room->n : room->base_n, bytes = 0;
+    for (uint32_t pass = 0; pass < 2u * (1u + (uint32_t)allow_window); ++pass) {
+        uint32_t na = pass & 2u ? room->n : room->base_n, bytes = 0;
         for (uint32_t i = 0; i < na; ++i) all[i] = room->ranges[i];
         if (r->reserve_live) na = r->reserve_live(r->context, all, na, CAP);
         for (uint32_t i = 0; i < na; ++i) if (all[i].end > all[i].start) bytes += all[i].end - all[i].start;
-        if (bytes < result->need_bytes + r->scratch_bytes) continue;   /* pv2_payload_place needs a while to find that out */
-        if (!pv2_payload_place(r->payload, needed, all, na, r->home.end ? &r->home : 0, r->scratch_bytes, addr, &result->scratch)) {
-            result->in_libcd = !pass;
+        if (bytes < result->need_bytes + r->scratch_bytes) { pass |= 1u; continue; }
+        /* Best fit is the usual choice. A bounded retry spreads the largest chunks across the
+         * ranges before dropping features or claiming the stack window. */
+        if (!pv2_payload_place_fit(r->payload, needed, all, na, r->home.end ? &r->home : 0,
+                                   r->scratch_bytes, addr, &result->scratch, pass & 1u)) {
+            result->in_libcd = !(pass & 2u);
             return 0;
         }
+        if (na < 2u) pass |= 1u;
     }
     return -2;
 }

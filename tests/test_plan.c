@@ -69,6 +69,18 @@ static void retarget_tests(void)
     words[2] = plan.entries[0].expected = 0x24020001u;   /* not a J/JAL */
     assert(patch_plan_validate(&image, &plan, 0) == PATCH_INSTRUCTION);
 }
+static void bound_word_tests(void)
+{
+    reset();
+    words[0] = 0x08004002u;   /* a known pair beginning with a control transfer */
+    plan.entries[0] = (patch_entry){image.base, words[0], 0x03e00008u, 0, 1, PATCH_BOUND_WORD};
+    plan.entries[1] = (patch_entry){image.base + 4u, words[1], 0x24020001u, 0, 1, PATCH_BOUND_WORD};
+    assert(patch_plan_validate(&image, &plan, 0) == PATCH_OK);
+    words[1] ^= 1u;
+    assert(patch_plan_validate(&image, &plan, 0) == PATCH_PREIMAGE);
+    plan.entries[1] = plan.entries[0];
+    assert(patch_plan_validate(&image, &plan, 0) == PATCH_OVERLAP);
+}
 
 /* A program with a run of zeros that is not in memory (image.h): every plan gives the same as
  * with the complete image, and a write into the run is refused. */
@@ -134,6 +146,7 @@ static void check_bypass_tests(void)
 int main(void)
 {
     retarget_tests();
+    bound_word_tests();
     hole_tests();
     entry_veneer_tests();
     check_bypass_tests();

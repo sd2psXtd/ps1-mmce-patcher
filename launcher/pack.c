@@ -47,6 +47,7 @@ struct pack_run { uint32_t first; uint16_t count, data; };
 #define REFUSED_GROUP 30u
 #define HEAD_GROUP 31u
 #define NO_DATA 0xffffu
+#define OVERLAY_CONFLICT UINT32_MAX
 struct pack_head { uint8_t magic[4]; uint32_t runs, data, crc; struct pack_run run[RUNS]; struct start_values values; uint32_t zero[(PV2_PACK_IMAGES - 16u - 8u * RUNS) / 4u - START_VALUES];
                    struct pv2_resident_image image[PV2_IMAGES]; struct pv2_disc_record disc; struct pv2_module_names names;
                    struct pv2_module_start starts[PV2_MODULES]; };
@@ -343,6 +344,7 @@ static void find_modules(struct extent boot) {
     X(module_count) X(modules) X(redirect) X(entry_module) X(VALUES) X(module_seg) \
     X(pack_warnings) X(boot_room) X(boot_zeros) X(shared_count) X(shared) X(share_kfree_known) X(share_kfree_count) X(share_kfree) X(boot_places) X(kernel_moved)
 static struct pv2_pack_index { uint32_t magic, build, console, boot_lba, dir_hash[2], kernel_key, sum[2]; } pack_index;   /* sum: of the state behind it */
+enum { PACK_OVERLAY = 8u, PACK_OVERLAY_CONFLICT = 1u << 19 };
 #define PART(x) {&x, sizeof x},
 static const struct { void *at; uint32_t bytes; } index_part[] = {INDEX_STATE(PART)};
 #undef PART
@@ -362,6 +364,10 @@ static int load_pack_index(void) {
     uint32_t sum[2] = SUM_START(0), at = sizeof is;
     if (open_blob("PV2I", MMCE_FS_BLOB_READ, &f.fd)) return 0;
     int bad = read_file(&f, 0, &is, sizeof is);
+    if (bad) { close_file(&f); return 0; }
+    const int fallback = (pack_index.console & PACK_OVERLAY) &&
+        is.console == ((pack_index.console & ~PACK_OVERLAY) | PACK_OVERLAY_CONFLICT);
+    if (fallback) is.console = pack_index.console;
     for (uint32_t i = 0; i < offsetof(struct pv2_pack_index, sum) / 4u; ++i) if (((uint32_t *)&is)[i] != ((uint32_t *)&pack_index)[i]) bad = 1;
     if (bad) { close_file(&f); return 0; }
     for (uint32_t p = 0; p < INDEX_PARTS && !bad; at += index_part[p++].bytes) {
@@ -370,6 +376,7 @@ static int load_pack_index(void) {
     }
     close_file(&f);
     if (!bad && sum[0] == is.sum[0] && sum[1] == is.sum[1]) {
+        if (fallback) { g.overlay = 0; raw_count = 0; }
         warnings |= known_warnings = pack_warnings;
         return 1;
     }
@@ -394,7 +401,7 @@ static void wput32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)
 static void index_key(uint32_t boot_lba) {
     pack_index.magic = 0x49415650u;   /* the launcher build is part of the key */
     pack_index.build = launcher_build_id();
-    pack_index.console = (g.data_fd != 0xff ? 2u : 0u) | (g.burst ? 4u : 0u) | (g.overlay ? 8u : 0u) |
+    pack_index.console = (g.data_fd != 0xff ? 2u : 0u) | (g.burst ? 4u : 0u) | (g.overlay ? PACK_OVERLAY : 0u) |
                           (several_discs() ? 16u : 0u) | (discs.subq ? 32u : 0u) | (g.sound_map ? 64u : 0u) | (g.music ? 128u : 0u) | discs.tracks << 8 | european() << 18 |
                           (g.sector_lines != LINES_USUAL ? (g.sector_lines & 0xffffu) == (LINES_USUAL & 0xffffu) ? 1u << 16 : 2u << 16 : 0u);
     pack_index.boot_lba = boot_lba; pack_index.dir_hash[0] = dir_hash[0]; pack_index.dir_hash[1] = dir_hash[1];
@@ -439,11 +446,7 @@ static uint32_t make_record(struct pv2_target *t, struct pv2_redirect_entry *e, 
                                 .sp = stack ? stack + le32(head + 0x34) : 0, .entry = le32(head + 0x10)};
     head_buffer.starts[t->index] = (struct pv2_module_start){.text = r->text, .to = r->to, .bytes = r->bytes, .bss = r->bss, .bss_end = r->bss_end,
                                                               .gp = r->gp, .sp = r->sp, .entry = r->entry};
-    if (t->halt_at) {
-        uint8_t *halt = at_target(t, t->halt_at);
-        wput32(halt, 0x1000ffffu); wput32(halt + 4u, 0);               /* 1: b 1b; nop */
-        r->halt = t->halt_at;
-    }
+    r->halt = t->halt_at;
     if (t->inside) {   /* its text is not in the file: the first segment */
         r->seg[0].to = t->base; r->seg[0].bytes = t->size;
         ++r->count;
@@ -465,7 +468,7 @@ static uint32_t make_record(struct pv2_target *t, struct pv2_redirect_entry *e, 
     read_starter(at_target(t, t->starter_at));   /* what was there is in the record now */
     uint8_t *entry = at_target(t, t->entry);
     r->word[0] = le32(entry); r->word[1] = le32(entry + 4u); r->patched = 1;
-    wput32(entry, 0x08000000u | ((t->starter_at >> 2) & 0x03ffffffu)); wput32(entry + 4u, 0);   /* j starter; nop */
+    patch_staged_pair((uint32_t *)(void *)entry, t->entry, 0x08000000u | ((t->starter_at >> 2) & 0x03ffffffu), 0);
     e->flags |= MODULE_ENTRY;
     if (t->back && (t->called || apart(module_text[t->index], boot_text))) e->flags |= MODULE_BACK;
     return at;
@@ -476,12 +479,33 @@ static void add_run(uint32_t lba, uint32_t count, uint32_t group, uint32_t data)
     if (run_count < RUNS) head_buffer.run[run_count] = (struct pack_run){lba | group << 24, (uint16_t)count, (uint16_t)data};
     ++run_count;
 }
+/* Two runs can share sectors only when the guard and the backing sector agree.
+ * NO_DATA has no backing sector. Never compare the synthetic Exec runs here. */
+static int run_conflict(const struct pack_run *a, const struct pack_run *b) {
+    const uint32_t first = a->first & 0xffffffu, other = b->first & 0xffffffu;
+    return first < other + b->count && other < first + a->count &&
+           ((a->first ^ b->first) >> 24 ||
+            (a->data == NO_DATA || b->data == NO_DATA ? a->data != b->data : a->data + other != b->data + first));
+}
+static int runs_fit(uint32_t before) {
+    if (run_count >= RUNS) return 0;   /* one entry is still needed for the pack head */
+    for (uint32_t i = before; i < run_count; ++i) {
+        const struct pack_run *r = &head_buffer.run[i];
+        const uint32_t first = r->first & 0xffffffu;
+        if (!r->count || first < (PV2_PACK_MODULES - PV2_PACK_WINDOW) / 2048u ||
+            first + r->count > about.leadout) return 0;
+        for (uint32_t j = 0; j < before; ++j)
+            if (run_conflict(r, &head_buffer.run[j])) return 0;
+    }
+    return 1;
+}
 /* Nobody reads this program. */
 static __attribute__((noinline)) void refuse_sectors(struct pv2_redirect_entry *e) {
     struct raw_program raw;
     e->flags = MODULE_REFUSED | REFUSED_GROUP << 24;
-    if (HANDED(e->lba)) return;
+    if (!g.overlay || HANDED(e->lba)) return;
     const uint32_t first = (uint32_t)find_raw(e->lba, &raw);
+    if (e->count - first > UINT16_MAX) { run_count = RUNS; return; }
     add_run(e->lba + first, e->count - first, REFUSED_GROUP, NO_DATA);
 }
 /* A program's group, once its flags are known. */
@@ -490,29 +514,64 @@ static void set_group(struct pv2_redirect_entry *e) {
 }
 /* Runs for the marked sectors (sector_sum[s][0]) of redirect entry `index`, whose data starts at pack_off; the others
  * too if all of it must be guarded. More unmarked sectors are taken along until the module's share of the table is
- * enough (one entry is kept for the head). Each of them is written to the card at about 23 KiB/s, so the gap grows in
- * single steps. */
-static void make_runs(uint32_t index, uint32_t sectors, uint32_t pack_off) {
+ * enough (one entry is kept for the head). Each of them is written to the card at about 23 KiB/s, so we choose the
+ * smallest gap that fits. */
+static int make_runs(uint32_t index, uint32_t sectors, uint32_t pack_off, uint32_t table) {
     const struct pv2_redirect_entry *e = &redirect.e[index];
     while (sectors > e->count) if (sector_sum[--sectors][0]) die("BOOT EXE LAYOUT UNSUPPORTED");
-    const uint32_t handed = HANDED(e->lba), before = run_count, share = (RUNS - 1u - before) / (handed ? 1u : module_count - entry_module[index]);
+    const uint32_t handed = HANDED(e->lba), before = run_count;
+    if (before + table >= RUNS) return -1;
+    const uint32_t remaining = handed ? 1u : module_count - entry_module[index];
+    const uint32_t free = RUNS - 1u - before - table, share = free / remaining;
     const uint32_t limit = handed ? PV2_CHANGED : MODULE_RUNS, most = share < limit ? share : limit;
     struct raw_program raw;
     const uint32_t first = (uint32_t)find_raw(e->lba, &raw);
-    for (uint32_t gap = 2;; ++gap) {
+    if (g.overlay && !handed) {
+        /* The second sum is no longer needed. Mark earlier runs so coalescing cannot
+         * turn a harmless gap into a second backing for an already claimed sector. */
+        for (uint32_t s = first; s < sectors; ++s) sector_sum[s][1] = 0;
+        for (uint32_t i = 0; i < before; ++i) {
+            const struct pack_run *r = &head_buffer.run[i];
+            const uint32_t lba = r->first & 0xffffffu, end = lba + r->count;
+            uint32_t at = e->lba + first > lba ? e->lba + first : lba;
+            for (; at < end && at - e->lba < sectors; ++at) sector_sum[at - e->lba][1] = 1;
+        }
+    }
+    /* A larger gap can only reduce the run count. Try the usual two-sector distance first,
+     * then find the smallest workable distance. The final candidate can borrow unused quota
+     * for the minimum number of runs, with one slot left for each remaining module. */
+    const uint32_t extra = free >= remaining - 1u ? free - (remaining - 1u) : 0;
+    for (uint32_t lo = 2, hi = sectors + 2u, gap = lo;; gap = lo + ((hi - lo) >> 1)) {
+        const uint32_t budget = gap <= sectors ? most : extra < limit ? extra : limit;
         uint32_t data = pack_off / 2048u;
         run_count = before;
         for (uint32_t s = first, end; s < sectors; s = end) {
             uint32_t marked = sector_sum[s][0], last = s;
-            for (end = s + 1u; end < sectors && end - last <= (marked ? gap : 1u); ++end)
+            for (end = s + 1u; end < sectors && end - last <= (marked ? gap : 1u); ++end) {
                 if ((sector_sum[end][0] != 0) == (marked != 0)) last = end;
+                else if (marked && g.overlay && !handed && sector_sum[end][1]) break;
+            }
             end = last + 1u;
             if (marked) {
                 data += handed && !((run_count - before) % PV2_SEGMENTS);   /* put_places */
                 add_run(e->lba + s, end - s, MODULE_GROUP(e->flags), data); data += end - s;
             } else if (!handed && e->flags & MODULE_SEGMENTS) add_run(e->lba + s, end - s, MODULE_GROUP(e->flags), NO_DATA);
+            if (run_count - before > budget) break;
         }
-        if (run_count - before <= most) return;
+        if (run_count - before > budget) {
+            if (gap == hi) return -1;
+            lo = gap + 1u;
+            continue;
+        }
+        if (gap != lo) { hi = gap; continue; }
+        if (data > NO_DATA) return -1;
+        if (table) {
+            if (data >= NO_DATA) return -1;
+            add_run(e->lba - 1u, 1, HEAD_GROUP, data);   /* reserve and check the archive checksum sector */
+        }
+        if (g.overlay && !handed && !runs_fit(before)) return -1;
+        run_count -= table;   /* put_table emits the run after the module sectors */
+        return 0;
     }
 }
 /* Pack offset of a module_file_off, 0: none. */
@@ -689,7 +748,8 @@ static uint32_t pack_wrapper(uint8_t fd, uint32_t m, struct pv2_redirect_entry *
     const uint32_t to = pv2_kuseg_fold(le32(buf + 0x18)), entry = 2048u + pv2_kuseg_fold(le32(buf + 0x10)) - to, end = 2048u + le32(buf + 0x1c);
     uint32_t first = entry / 2048u, starter = (first + 1u) * 2048u + 8u;
     if (starter + PV2_STARTER_MAX > end) { first -= 2u; starter = first * 2048u; }
-    if (e->count < 4u || (entry & 3u) || entry + 8u > end || first - 1u >= e->count - 3u || end > e->count * 2048u || entry + 8u > (first + 3u) * 2048u) return 0;
+    if (e->count < 4u || e->count > 1024u || (entry & 3u) || entry + 8u > end ||
+        first - 1u >= e->count - 3u || end > e->count * 2048u || entry + 8u > (first + 3u) * 2048u) return 0;
     head_buffer.starts[m] = (struct pv2_module_start){.text = (e->lba + 0x80001u) * g.data_stride + g.data_offset, .to = to, .bytes = end - 2048u,
                                           .sp = head_buffer.starts[m].sp, .gp = head_buffer.starts[m].gp, .entry = to + entry - 2048u};
     for (uint32_t s = 0; s < e->count; ++s) sector_sum[s][0] = s - first < 3u;
@@ -698,9 +758,10 @@ static uint32_t pack_wrapper(uint8_t fd, uint32_t m, struct pv2_redirect_entry *
     struct pv2_starter_params *p = (void *)(file + starter + PV2_STARTER_PARAMS);
     read_starter(file + starter);
     starter_params(p, e->record);
-    wput32(file + entry, 0x08000000u | (((to + starter - 2048u) >> 2) & 0x03ffffffu)); wput32(file + entry + 4u, 0);   /* j starter; nop */
+    patch_staged_pair((uint32_t *)(void *)(file + entry), to + entry - 2048u,
+                      0x08000000u | (((to + starter - 2048u) >> 2) & 0x03ffffffu), 0);
     value_at[index][2] = pack_off + starter + PV2_STARTER_PARAMS - first * 2048u;
-    make_runs(index, e->count, pack_off);
+    if (make_runs(index, e->count, pack_off, 0)) return OVERLAY_CONFLICT;
     if (write_all(fd, buf, 3u * 2048u)) die("PACK WRITE FAILED");
     return pack_off + 3u * 2048u;
 }
@@ -821,8 +882,7 @@ static int judge_module(struct packing *k, struct pv2_target *t, const char *why
      * Unpatched it would drive the CD hardware. With its entry returning at once nothing of it runs, and the caller
      * goes on: mostly a film is skipped. */
     warn(WARN_SKIPPED);
-    uint8_t *entry = at_target(t, t->entry);
-    wput32(entry, 0x03e00008u); wput32(entry + 4u, 0x00001021u);   /* jr ra; move v0,zero */
+    patch_staged_pair((uint32_t *)(void *)at_target(t, t->entry), t->entry, 0x03e00008u, 0x00001021u);
     *t = (struct pv2_target){.index = t->index};   /* no resident */
     return 1;
 }
@@ -883,7 +943,7 @@ static void put_record(struct packing *k, struct pv2_target *t, uint32_t bytes) 
 }
 /* The patched module into the pack: the sectors that patching changed (without an overlay: all), and its record. Later starts write into
  * it: the start values, the starter's parameters, the sum of all that, for a shared resident its trampolines. */
-static void write_module(struct packing *k, struct pv2_target *t) {
+static int write_module(struct packing *k, struct pv2_target *t) {
     enum { CONFIG, SESSION, STARTER, SUM };
     struct pv2_redirect_entry *const e = k->e;
     uint32_t at[4], block = 0, block_bytes = 0;   /* offsets in the file (module_file_off) */
@@ -912,7 +972,7 @@ static void write_module(struct packing *k, struct pv2_target *t) {
     mark(at[SUM], 4u); mark(block, block_bytes);
     const uint32_t runs = run_count, table = k->elsewhere & ~WORD_SUM;
     uint32_t starter = 0;
-    if (!k->packed) make_runs(k->index, k->sectors, k->end);
+    if (!k->packed && make_runs(k->index, k->sectors, k->end, table != 0)) return -1;
     e->record = k->end + (table ? 2048u : 0);
     if (HANDED(e->lba)) {
         e->record += (run_count - runs + PV2_SEGMENTS - 1u) / PV2_SEGMENTS * 2048u;
@@ -935,6 +995,7 @@ static void write_module(struct packing *k, struct pv2_target *t) {
     for (uint32_t i = 0; i < 3u; ++i)
         value_behind[k->index][i] = k->crc && at[i] && !(at[i] & IN_RECORD) ? 2048u + k->bytes - at[i] - (k->crc16 ? CRC16_TRAILER : 0) + k->crc16 : k->elsewhere & WORD_SUM;
     if (starter) run_count = runs;   /* the disc has no such sectors */
+    return 0;
 }
 /* Reads module m, patches it and appends it to the pack at pack_off; returns the new end of the pack. Its redirect
  * entry stays refused (reads of it fail) unless it can run patched or needs no patch. 0: all modules again (REPACK). */
@@ -961,12 +1022,12 @@ static uint32_t pack_module(uint8_t fd, uint32_t m, uint32_t pack_off) {
      * an overlay), so only the boot EXE gets PV2_NEED_REDIRECT. */
     const uint32_t repacked = boot_kfree_known;
     const char *why = patch_target(&t, read_mode(1) | (k.first && !g.overlay && k.index ? PV2_NEED_REDIRECT : 0));
+    if (why == REPACK && (!k.first || !repacked)) return 0;
     if (why && k.first) {
-        if (why == REPACK && !repacked) return 0;
         die(why);
     }
     if (!judge_module(&k, &t, why)) return pack_off;
-    write_module(&k, &t);
+    if (write_module(&k, &t)) return OVERLAY_CONFLICT;
     if (k.packed && !(k.end = pack_wrapper(fd, m, k.e, k.end))) die("NO ROOM FOR THE MODULE STARTER");
     if (k.first && !k.packed) boot_zeros = (struct pv2_range){k.hole.start - 1u, k.hole.end - 1u};
     return k.end;
@@ -977,11 +1038,28 @@ static void write_head(uint8_t fd) {
     /* What the residents read of the head (payload/mmce_pipe.c read_pack): as the first sectors of the disc, which are
      * empty. What reads through the window finds it there. */
     add_run(0, (PV2_PACK_MODULES - PV2_PACK_WINDOW) / 2048u, HEAD_GROUP, PV2_PACK_WINDOW / 2048u);
-    const uint32_t bytes = 16u + run_count * sizeof *r;
     for (uint32_t i = 1; i < run_count; ++i)
         for (uint32_t k = i; k && (r[k].first & 0xffffffu) < (r[k - 1u].first & 0xffffffu); --k) {
             struct pack_run swap = r[k]; r[k] = r[k - 1u]; r[k - 1u] = swap;
         }
+    if (g.overlay) {
+        uint32_t n = 1;
+        for (uint32_t i = 1; i < run_count; ++i) {
+            struct pack_run *last = &r[n - 1u];
+            const uint32_t offset = r[i].first - last->first;
+            if (offset < last->count) {
+                const uint32_t end = offset + r[i].count;
+                if (end <= last->count) continue;
+                if (end <= UINT16_MAX) { last->count = (uint16_t)end; continue; }
+                const uint32_t covered = last->count - offset;
+                r[i].first += covered; r[i].count -= (uint16_t)covered;
+                if (r[i].data != NO_DATA) r[i].data += (uint16_t)covered;
+            }
+            r[n++] = r[i];
+        }
+        run_count = n;
+    }
+    const uint32_t bytes = 16u + run_count * sizeof *r;
     wput32(head_buffer.magic, 0x314c564fu);   /* "OVL1" */
     head_buffer.runs = run_count; head_buffer.data = 0; head_buffer.crc = 0;
     uint32_t crc = 0xffffffffu;
@@ -1162,8 +1240,25 @@ static uint8_t create_pack(void) {
     pack_put(fd, PV2_PACK_STARTER, dir_buffer, PV2_STARTER_MAX);   /* it ends where the modules begin */
     return fd;
 }
-/* Patch every module of the disc into the pack, or reuse the cached one. */
-static void find_or_build(struct extent boot) {
+/* On a cold single-disc start read the boot facts before giving modules any of its kernel RAM. */
+static void preflight_boot(struct extent boot) {
+    if (several_discs() || boot_kfree_known || !pack_index.kernel_key || !module_count ||
+        modules[module_count - 1u].boot == BOOT_PACKED) return;
+    struct exe_header h;
+    uint32_t load;
+    if (read_program(&boot, 0, exe_head, 2048) ||
+        pv2_boot_header_parse(exe_head, program_size(boot), &h, &load) ||
+        h.size > STAGE_LIMIT - MODULE_SCRATCH) return;
+    uint8_t *const data = (uint8_t *)(uintptr_t)MODULE_SCRATCH;
+    /* No payload is used during analysis. The scratch copy is no longer live when
+     * open_payload checks and, if necessary, refills its cache. */
+    if (read_program(&boot, 2048, data, h.size)) return;
+    const struct pv2_target t = {.base = h.base, .size = h.size, .data = data, .kuseg = h.kuseg, .entry = h.entry};
+    learn_boot_kernel(&t);
+}
+/* Patch every module of the disc into the pack, or reuse the cached one.
+ * 1: a new pack/index to publish, 0: reused or none, -1: the proposed overlay conflicts. */
+static int find_or_build(struct extent boot) {
     stage("Looking for the game's programs");
     walk_directories(); read_programs();
     redirect.count = 0;
@@ -1171,7 +1266,7 @@ static void find_or_build(struct extent boot) {
     if (no_blob_views) {   /* nowhere to keep a pack: only discs without modules run */
         find_modules(boot);
         if (module_count) die("MMCE FIRMWARE TOO OLD FOR A GAME WITH MODULES");
-        return;
+        return 0;
     }
     if (!boot_kfree_known && !share_off && load_pack_index()) {
         screen_bar_part(disc_number);
@@ -1180,7 +1275,7 @@ static void find_or_build(struct extent boot) {
             open_pack();
             hex_message("MODULE PACK CACHED, ENTRIES ", redirect.count);
         }
-        return;
+        return 0;
     }
     uint8_t fd = 0xff;
     uint32_t pack_off = 0;
@@ -1188,6 +1283,7 @@ again:
     forget_modules();
     write_pack_index(0);
     find_modules(boot);
+    preflight_boot(boot);
     hex_message("DIRECTORY SCANNED, MODULES ", module_count);
     /* The boot EXE comes last and ends all sharing (pack_module). Known before the others are written, it saves
      * writing them twice (40 seconds with NBA Jam Extreme): then only parts of the boot EXE share (want_sharing). One
@@ -1214,7 +1310,13 @@ again:
         progress[24] = (char)('0' + module_count / 10u); progress[25] = (char)('0' + module_count % 10u);
         screen_bar_part((module_count - m) * disc_number + 1u);
         stage(progress);
+        const uint32_t before = run_count;
         pack_off = pack_module(fd, m, pack_off);
+        if (pack_off == OVERLAY_CONFLICT || (g.overlay && !runs_fit(before))) {
+            close_pack(fd);
+            g.pack_fd = 0xff;
+            return -1;
+        }
         if (!pack_off) {   /* the boot EXE's kernel RAM is known now: once more inside it; or without sharing */
             close_pack(fd);
             message(share_off && !boot_kfree_known ? "REPACKING MODULES WITHOUT SHARING" : REPACK);
@@ -1230,20 +1332,35 @@ again:
         write_head(fd);
         close_pack(fd);
     }
-    write_pack_index(1);
     screen_bar_part(disc_number);
-    if (fd == 0xff) return;
-    open_pack();
-    hex_message("MODULES PACKED ", redirect.count);
+    if (fd != 0xff) {
+        open_pack();
+        hex_message("MODULES PACKED ", redirect.count);
+    }
+    return 1;
 }
 void build_pack(struct extent boot) {
-    find_or_build(boot);
-    if (!g.overlay || !redirect.count) return;
-    /* Off again until the start: the boot EXE's trampolines go into the pack. */
-    if (!set_overlay("PV2P", guarded_modules()) && !no_overlay()) return;
-    message("PACK REFUSED: AGAIN WITHOUT OVERLAY");
-    g.overlay = 0;
-    close_pack((uint8_t)g.pack_fd);
-    g.pack_fd = 0xff;
-    find_or_build(boot);
+    int built = find_or_build(boot);
+    const int conflict = built < 0;
+    if (g.overlay && built >= 0 && redirect.count) {
+        if (set_overlay("PV2P", guarded_modules())) built = -1;
+        /* Off again until the start: the boot EXE's trampolines go into the pack. */
+        if (no_overlay()) die("PACK OVERLAY STILL ACTIVE");
+    }
+    if (g.overlay && built < 0) {
+        const uint32_t hash[2] = {pack_index.dir_hash[0], pack_index.dir_hash[1]};
+        message("PACK REFUSED: AGAIN WITHOUT OVERLAY");
+        g.overlay = 0;
+        if (g.pack_fd != 0xff) close_pack((uint8_t)g.pack_fd);
+        g.pack_fd = 0xff;
+        built = find_or_build(boot);
+        /* A structural conflict will recur for this key. Keep the directory hash from the
+         * overlay attempt, which also includes any raw programs absent in the fallback. */
+        if (built > 0 && conflict) {
+            pack_index.console |= PACK_OVERLAY_CONFLICT;
+            pack_index.dir_hash[0] = hash[0]; pack_index.dir_hash[1] = hash[1];
+        }
+    }
+    if (built < 0) die("PACK RUN LIMIT");
+    if (built) write_pack_index(1);
 }

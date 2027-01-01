@@ -86,9 +86,12 @@ sed -n -e '/^static struct pv2_range free_range/,/^}/p' -e '/^static const char 
 cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g -I"$work" -I$P/payload $P/tests/test_segments.c -o "$work/test_segments"
 "$work/test_segments"
 # Sony's movie library, which stays: its pointers and the place of a frame.
-sed -n -e '/^void movie_library/,/^}/p' $P/launcher/patch.c > "$work/movie_library.inc"
-cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g -I"$work" $P/tests/test_movie_library.c -o "$work/test_movie_library"
+sed -n -e '/^int movie_library/,/^}/p' $P/launcher/patch.c > "$work/movie_library.inc"
+cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g -I"$work" $P/plan.c $P/tests/test_movie_library.c -o "$work/test_movie_library"
 "$work/test_movie_library"
+sed -n -e '/^static void add_run/,/^}/p' -e '/^static int run_conflict/,/^}/p' -e '/^static int runs_fit/,/^}/p' -e '/^static int make_runs/,/^}/p' $P/launcher/pack.c > "$work/pack_runs.inc"
+cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g -I"$work" $P/tests/test_pack_runs.c -o "$work/test_pack_runs"
+"$work/test_pack_runs"
 # The CRC-32 that a program keeps of its text.
 sed -n -e '/^static uint32_t crc_poly/p' -e '/^static uint32_t crc_step/,/^}/p' -e '/^static .*crc_words/,/^}/p' -e '/^static uint32_t crc_behind/,/^}/p' $P/launcher/pack.c > "$work/program_crc.inc"
 cc -std=c11 -Wall -Wextra -Werror -Wno-parentheses -fsanitize=address,undefined -g -I"$work" $P/tests/test_program_crc.c -o "$work/test_program_crc"

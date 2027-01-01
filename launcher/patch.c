@@ -9,6 +9,7 @@
 #include "launcher.h"
 #include "console_check.h"
 #include "mmce_disc.h"
+#include "pv2_request.h"
 #include "payload_blob.h"
 
 const uint32_t payload_sum[2] = PV2_PAYLOAD_FILE_SUM;
@@ -23,13 +24,13 @@ static const char HOOKS_BAD[] = "HOOK TABLE INCONSISTENT";
 
 /* The detection workspace (21.5 KiB) lies between the fallback window and the launcher stack (top 0x801ff000). Only
  * the analysis uses it, with 4 KiB of stack; what comes later needs 7.7 KiB and may write over it. The layout
- * workspace (~27 KiB) lies in the high window, which the resident may use afterwards. Programs end below 0x801c0000,
+ * workspace (21 KiB) lies in the high window, which the resident may use afterwards. Programs end below 0x801c0000,
  * and nothing runs here until the game starts. */
 #define DETECT_WS_ADDR 0x801f8000u
 #define detect_ws ((struct pv2_libcd_workspace *)(uintptr_t)DETECT_WS_ADDR)
-#define layout_ws ((struct pv2_layout_workspace *)(uintptr_t)PV2_STACK_WINDOW_BASE)
+#define layout_ws ((struct pv2_layout_workspace *)(uintptr_t)PV2_LAUNCHER_LIMIT)
 _Static_assert(sizeof(struct pv2_libcd_workspace) <= 0x801fd600u - DETECT_WS_ADDR, "detect workspace window");
-_Static_assert(sizeof(struct pv2_layout_workspace) <= DISC_SECTOR - PV2_STACK_WINDOW_BASE, "layout workspace window");
+_Static_assert(sizeof(struct pv2_layout_workspace) <= DISC_SECTOR - PV2_LAUNCHER_LIMIT, "layout workspace window");
 
 /* Not in the detection workspace: without kernel RAM the boot resident goes into the high window, which overlaps it,
  * and installing it wrote over the plan before the guarded commit (PLAN_REJECTED). */
@@ -40,13 +41,11 @@ struct facts_cache {
     struct facts_key { uint32_t magic, build, base, size, entry, kuseg, text[2], sum; } key;
     struct pv2_image_facts facts;
 };
-/* The record of the guarded commit comes after all planning: it shares the RAM
- * of the facts and the placement; and what a disc's record in the pack is made in comes after that. */
-PLANNED static union { struct { struct facts_cache cache; struct placement place; } plan; patch_record record; struct pv2_disc_record disc[2]; } work;
+/* The disc record borrows the facts and placement workspace after patching. */
+PLANNED static union { struct { struct facts_cache cache; struct placement place; } plan; struct pv2_disc_record disc[2]; } work;
 #define cache work.plan.cache
 #define place work.plan.place
 #define facts cache.facts
-patch_record *commit_record(void) { return &work.record; }
 struct pv2_disc_record *disc_records(void) { return work.disc; }
 
 uint8_t *at_target(void *ctx, uint32_t a) {
@@ -238,6 +237,8 @@ static void log_placement_result(const struct placement *p, const struct pv2_res
 static void stack_window(struct pv2_target *t) {
     const struct pv2_stack_window *w = &facts.window;
     t->win = (struct pv2_range){w->start, w->end};
+    if (!t->module && w->end && t->win.start < PV2_LAUNCHER_LIMIT)
+        t->win.start = w->end < PV2_LAUNCHER_LIMIT ? w->end : PV2_LAUNCHER_LIMIT;
     if (t->hi_data && w->end - w->start > t->hi_bytes) t->win.end = w->start + t->hi_bytes;
     if (t->bss_end > w->start && w->end) { message("NO STACK WINDOW: BSS REACHES IT"); t->win = (struct pv2_range){0, 0}; }
     if (facts.window_status == PV2_STACK_WINDOW_GAME_REFERENCE) hex_message("HIGH WINDOW USED BY THE GAME ", w->reference);
@@ -261,19 +262,24 @@ static void module_demands(const struct pv2_target *t) {
 }
 /* A module resident in kernel RAM: the boot EXE must leave it free too (BIOS
  * CD driver removed, no own accesses). */
-static int module_ram_taken(void) {
+static void save_boot_kernel(void) {
+    for (uint32_t i = 0; i < kernel_free_count; ++i) boot_kfree[i] = kernel_free[i];
+    boot_kfree_count = kernel_free_count; boot_kfree_known = 1;
+}
+static int module_ram_taken(int persistent_only) {
     for (uint32_t m = 0; m < module_count; ++m)
         for (uint32_t k = 0; k < PV2_SEGMENTS; ++k) {
             struct pv2_range a = seg_range(module_seg[m][k]);
+            if (persistent_only) {
+                if (a.end > a.start && overlaps(a, kernel_moved)) return 1;
+                continue;
+            }
             uint32_t ok = a.start >= a.end || a.start >= 0x80010000u;
             for (uint32_t i = 0; i < kernel_free_count; ++i)
                 if (a.start >= kernel_free[i].start && a.end <= kernel_free[i].end) ok = 1;
             if (ok) continue;
             hex_message("MODULE KERNEL PIECE ", a.start); hex_message("  END ", a.end);
-            if (!boot_kfree_known) {
-                for (uint32_t i = 0; i < kernel_free_count; ++i) boot_kfree[i] = kernel_free[i];
-                boot_kfree_count = kernel_free_count; boot_kfree_known = 1;
-            }
+            save_boot_kernel();
             return 1;
         }
     return 0;
@@ -646,11 +652,17 @@ static const char *plan_resident(struct pv2_target *t, int mode, struct placemen
 
     /* The room: libcd's dead code (facts), the stack window, kernel RAM. */
     stack_window(t);
+    const struct pv2_range moved = kernel_moved;
     kernel_ranges(t, &facts);
+    /* A module can discover persistent kernel tables that earlier modules used. Stop before
+     * writing the rest of the pack twice. The retry keeps the newly discovered reservation. */
+    if (t->module && (moved.start != kernel_moved.start || moved.end != kernel_moved.end) &&
+        module_ram_taken(1)) return REPACK;
+    if (!t->module) claim_kernel_ram();
     if (t->module && !t->boot) module_demands(t);
     const int part = part_of_boot(t, &facts);
     if (part) { message("MODULE INSIDE BOOT EXE"); kernel_free_count = 0; }   /* no RAM of its own, only the shared resident */
-    if ((!t->module || t->first) && module_ram_taken()) return REPACK;
+    if ((!t->module || t->first) && module_ram_taken(0)) return REPACK;
     int share_idle = 0;
     p->sector_frame = facts.sector_frame; p->whole = facts.whole_reads != 0;
     p->sharing = !t->module && shared_count;
@@ -742,10 +754,26 @@ static uint32_t name_target(const struct placement *p, uint16_t name) {
     return p->tramp + (p->guard ? GUARD_BYTES + GUARD_SLOT * k : SHARE_SLOT * k);
 }
 static int add_patch(struct pv2_target *t, uint32_t at, uint32_t target, patch_kind kind) {
-    if ((!target && kind != PATCH_WORD) || plan.count >= PATCH_PLAN_MAX_ENTRIES) return -1;
+    const uint32_t off = at - t->base;
+    if ((!target && kind != PATCH_WORD && kind != PATCH_BOUND_WORD) || (at & 3u) ||
+        off >= t->size || off - t->hole_at < t->hole || plan.count >= PATCH_PLAN_MAX_ENTRIES) return -1;
     plan.entries[plan.count++] = (patch_entry){.address = at, .expected = tget32(t, at), .replacement = target,
                                                .dependencies = 1, .kind = (uint8_t)kind};
     return 0;
+}
+int bound_word(struct pv2_target *t, uint32_t at, uint32_t replacement) { return add_patch(t, at, replacement, PATCH_BOUND_WORD); }
+int bound_pair(struct pv2_target *t, uint32_t at, uint32_t first, uint32_t second) {
+    return bound_word(t, at, first) || bound_word(t, at + 4u, second);
+}
+/* The packer edits a staged entry after it has saved the patched instructions for the starter. */
+void patch_staged_pair(uint32_t *words, uint32_t at, uint32_t first, uint32_t second) {
+    const patch_image image = {at, 2, words, 1, 0, 0};
+    plan.count = 2;
+    plan.required_dependencies = plan.resolved_dependencies = 1;
+    plan.entries[0] = (patch_entry){at, words[0], first, 0, 1, PATCH_BOUND_WORD};
+    plan.entries[1] = (patch_entry){at + 4u, words[1], second, 0, 1, PATCH_BOUND_WORD};
+    if (patch_plan_validate(&image, &plan, 0) != PATCH_OK) die("MODULE ENTRY PLAN FAILED");
+    words[0] = first; words[1] = second;
 }
 /* `plan`: every call site of the image, checked against its instructions and
  * the placed resident. */
@@ -782,6 +810,31 @@ static const char *plan_patches(struct pv2_target *t, struct placement *p) {
         }
     }
     if (p->use_idle) hex_message("VSYNC IDLE POLL HOOKED AT ", facts.idle.hook);
+    if (facts.heap_at && bound_word(t, facts.heap_at, 0x3484e000u)) return HOOKS_BAD;   /* ori a0,a0 */
+    if (t->halt_at && bound_pair(t, t->halt_at, 0x1000ffffu, 0)) return HOOKS_BAD;   /* b .; nop */
+    for (uint32_t e = 0; e < p->hooks.entry_count; ++e) {
+        const uint32_t at = p->hooks.entries[e], target = name_target(p, p->hooks.entry_names[e]);
+        const int jump = target && ((at + 4u) & 0xf0000000u) == (target & 0xf0000000u);
+        if (bound_pair(t, at, jump ? 0x08000000u | ((target >> 2) & 0x03ffffffu) : 0x03e00008u,
+                       jump ? 0 : 0x00001021u)) return HOOKS_BAD;
+    }
+    for (uint32_t i = 0; i < 2u && facts.cd_init[i]; ++i) {
+        if (bound_pair(t, facts.cd_init[i], 0x03e00008u, 0x24020001u)) return HOOKS_BAD;   /* jr ra; li v0,1 */
+        hex_message("BIOS CD-INIT LEFT OUT AT ", facts.cd_init[i]);
+    }
+    for (uint32_t i = 0; p->load_exec & ~PV2_NEED_AUDIO && i < facts.exec_sites; ++i) {
+        const uint32_t at = facts.exec_site[i], start = facts.exec_function[i] & 2u;
+        if ((facts.exec_function[i] & ~2u) != 0x41u) continue;
+        /* Copied Load and Exec, or LoadTest's stub and its argument in the delay slot. */
+        const uint32_t to = placed_at(p, start ? &p->payload->load_exec : &p->payload->load);
+        if (bound_word(t, at, (start ? 0x0c000000u : 0x08000000u) | (to >> 2 & 0x03ffffffu)) ||
+            (!start && bound_word(t, at + 4u, 0x34a50001u))) return HOOKS_BAD;
+    }
+    if ((p->load_exec & PV2_NEED_EXEC) &&
+        bound_pair(t, facts.exec_stub, 0x08000000u | (placed_at(p, &p->payload->exec_program) >> 2 & 0x03ffffffu), 0)) return HOOKS_BAD;
+    if (t->module && (p->mode & PV2_NEED_BACK) && facts.leaves_at &&
+        bound_pair(t, facts.leaves_at, 0x08000000u | (placed_at(p, &p->payload->back) >> 2 & 0x03ffffffu), 0x00808021u)) return HOOKS_BAD;
+    if (p->stream && movie_library(t, placed_at(p, &p->payload->stream_config), p->scratch)) return HOOKS_BAD;
     patch_result pr = patch_plan_validate(&words, &plan, 0);
     if (pr != PATCH_OK) { hex_message("PLAN REJECTED ", pr); return "PLAN VALIDATION FAILED"; }
     for (uint32_t c = 0; c < piece_count(p); ++c) {
@@ -797,22 +850,26 @@ static const char *plan_patches(struct pv2_target *t, struct placement *p) {
 /* Sony's movie library, which stays, selects and requests each sector on the CD controller itself. That would stop
  * the sound of the film (payload/v2_stream.c), so its pointers to the four registers, words side by side, get another
  * place: four bytes nobody needs. All other code that uses them is replaced, or only clears (libcd_layout.c). */
-void movie_library(struct pv2_target *t, uint32_t to, uint32_t buffer) {
-    uint32_t *w = (uint32_t *)(uintptr_t)t->data, *const end = w + (t->size - t->hole) / 4u;
+int movie_library(struct pv2_target *t, uint32_t to, uint32_t buffer) {
+    const uint32_t *const text = (const uint32_t *)(uintptr_t)t->data, *w = text, *const end = w + (t->size - t->hole) / 4u;
     for (int was = 0, is; w < end; ++w, was = is) {
         /* In the whole-sector mode it reads the sector's place from the data register, four bytes onto its stack, and
          * copies them with lwl, lwr, a pause, swl and swr into the frame's header in its ring (StHEADER.loc). Some
          * games end their films by it (Wipeout 3): here it comes from the sector buffer. */
         const uint32_t r = *w & 0x1f0000u;
-        if (buffer && *w - r == 0x8ba0002bu && (w[3] & 0xfc1fffffu) == (0xa800001fu | r)) {
-            w[0] = 0x3c000000u | r | (buffer + 0x8000u) >> 16;                  /* lui */
-            w[1] = 0x8c000000u | r << 5 | r | (buffer & 0xffffu);               /* lw */
-            w[3] = 0;
-            w[4] = (w[4] & 0x03ffffffu) | 0xac000000u;                          /* sw */
+        const uint32_t offset = (uint32_t)(w - text) * 4u, pc = t->base + offset + (offset >= t->hole_at ? t->hole : 0);
+        if (offset == t->hole_at && t->hole) was = 0;
+        const uint32_t next = offset < t->hole_at && t->hole ? t->hole_at - offset : (uint32_t)(end - w) * 4u;
+        if (buffer && next >= 20u && *w - r == 0x8ba0002bu && (w[3] & 0xfc1fffffu) == (0xa800001fu | r)) {
+            if (bound_pair(t, pc, 0x3c000000u | r | (buffer + 0x8000u) >> 16,
+                          0x8c000000u | r << 5 | r | (buffer & 0xffffu)) ||
+                bound_pair(t, pc + 12u, 0, (w[4] & 0x03ffffffu) | 0xac000000u)) return -1;
         }
         is = (*w & 0x5ffffffcu) == 0x1f801800u;
-        if (is && (was || (w + 1 < end && (w[1] & 0x5ffffffcu) == 0x1f801800u))) *w = to + (*w & 3u);
+        if (is && (was || (next >= 8u && (w[1] & 0x5ffffffcu) == 0x1f801800u)) &&
+            bound_word(t, pc, to + (*w & 3u))) return -1;
     }
+    return 0;
 }
 #define STREAM(field, value) SET(t, sc, cd_stream_config, field, value)
 static const char *install_stream(struct pv2_target *t, const struct placement *p) {
@@ -841,7 +898,6 @@ static const char *install_stream(struct pv2_target *t, const struct placement *
     if (t->kuseg) ready &= 0x1fffffffu;   /* cd_stream_skip compares it with what the program passes */
     STREAM(st_data_ready, ready); STREAM(st_interrupt, interrupt);
 #undef STREAM
-    movie_library(t, sc, p->scratch);   /* the magic number, whose bytes 1 and 2 stay: only 0 and 3 are written */
     /* VBlank interrupt entry (payload v2_irq.S): its private stack is the
      * rest of the extra block. */
     SET(t, irq, pv2_irq, stack_top, (p->scratch + p->scratch_bytes - 8u) & ~7u);
@@ -962,26 +1018,13 @@ static const char *install(struct pv2_target *t, const struct placement *p) {
     /* A module's resident is staged, so the workspaces are free: all of it in one
      * read instead of one for each of its 200 chunks. */
     const uint32_t all = payload_part[payload - pv2_payloads + 1] - payload->file_offset;
-    if (t->module && all <= 0x801fd000u - PV2_STACK_WINDOW_BASE &&
-        payload_ahead(&f, payload->file_offset, (uint8_t *)(uintptr_t)PV2_STACK_WINDOW_BASE, all)) return "PV2PAYLD.BIN READ FAILED";
+    if (t->module && all <= 0x801fd000u - PV2_LAUNCHER_LIMIT &&
+        payload_ahead(&f, payload->file_offset, (uint8_t *)(uintptr_t)PV2_LAUNCHER_LIMIT, all)) return "PV2PAYLD.BIN READ FAILED";
     int rel = pv2_payload_install(payload, p->needed, p->addr, at_target, t, read_payload, &f);
     if (close_payload(&f) && !rel) rel = -8;
     if (rel) { hex_message("RELOCATION ERROR ", (uint32_t)-rel); return "PAYLOAD RELOCATION FAILED"; }
     if (facts.callback_slots) tput32(t, placed_at(p, &payload->sdk), facts.callback_slots);
     if (p->guard) install_guard(t, p);
-    /* The replaced functions' entries (callers through pointers). */
-    for (uint32_t e = 0; e < p->hooks.entry_count; ++e) {
-        uint32_t at = p->hooks.entries[e], target = name_target(p, p->hooks.entry_names[e]);
-        int jump = target && ((at + 4u) & 0xf0000000u) == (target & 0xf0000000u);
-        tput32(t, at, jump ? 0x08000000u | ((target >> 2) & 0x03ffffffu) : 0x03e00008u);
-        tput32(t, at + 4u, jump ? 0 : 0x00001021u);   /* jr ra; move v0,zero */
-    }
-    /* BIOS _96_init, before a game starts another program: the BIOS CD driver would look
-     * for a disc that is not there and stop in SystemError. Nothing here needs it. */
-    for (uint32_t i = 0; i < 2u && facts.cd_init[i]; ++i) {
-        tput32(t, facts.cd_init[i], 0x03e00008u); tput32(t, facts.cd_init[i] + 4u, 0x24020001u);   /* jr ra; li v0,1 */
-        hex_message("BIOS CD-INIT LEFT OUT AT ", facts.cd_init[i]);
-    }
     if (p->stream && (why = install_stream(t, p)) != 0) return why;
     uint32_t reset_at = placed_at(p, &payload->reset_callback);
     if (reset_at) tput32(t, reset_at, facts.reset_callback);
@@ -1031,23 +1074,10 @@ static const char *install(struct pv2_target *t, const struct placement *p) {
     uint32_t disc_at = placed_at(p, &payload->disc_config);
     if (!disc_at) return "PAYLOAD DISC CONFIG MISSING";
     install_disc(t, p, disc_at);
-    for (uint32_t i = 0; p->load_exec & ~PV2_NEED_AUDIO && i < facts.exec_sites; ++i) {
-        const uint32_t at = facts.exec_site[i], start = facts.exec_function[i] & 2u;
-        if ((facts.exec_function[i] & ~2u) != 0x41u) continue;
-        /* Load and Exec: jal LoadExec. LoadTest's stub: Load, told to give the header only (j; ori a1,a1,1) */
-        tput32(t, at, (start ? 0x0c000000u : 0x08000000u) | (placed_at(p, start ? &payload->load_exec : &payload->load) >> 2 & 0x03ffffffu));
-        if (!start) tput32(t, at + 4u, 0x34a50001u);
-    }
-    if (p->load_exec & PV2_NEED_EXEC) {
-        tput32(t, facts.exec_stub, 0x08000000u | (placed_at(p, &payload->exec_program) >> 2 & 0x03ffffffu)); tput32(t, facts.exec_stub + 4u, 0);
-    }
     note_image(t, p);
     if (!t->module) return 0;
     if (p->mode & PV2_NEED_BACK) {
         t->back = placed_at(p, &payload->back); t->notes = placed_at(p, &payload->notes);
-        if (facts.leaves_at) {   /* by the end of the BIOS's Exec, which does the same with $s0: the starter knows the way there */
-            tput32(t, facts.leaves_at, 0x08000000u | (t->back >> 2 & 0x03ffffffu)); tput32(t, facts.leaves_at + 4u, 0x00808021u);
-        }
     }
     for (uint32_t i = 0; i < plan.count; ++i) tput32(t, plan.entries[i].address, patch_plan_word(&plan.entries[i]));
     return 0;
@@ -1092,6 +1122,12 @@ static void boot_facts(const struct pv2_target *t) {
     /* only a cache: a failed write costs the next start its time, nothing else */
     if (open_blob("PV2F", MMCE_FS_BLOB_REPLACE, &f.fd)) return;
     if (write_all(f.fd, (const uint8_t *)&cache, sizeof cache) | close_file(&f)) message("BOOT EXE ANALYSIS NOT KEPT");
+}
+
+void learn_boot_kernel(const struct pv2_target *t) {
+    boot_facts(t);
+    kernel_ranges(t, &facts);
+    save_boot_kernel();
 }
 
 /* Does the program write the kernel's current thread? lw rt,0x108($zero), the process block, and sw rs,0(rt) at most three behind.
@@ -1160,7 +1196,6 @@ const char *patch_target(struct pv2_target *t, int mode) {
         why = plan_resident(t, mode & ~PV2_NEED_SUBQ, &place);
     }
     if (why) return why;
-    if (facts.heap_at) tput32(t, facts.heap_at, 0x3484e000u);   /* ori $a0,$a0 */
     if (t->module && t->shared) return 0;
     why = plan_patches(t, &place);
     if (why) return why;

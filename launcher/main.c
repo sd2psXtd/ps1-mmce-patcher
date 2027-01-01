@@ -693,7 +693,7 @@ void launcher_main(void) {
     uint32_t start_at = 0, start_block[START_WORDS];
     if (!from_pack) {
         patch_image words = {h.base, h.size / 4u, (const uint32_t *)(uintptr_t)exe_load, 1, 0, 0};
-        enum p2_commit_result cr = p2_guarded_commit(&words, &plan, commit_record(), &commit_ops);
+        enum p2_commit_result cr = p2_guarded_commit(&words, &plan, 0, &commit_ops);
         if (cr != P2_COMMIT_OK) { hex_message("COMMIT RESULT ", cr); die("GUARDED COMMIT FAILED"); }
     }
     if (redirect.count || several_discs()) { start_pack(prepared[1].seal.guard); keep_boot_image(boot_room); }

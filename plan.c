@@ -88,7 +88,7 @@ static int reads_register(uint32_t word, uint32_t reg)
 
 uint32_t patch_plan_word(const patch_entry *entry)
 {
-    if (entry->kind == PATCH_WORD)
+    if (entry->kind == PATCH_WORD || entry->kind == PATCH_BOUND_WORD)
         return entry->replacement;
     if (entry->kind == PATCH_RETARGET)
         return (entry->expected & 0xfc000000u) | ((entry->replacement >> 2) & 0x03ffffffu);
@@ -134,6 +134,8 @@ static patch_result validate_shape(const patch_image *image, const patch_plan *p
         for (j = 0; j < i; ++j)
             if (plan->entries[j].address == e->address)
                 return PATCH_OVERLAP;
+        if (e->kind == PATCH_BOUND_WORD)
+            continue;
         if (e->kind == PATCH_RETARGET) {
             uint32_t op = e->expected >> 26;
             if (op != 2u && op != 3u)

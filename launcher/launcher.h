@@ -191,9 +191,10 @@ struct pv2_target {
 #define K_STAGE 0x8000u
 
 /* patch.c: analyse, place, install and configure one image. For the boot EXE
- * the call retargets are left in `plan` for the guarded commit; for modules
+ * the edits to original words are left in `plan` for the guarded commit; for modules
  * they are applied to the scratch copy. Returns NULL or a refusal reason. */
 const char *patch_target(struct pv2_target *t, int mode);
+void learn_boot_kernel(const struct pv2_target *t);
 /* A program that calls no libcd function: refused as a boot EXE. A module that uses the boot EXE's code (a stage of
  * Jumping Flash!) needs no patch and is served unchanged: its calls land on the entry jumps of the replaced
  * functions. One that drives the CD hardware itself fails the layout check. */
@@ -201,8 +202,7 @@ extern const char NO_LIBCD_CALLS[];
 extern const char REPACK[];        /* a module's kernel RAM is not free for the boot EXE */
 extern const char SHARE_FAILED[];
 extern patch_plan plan;
-patch_record *commit_record(void);                /* ends the use of patch_target */
-struct pv2_disc_record *disc_records(void);       /* two, in the same place: ends the use of the commit's record */
+struct pv2_disc_record *disc_records(void);       /* two, after patching */
 uint8_t *at_target(void *target, uint32_t a);     /* where a guest address of the image is now */
 void tput32(struct pv2_target *t, uint32_t a, uint32_t v);
 /* A field of a structure of the resident (payload/shared_config.h) that is at `at` in the image. */
@@ -210,7 +210,10 @@ void tput32(struct pv2_target *t, uint32_t a, uint32_t v);
         _Static_assert(sizeof ((struct type *)0)->field == 4u, #field ": not a word"); \
         tput32(t, (at) + (uint32_t)offsetof(struct type, field), value); \
     } while (0)
-void movie_library(struct pv2_target *t, uint32_t to, uint32_t buffer);
+int movie_library(struct pv2_target *t, uint32_t to, uint32_t buffer);
+int bound_word(struct pv2_target *t, uint32_t at, uint32_t replacement);
+int bound_pair(struct pv2_target *t, uint32_t at, uint32_t first, uint32_t second);
+void patch_staged_pair(uint32_t *words, uint32_t at, uint32_t first, uint32_t second);
 /* File offset of a guest address in a module, or IN_RECORD | its offset in the
  * module's record; 0: absent (the chunk is not part of this module's resident). */
 uint32_t module_file_off(const struct pv2_target *t, uint32_t a);
@@ -275,6 +278,7 @@ extern struct pv2_range kernel_moved;          /* where modules put the kernel's
 void apply_game_conf(void);
 uint32_t kernel_key(void), card_state(void), *counter_flag(void);
 void kernel_ranges(const struct pv2_target *t, const struct pv2_image_facts *f);
+void claim_kernel_ram(void);
 void clear_kernel_ram(void);
 void remove_cd_driver(void);                  /* the BIOS's, before a resident lands in its RAM */
 

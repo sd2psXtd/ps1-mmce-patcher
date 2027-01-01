@@ -79,9 +79,9 @@ static uint32_t place_key(const struct pv2_payload *p, uint32_t i, uint32_t extr
     return (uint32_t)p->chunks[i].size << 1 | (home && p->chunks[i].data ? 0x80000001u : 0u);
 }
 
-int pv2_payload_place(const struct pv2_payload *p, const uint8_t needed[PV2_MAX_CHUNKS],
+int pv2_payload_place_fit(const struct pv2_payload *p, const uint8_t needed[PV2_MAX_CHUNKS],
                       struct pv2_range *ranges, uint32_t range_count, const struct pv2_range *home, uint32_t extra_size,
-                      uint32_t addr[PV2_MAX_CHUNKS], uint32_t *extra_addr) {
+                      uint32_t addr[PV2_MAX_CHUNKS], uint32_t *extra_addr, int spread) {
     uint16_t order[PV2_MAX_CHUNKS + 1];   /* no deeper than the list of pv2_payload_needed, which the same callers use */
     uint32_t i, j, r, n = p->chunk_count, count = 0;
     for (i = 0; i < n; ++i) addr[i] = 0;
@@ -105,7 +105,9 @@ int pv2_payload_place(const struct pv2_payload *p, const uint8_t needed[PV2_MAX_
             if (inside && (ranges[r].start < home->start || ranges[r].end > home->end)) continue;
             if (a >= ranges[r].start && a <= ranges[r].end && ranges[r].end - a >= best_size) {
                 uint32_t left = ranges[r].end - a - best_size;
-                if (pick == range_count || left < pick_left) { pick = r; pick_left = left; pick_a = a; }
+                if (pick == range_count || (spread ? left > pick_left : left < pick_left)) {
+                    pick = r; pick_left = left; pick_a = a;
+                }
             }
         }
         if (pick == range_count) return -2;
@@ -113,6 +115,11 @@ int pv2_payload_place(const struct pv2_payload *p, const uint8_t needed[PV2_MAX_
         ranges[pick].start = pick_a + best_size;
     }
     return 0;
+}
+int pv2_payload_place(const struct pv2_payload *p, const uint8_t needed[PV2_MAX_CHUNKS],
+                      struct pv2_range *ranges, uint32_t range_count, const struct pv2_range *home, uint32_t extra_size,
+                      uint32_t addr[PV2_MAX_CHUNKS], uint32_t *extra_addr) {
+    return pv2_payload_place_fit(p, needed, ranges, range_count, home, extra_size, addr, extra_addr, 0);
 }
 
 int pv2_payload_install(const struct pv2_payload *p, const uint8_t needed[PV2_MAX_CHUNKS],

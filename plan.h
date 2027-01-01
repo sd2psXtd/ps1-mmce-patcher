@@ -6,7 +6,7 @@
 /* Caller-owned, bounded data. Addresses and word values are guest values.
  * The caller must ensure words stays stable during validation and application.
  * generation is a nonzero, non-reused identifier assigned by the module gate. */
-#define PATCH_PLAN_MAX_ENTRIES 368u
+#define PATCH_PLAN_MAX_ENTRIES 528u
 
 typedef struct {
     uint32_t base;
@@ -29,13 +29,16 @@ typedef enum {
     /* Retarget an existing direct J/JAL (opcode preserved) to replacement.
      * Its delay slot and predecessor are unchanged, so only the original
      * opcode, the reviewed target interval and the segment are checked. */
-    PATCH_RETARGET = 4
+    PATCH_RETARGET = 4,
+    /* A detector-authorized write, including entry veneers and delay slots.
+     * The producer checks the sequence. The plan checks bounds, overlap and preimage. */
+    PATCH_BOUND_WORD = 5
 } patch_kind;
 
 typedef struct {
     uint32_t address;
     uint32_t expected;
-    /* PATCH_WORD: literal replacement. PATCH_J/JAL/ENTRY_J: target address. */
+    /* Literal for PATCH_WORD and PATCH_BOUND_WORD. Address for the jump kinds and PATCH_RETARGET. */
     uint32_t replacement;
     /* The detector binding from which this write derives, in words from address. */
     int16_t origin;
@@ -76,7 +79,8 @@ typedef enum {
 
 /* Checks a complete plan without writing memory. Direct words and J/JAL only. The overwritten instruction and its
  * predecessor must be among those that could be moved (plan.c); a J/JAL needs an untouched NOP in its delay slot,
- * inside the range.
+ * inside the range. For a detector-authorized bound word, only the bounds, dependencies, overlap and preimage are
+ * checked here; the producer is responsible for the complete instruction sequence.
  *
  * It checks the structure only. That an entry is safe, that nothing leads into it, what the displaced instructions
  * mean and whether a delay slot is reached from elsewhere is for the caller to prove.

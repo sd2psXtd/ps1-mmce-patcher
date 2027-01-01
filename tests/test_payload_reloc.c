@@ -99,6 +99,30 @@ static void test_tracks(void) {
     pv2_payload_tracks(p, 20); assert(all - c->size == 4u * 79u);
     pv2_payload_tracks(p, 99); assert(c->size == all);
 }
+static void test_fragmented_placement(void) {
+    struct pv2_chunk chunks[] = {
+        {.size = 28, .align = 4}, {.size = 24, .align = 4}, {.size = 20, .align = 4},
+        {.size = 16, .align = 4}, {.size = 16, .align = 4}, {.size = 16, .align = 4},
+    };
+    const uint8_t dependencies[] = {1, 2, 3, 4, 5};
+    for (unsigned i = 1; i < 6; ++i) chunks[i].first_need = sizeof dependencies;
+    const struct pv2_payload_hook hook = {1, {0, 0}};
+    const struct pv2_payload payload = {.chunks = chunks, .chunk_count = 6, .hooks = &hook, .hook_count = 1,
+                                        .needs = dependencies, .need_count = sizeof dependencies};
+    const struct pv2_layout_result layout = {.range_count = 2,
+        .ranges = {{0x80040000u, 0x8004003cu}, {0x80040100u, 0x8004013cu}}};
+    const uint16_t name = 1;
+    const struct pv2_resident_request request = {.payload = &payload, .layout = &layout, .names = &name,
+                                                .name_count = 1, .called_count = 1};
+    uint8_t needed[PV2_MAX_CHUNKS] = {1, 1, 1, 1, 1, 1};
+    uint32_t addr[PV2_MAX_CHUNKS], scratch;
+    struct pv2_range ranges[] = {{0x80040000u, 0x8004003cu}, {0x80040100u, 0x8004013cu}};
+    struct pv2_resident_result result;
+    assert(pv2_payload_place(&payload, needed, ranges, 2, NULL, 0, addr, &scratch) == -2);
+    assert(pv2_resident_place(&request, needed, addr, &result) == 0);
+    assert(result.in_libcd && !result.lost && result.need_bytes == 120);
+    for (unsigned i = 0; i < 6; ++i) assert(needed[i] && addr[i]);
+}
 
 static uint8_t payload_file[PV2_PAYLOAD_FILE_SIZE];
 static uint32_t fetched;
@@ -120,6 +144,7 @@ int main(int argc, char **argv) {
         fclose(f);
     }
     test_tracks();
+    test_fragmented_placement();
     for (int v = 0; v < PV2_PAYLOAD_VARIANTS; ++v) {
         const struct pv2_payload *p = &pv2_payloads[v];
         FILE *f = fopen(argv[2 + 2 * v], "r");

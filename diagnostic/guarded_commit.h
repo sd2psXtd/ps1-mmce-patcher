@@ -27,7 +27,7 @@ enum p2_commit_result {
     P2_COMMIT_CACHE_FLUSH_FAILED
 };
 
-/* Integrates with the shared validated plan and repeat-application record.
+/* Integrates with the shared validated plan and optional repeat-application record.
  * Duplicates, overlaps, missing dependencies, bad preimages and unsafe entry
  * kinds are rejected by patch_plan_validate before stores. The plan and image
  * must remain stable through this call. PATCH_ALREADY_APPLIED is a no-op.

@@ -51,7 +51,7 @@ def compile_sources(out, flags, sources):
 
 def whole_program(out, name, bitcode, *options):
     """One object from all C sources (as the payload). Only launcher_main is called from assembly (start.S); memcpy, memset,
-    memmove and memcmp stay public for the calls llc emits itself. The launcher must end at 0x801f0c00 (loader.ld); with the
+    memmove and memcmp stay public for the calls llc emits itself. The launcher must fit its high RAM reservation (loader.ld); with the
     learned libcd tables separate objects no longer fit."""
     step = lambda what: out / ('%s-%s' % (name, what))
     run(LLVM / 'llvm-link', *bitcode, '-o', step('linked.bc'))

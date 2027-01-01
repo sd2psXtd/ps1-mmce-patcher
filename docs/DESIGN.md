@@ -14,10 +14,13 @@ the disc image format and the disc commands.
    (`take_payload_room`, `launcher/card.c`).
 2. **Probe the card.** No blob views: discs with modules are refused. No bursts: every byte is
    acknowledged. No overlay: see "Modules" below.
-3. **Modules** (`launcher/pack.c`). Every other PS-X EXE of the disc is patched and kept in the image. A
-   later start finds the result there and skips this step.
+3. **Modules** (`launcher/pack.c`). Every other PS-X EXE of the disc is patched and kept in the image. On a
+   cold single-disc start the launcher checks the boot EXE's kernel RAM before placing modules when it can load
+   the boot EXE in scratch RAM. A module that discovers persistent kernel tables triggers an early retry only if
+   an earlier module used that memory. A later start can reuse the module pack.
 4. **Boot EXE.** It is read into RAM, then analysed, planned and patched. The call sites are written last,
-   under guard (`diagnostic/guarded_commit.c`). A boot EXE that does not fit below the launcher takes
+   under guard (`diagnostic/guarded_commit.c`), together with edits to original entry veneers, BIOS stubs,
+   delay slots and movie code. A boot EXE that does not fit below the launcher takes
    another way: see "Programs that are too large".
    With a playlist (`.m3u`) steps 3 and 4 run for every disc: see [MULTI_DISC.md](MULTI_DISC.md).
 5. **Start.** The overlay is switched on, a warning stays on the screen for 4 seconds, the game starts.
@@ -531,9 +534,12 @@ The pack holds only the sectors that patching changed, plus a table that says wh
 serves them in place of the originals. A module can be read by the boot EXE, by another module or by its
 own overlay loader, and it always arrives patched. No resident needs to know about it.
 
-The table has a fixed number of entries, one for each run of changed sectors. `make_runs` joins runs that lie close
-together: the gap it accepts grows from 2 in single steps until the module fits into its share of the entries that are
-still free. The first start writes every sector of every run at about 23 KiB/s, so a gap that is too large costs seconds.
+The table has a fixed number of entries, one for each run of changed or guarded sectors. `make_runs` searches for the
+smallest gap that fits the module's quota. It leaves earlier runs alone when filling gaps and checks each proposed
+run against the existing table before writing it. Runs with the same guard that refer to the same backing sectors or
+only carry a guard can share sectors. An impossible quota or a conflicting claim falls back to the full pack.
+The index remembers that decision for the same disc and build.
+The first start writes every changed or included sector at about 23 KiB/s, so extra sectors cost time.
 
 **The head of the pack** is one more entry of that table: the first four sectors of the disc, which are empty on every
 PS1 disc. Through the window (sector + 0x80000) `read_pack` finds there the names of the modules, what LoadExec needs
@@ -653,8 +659,8 @@ them, and so is every copy of it on the disc. Exception: its resident is shared 
 | `PV2I` | module list, table and everything the boot EXE's plan needs to know about the modules | this launcher build, directory, boot EXE position, kernel setup and card abilities |
 | `PV2F` | facts of the boot EXE | this launcher build and this program text |
 
-The index is emptied before a pack is written and filled last, so an interrupted write leaves no usable
-index. Values that change from start to start (file handles, SIO rate) are written into the
+The index is emptied before a pack is written and filled after the card accepts the overlay, so an interrupted build
+or a rejected overlay leaves no usable index. Values that change from start to start (file handles, SIO rate) are written into the
 modules' residents again when they differ.
 
 Layout of `PV2P`: with an overlay the table (`OVL1`, see `ps1-mmce-disc.md`) at offset 0; the start values;
@@ -670,8 +676,8 @@ Exec needs, the segments and their bytes). Offsets of sectors are multiples of 2
 |---|---|
 | 0x80010000–0x801bafff | module being patched, later the boot EXE; at the top `PV2PAYLD.BIN`, until a program needs the room |
 | 0x801bb000–0x801bffff | calibration buffers; then the pack table, the index and the sector sums (`PACK_BUFFERS`) |
-| 0x801c0000–0x801f0bff | launcher. The linker script stops the build if it grows beyond this. What runs only before the first program is looked at (`EARLY`) lies where the plan is made later (`PLANNED`). |
-| 0x801f0c00–0x801f7fff | layout workspace; the stack window of the game |
+| 0x801c0000–0x801f1fff | launcher, including the checked patch plan. What runs only before the first program is looked at (`EARLY`) lies where the plan is made later (`PLANNED`). A staged module's stack window can begin at 0x801f0c00, since the starter installs its bytes after the launcher has finished. |
+| 0x801f2000–0x801f7fff | layout workspace and ISO sector buffer, then the directly loaded boot EXE's stack window |
 | 0x801f8000–0x801fcfff | launch request at start, then the detection workspace |
 | 0x801fd000–0x801fefff | launcher stack |
 | 0x801ff000–0x801fffff | tables of the pack (`VALUES` in `launcher/pack.c`), then the last step of the start |
@@ -707,5 +713,5 @@ below 0x801fff00, and Cheesy goes through a list there that only ends at such a 
 - Test with whole games, not only with starts: 20 real faults showed only in runs of whole discs. Compare with an unpatched run before looking for a fault here:
   Tekken 2 and Parasite Eve II also stop without the patch in PCSX-Redux.
 - A test with random input proves little about one game: before looking for a fault, run it again with other input (`Resident Evil`, `Omega Boost` and six more only looked dark).
-- The launcher has less than 1 KB left (`launcher/build.py` prints its end; the limit is 0x801f0c00). Large buffers that are needed only for a
+- The launcher is limited to 0x801f2000 (`launcher/build.py` prints its end). Large buffers that are needed only for a
   moment belong into the ranges above, not into `.bss`.
