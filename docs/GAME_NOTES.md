@@ -92,6 +92,9 @@ more: "unresolved exception".
 
 `payload/v2_sdk.c`, `payload/v2_stream.c`, `payload/v2_disc.c`, `payload/libcd/`.
 
+- **The error in `CdStatus` is the last command's, not the first byte of its reply.** That is the track after `GetlocP` and the minute after
+  `GetlocL`. Spyro 2 asks for the position in every frame, took track 1 for an error and began its music, and every dialogue, again twice
+  a second: silence, and no talking.
 - **A callback after `CdControlF` returned.** Spyro sends Setloc and only then waits for its callback; one that came inside the call was never seen. Parasite Eve
   II sets the callback right after the command. Gran Turismo 2 takes the size of its reads from the result its callback gets for GetTD, read 0 and never
   finished.

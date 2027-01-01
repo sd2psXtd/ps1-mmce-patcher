@@ -8,7 +8,7 @@ struct cd_state {
     volatile uint32_t remaining;     /* sectors of a CdRead still to come */
     volatile int pumping;            /* somebody reads: nobody else may */
     volatile int current_lba, read_error, preserve_location;
-    int command_error;
+    int command_error;               /* of the last command: CD_FAILED */
     uint32_t read_lba, read_offset;
     uint8_t *read_destination;
     void (*read_callback)(int, uint8_t *);
@@ -24,6 +24,10 @@ extern struct cd_state cd_state;
 #define CD_LID 0x10u
 extern volatile uint8_t cd_playing;
 #define CD_PLAYING ((int8_t)cd_playing < 0)
+/* The last command failed: bit 8 until CdSync has told it, the low byte (the error bit of the drive's status) until the next command. The
+ * reply cannot tell it: GetlocP begins with the track and GetlocL with the minute, not with the status. Spyro 2 calls
+ * CdStatus after each GetlocP, took track 1 for an error and began its music again and again. */
+#define CD_FAILED 0x101
 /* Eight bytes: the drive's status now (or an error), a reply for the program. to: may be 0. */
 void cd_make_status(uint8_t *to, int error);
 void cd_copy_reply(uint8_t *to, const uint8_t *from);
@@ -38,9 +42,9 @@ void cd_copy_reply(uint8_t *to, const uint8_t *from);
                 "lui $1,%%hi(%1)\n lw $1,%%lo(%1)($1)\n nop\n" \
                 "or $2,$2,$1\n sltu $2,$0,$2\n sll $2,$2,5\n" \
                 "lui $1,%%hi(%2)\n lbu $1,%%lo(%2)($1)\n ori $2,$2,2\n or $2,$2,$1\n" \
-                "lui $1,%%hi(%3)\n lbu $1,%%lo(%3)($1)\n nop\n andi $1,$1,1\n" \
+                "lui $1,%%hi(%3)\n lbu $1,%%lo(%3)($1)\n" \
                 "jr $31\n or $2,$2,$1\n.set pop" \
-                :: "i"(&cd_state.remaining), "i"(active), "i"(&cd_playing), "i"(&cd_state.command_result[0])); \
+                :: "i"(&cd_state.remaining), "i"(active), "i"(&cd_playing), "i"(&cd_state.command_error)); \
     }
 int cd_init(void);
 int cd_control(uint8_t command, const uint8_t *parameter, uint8_t *result);

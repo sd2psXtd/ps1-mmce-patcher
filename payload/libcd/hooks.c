@@ -132,7 +132,6 @@ int cd_init(void) {
 }
 PV2_STUB(CdSetDebug, cd_debug)
 int cd_debug(int level) { int old=debug_level; debug_level=level; return old; }
-uint8_t cd_command_status(void) { return cd_state.command_result[0]; }
 int pv2_cd_mode(void);
 #ifdef MMCE_STREAM
 static int control_impl(uint8_t cmd, const uint8_t *p, uint8_t *result) {
@@ -144,18 +143,18 @@ int cd_control(uint8_t cmd, const uint8_t *p, uint8_t *result) {
 #ifdef MMCE_STREAM
     int handled=cd_stream_control(cmd,p,cd->command_result);
     if(handled>=0&&cmd!=8&&cmd!=9){
-        cd->command_error=!handled;command_status(result);return handled;
+        cd->command_error=(handled-1)&CD_FAILED;command_status(result);return handled;
     }
 #endif
     int disc_handled=cd_disc_control(cmd,p,cd->command_result);
     if(disc_handled>0){command_status(result);return 1;}
-    if(!disc_handled){cd->command_error=1;cmd=0;}
+    if(!disc_handled){cd->command_error=CD_FAILED;cmd=0;}
     switch(cmd) {
     case 2: case 0x15: case 0x16:
         /* SeekL/SeekP without parameters seek to the last Setloc target
          * (Silent Hill: Setloc, then CdControl(CdlSeekL, 0)). */
         if(!p&&cmd!=2){cd->preserve_location=1;break;}
-        { int lba=p?cd_pos_to_lba(p):NO_LBA; if(lba<-150) cd->command_error=1; else {if(lba<0)lba=0;   /* before the first track: the drive takes it (Speed Racer: 00:00:00) */
+        { int lba=p?cd_pos_to_lba(p):NO_LBA; if(lba<-150) cd->command_error=CD_FAILED; else {if(lba<0)lba=0;   /* before the first track: the drive takes it (Speed Racer: 00:00:00) */
             cd->preserve_location=1;cd->current_lba=lba;
 #ifdef MMCE_STREAM
             cd_stream_set_location(cmd==0x15?~lba:lba);
@@ -191,7 +190,7 @@ int cd_control(uint8_t cmd, const uint8_t *p, uint8_t *result) {
 #endif
         break; }
 #ifndef MMCE_STREAM
-    case 0x0e: if(!p || (p[0]&0x30)) cd->command_error=1; break;
+    case 0x0e: if(!p || (p[0]&0x30)) cd->command_error=CD_FAILED; break;
 #endif
     /* Getstat, Getparam (below), and Standby and Reset, which have nothing to do. A program may go on asking
      * until the drive takes them (Grandia: Getparam, Ape Escape: Standby). No program gives commands that do not exist. */
@@ -222,10 +221,10 @@ int cd_sync(int mode,uint8_t *p) {
     if (mode==1&&pv2_sdk_busy()) return 0;   /* The Hive waits until its seek is not complete yet */
     pv2_sdk_deliver(0);         /* what is complete has been reported (Wing Commander IV sets its own callback after that) */
 #endif
-    int state=cd->command_error?5:2;
+    const unsigned error=(unsigned)cd->command_error;
+    cd->command_error=error&1; /* SDK consumes DiskError; completion remains latched. */
     command_status(p);
-    cd->command_error=0; /* SDK consumes DiskError; completion remains latched. */
-    return state;
+    return (int)(error>>8)*3+2;   /* 5 or 2 */
 }
 PV2_STUB(CdDataSync, cd_data_sync)
 int cd_data_sync(int mode) { (void)mode; return cd_state.read_error?-1:0; }

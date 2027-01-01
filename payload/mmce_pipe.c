@@ -1172,8 +1172,7 @@ void cd_idle_poll(int target, const volatile int *counter) {
 /* libcd's CdRead ends with a Pause, and the sync callback hears of its completion (CdlDiskError after a failed read).
  * Some programs see the end of a read that way (Spyro: Year of the Dragon). Reported through v2_sdk.c's queue once
  * the read is over. */
-extern int cd_data_sync(int mode);
-extern void pv2_sdk_queue_complete(int status);
+extern void pv2_sdk_queue_complete(int error);
 #ifdef PV2_DEBUG
 static const uint8_t *dbg_read_dst;
 static uint32_t dbg_read_count, dbg_read_lba;
@@ -1201,7 +1200,7 @@ void pv2_read_end_check(void) {
         (void)debug_line(line);
     }
 #endif
-    pv2_sdk_queue_complete(cd_data_sync(1) < 0 ? 5 : 2);
+    pv2_sdk_queue_complete(cd_state.read_error);
 }
 #ifdef MMCE_STREAM
 /* The way into every read (cd_read, CdReadFile via cd_read) registers the

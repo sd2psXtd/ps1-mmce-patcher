@@ -103,7 +103,7 @@ sed -n -e '/^static mmce_fs_read_state_t pending;/,/^static uint32_t pending_del
 cc -std=c99 -Wall -Wextra -Werror -fsanitize=address,undefined -g -I"$work" $P/tests/test_file_step.c -o "$work/test_file_step"
 "$work/test_file_step"
 # Drive commands that have to do with no stream.
-{ echo '#ifdef MMCE_STREAM'; sed -n -e '/^static uint8_t drive_status/,/^}/p' -e '/^void cd_make_status/,/^}/p' $P/payload/libcd/hooks.c; echo '#define status cd_make_status'; sed -n '/^static int control_impl/,/^}/p' $P/payload/libcd/hooks.c; sed -n '/^int pv2_read_mode/,/^}/p' $P/payload/v2_sdk.c; } > "$work/commands.inc"
+{ echo '#ifdef MMCE_STREAM'; sed -n -e '/^static uint8_t drive_status/,/^}/p' -e '/^void cd_make_status/,/^}/p' $P/payload/libcd/hooks.c; echo '#define status cd_make_status'; sed -n '/^#define CD_FAILED/p' $P/payload/libcd/hooks.h; sed -n -e '/^static int control_impl/,/^}/p' -e '/^int cd_sync/,/^}/p' $P/payload/libcd/hooks.c; sed -n '/^int pv2_read_mode/,/^}/p' $P/payload/v2_sdk.c; } > "$work/commands.inc"
 cc -std=gnu99 -Wall -Wextra -Werror -fsanitize=address,undefined -g -I"$work" $P/tests/test_commands.c -o "$work/test_commands"
 "$work/test_commands"
 # The lid and the next disc of a playlist, against a model of the CD controller and of the card.

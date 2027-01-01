@@ -18,7 +18,7 @@ static int cd_stream_control(uint8_t cmd, const uint8_t *p, uint8_t *r) {
     (void)p;
     if (cmd == 8 || cmd == 9) { cd_stream_stop(); return 1; }   /* it stops itself, once: a second stop would lose the sector it keeps */
     if (cmd != 6 && cmd != 0x1b && cmd != 0x0e && cmd != 0x10 && cmd != 0x11 && cmd != 0x1a) return -1;
-    memset(r, 0, 8); r[0] = 0x22; ++streams;
+    memset(r, 0, 8); r[0] = cmd == 0x11 ? 1 : 0x22; ++streams;   /* GetlocP: the track */
     return 1;
 }
 static int cd_disc_control(uint8_t cmd, const uint8_t *p, uint8_t *r) { (void)p; (void)r; return cmd == 0x13 || cmd == 0x14 ? 1 : -1; }
@@ -31,6 +31,8 @@ static void cd_stream_stop(void) { cd_playing = 0; ++stops; }
 static void crash_mmce_cancel_read(void) { ++cancelled; }
 static int pv2_cd_mode(void) { return mode; }
 static int locks;
+static int pv2_sdk_busy(void) { return 0; }
+static void pv2_sdk_deliver(void *invoke) { (void)invoke; }
 static uint32_t worker_lock(void) { ++locks; return 0; }
 static void worker_unlock(uint32_t sr) { (void)sr; --locks; }
 #define invalidate_completion() ((void)(cd->completion_pending = 0))
@@ -58,10 +60,13 @@ int main(void) {
     for (unsigned cmd = 1; cmd < 0x20; ++cmd) {
         const uint8_t *p = cmd == 2 || cmd == 0x15 || cmd == 0x16 ? time : cmd == 0x0d ? file : 0;
         memset(r, 0x55, 8);
-        if (!control_impl((uint8_t)cmd, p, r) || r[0] & 1 || state.command_error) die("command refused");
+        if (!control_impl((uint8_t)cmd, p, r) || (r[0] & 1) != (cmd == 0x11) || state.command_error) die("command refused");
     }
     if (control_impl(2, bad, r) || r[0] != 3) die("a position that does not exist");
     if (state.current_lba != 17) die("Setloc");
+    /* CdStatus has the error until the next command (bit 0), CdSync tells it once. Track 1 of a GetlocP is none (Spyro 2). */
+    if (cd_sync(1, r) != 5 || cd_sync(1, r) != 2 || !(state.command_error & 1)) die("an error is told once, and stays in the status");
+    if (!control_impl(0x11, 0, r) || r[0] != 1 || state.command_error & 1 || cd_sync(1, r) != 2 || r[0] != 1) die("GetlocP: the track is no error");
     if (!control_impl(2, (uint8_t[3]){0, 0, 0}, r) || r[0] == 3 || state.command_error || state.current_lba) die("a position before the first track");
     state.current_lba = 17;
     static const uint8_t want[8] = {2, 0xe0, 0, 3, 9, 0, 0, 0};

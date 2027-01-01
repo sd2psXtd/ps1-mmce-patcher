@@ -35,7 +35,6 @@ typedef void (*pv2_cd_callback)(int, uint8_t *);
 
 int poc_cd_control(uint8_t cmd, const uint8_t *param, uint8_t *result);
 int poc_cd_init(void);
-uint8_t cd_command_status(void);
 void cd_make_status(uint8_t *to, int error);
 void cd_copy_reply(uint8_t *to, const uint8_t *from);
 
@@ -113,14 +112,13 @@ void pv2_sdk_deliver(pv2_invoke_fn invoke) {
     SDK;
     if (s->status && !s->in_callback) run_queued(invoke);
 }
-void pv2_sdk_queue_complete(int status) {
+void pv2_sdk_queue_complete(int error) {
     SDK;
 #ifdef PV2_DEBUG
     ++pv2_dbg_queued;
 #endif
-    for (unsigned i = 0; i < 8; ++i) s->reply[i] = 0;
-    s->reply[0] = cd_command_status();
-    s->status = status;
+    cd_make_status(s->reply, error);
+    s->status = error * 3 + 2;   /* 5 or 2 */
     s->command = 9;   /* CdlPause, which CdLastCom tells the sync callback */
 }
 /* The kept completion has the command's whole result, as the drive's interrupt gives it to the callback (Gran Turismo
