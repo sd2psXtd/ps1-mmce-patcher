@@ -261,7 +261,9 @@ impl App {
                     let mut notes: Vec<String> = packed.warning.into_iter().collect();
                     let has = |tag: &str| packed.tags.iter().any(|t| t == tag.as_bytes());
                     if compatibility::missing(&serial, has) {
-                        notes.push("This image does not start: make it with the Python app, mmce-companion.pyz".into());
+                        notes.push(
+                            "This image is missing executable metadata needed to start".into(),
+                        );
                     } else if !known.is_empty() {
                         notes.push(known.into());
                     }

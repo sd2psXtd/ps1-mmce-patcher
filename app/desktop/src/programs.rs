@@ -1,6 +1,5 @@
 //! The list of the programs on a disc and what is inside the packed ones: blobs PEXE, UEXE,
 //! EEXE and REXE, as `put_programs()` of `mmce_disc.py` in ps1-mmce writes them.
-//! Not here: The Legend of Dragoon (`bpe_program`), see the README.
 
 use crate::console::{self, Console, Files, Programs, Sectors};
 use crate::cpu::{self, word, RAM};
@@ -10,6 +9,7 @@ use crate::unpack::{self, cd_words};
 use anyhow::{bail, ensure, Result};
 use regex::bytes::Regex as BytesRegex;
 use regex::Regex;
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::LazyLock;
@@ -623,12 +623,16 @@ impl<'a> Disc<'a> {
     }
 
     /// The blob UEXE: what is inside those programs that unpack themselves, with its LBAs.
-    /// `started`: a loader's LBA and its program.
-    fn unpacked(&self, found: &[(u32, u32)], started: Option<(u32, Vec<u8>)>) -> (Vec<u8>, usize) {
+    /// `nested`: programs already unpacked, indexed by the loader's LBA.
+    fn unpacked(
+        &self,
+        found: &[(u32, u32)],
+        mut nested: BTreeMap<u32, Vec<u8>>,
+    ) -> (Vec<u8>, usize) {
         let mut inside = Vec::new();
         for &(lba, size) in found {
-            let exe = match &started {
-                Some((at, exe)) if *at == lba => Some(exe.clone()),
+            let exe = match nested.remove(&lba) {
+                Some(exe) => Some(exe),
                 _ if size != 0 => unpack::unpack(&self.read(lba, size as usize), self.cancel),
                 _ => None,
             };
@@ -932,18 +936,34 @@ impl Index {
 pub fn index(file: &File, h: &Header, scan: &Scan, cancel: &dyn Fn() -> bool) -> Result<Index> {
     ensure!(!h.tracks.is_empty(), "The image has no tracks");
     let disc = Disc { file, h, cancel };
-    let found = &scan.found;
+    let mut nested = BTreeMap::new();
+    for pair in scan.found.windows(2) {
+        let (lba, size) = pair[0];
+        if size != 0 && pair[1].0 == lba + 1 {
+            ensure!(!cancel(), "Stopped");
+            if let Some(exe) = unpack::bpe_program(&disc.read(lba, size as usize)) {
+                nested.insert(lba, exe);
+            }
+        }
+    }
+    // A validated inner header belongs to the loader, not to a second program on disc.
+    let found: Vec<_> = scan
+        .found
+        .iter()
+        .copied()
+        .filter(|&(lba, _)| lba == 0 || !nested.contains_key(&(lba - 1)))
+        .collect();
     let files = disc.files();
     let mut listed = found.clone();
-    listed.extend(disc.restarted(found, &files));
+    listed.extend(disc.restarted(&found, &files));
     let mut pexe = (listed.len() as u32).to_le_bytes().to_vec();
     for v in listed.iter().flat_map(|&(lba, size)| [lba, size]) {
         pexe.extend_from_slice(&v.to_le_bytes());
     }
-    let (mut started, mut program) = disc.started(found, &files);
-    let mut handed = disc.packed(found);
+    let (mut started, mut program) = disc.started(&found, &files);
+    let mut handed = disc.packed(&found);
     if handed.0.is_empty() {
-        handed = disc.handed(found, &files);
+        handed = disc.handed(&found, &files);
     }
     if handed.0.len() > 1 {
         started.clear(); // the loader has more than one, and gets them all
@@ -951,11 +971,13 @@ pub fn index(file: &File, h: &Header, scan: &Scan, cancel: &dyn Fn() -> bool) ->
     } else if !started.is_empty() || program.is_some() {
         handed = Programs::default();
     }
-    let nested = program.and_then(|p| {
+    if let Some((lba, exe)) = program.and_then(|exe| {
         let boot = files.get(&disc.boot_path(&files))?;
-        Some((boot.0, p))
-    });
-    let (uexe, inside) = disc.unpacked(found, nested);
+        Some((boot.0, exe))
+    }) {
+        nested.insert(lba, exe);
+    }
+    let (uexe, inside) = disc.unpacked(&found, nested);
     let eexe = disc.shown(&handed);
     let rexe = disc.raw(scan, &files, &started);
     if cancel() {

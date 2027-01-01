@@ -228,8 +228,9 @@ fn info(path: &Path, bytes: u64) -> Value {
             result["name"] = json!(name);
             result["index"] = index;
             let has = |tag: &str| dir.entries.iter().any(|entry| entry.name() == tag);
-            result["programs"] = json!(has("PEXE") && !compatibility::outdated(&serial, has));
-            result["missing_programs"] = json!(compatibility::missing(&serial, has));
+            let missing = compatibility::missing(&serial, has);
+            result["programs"] = json!(has("PEXE") && !missing);
+            result["missing_programs"] = json!(missing);
             result["cover"] = json!(dir.entries.iter().any(|e| e.name() == "XCOV"));
         }
         Err(error) => result["error"] = json!(format!("{error:#}")),
@@ -291,11 +292,7 @@ impl Library {
             let (mut known, runs) = compatibility::notes(&serial);
             let missing = discs.iter().any(|d| d["missing_programs"] == true);
             if missing {
-                known = if discs.iter().any(|d| d["programs"] == false) {
-                    "Does not start before it is brought up to date"
-                } else {
-                    "Does not start: make the image with the Python app, mmce-companion.pyz"
-                };
+                known = "Does not start before it is brought up to date";
             }
             let playlist = folder.join(format!("{}.m3u", first["game"].as_str().unwrap_or(title)));
             let where_ = folder

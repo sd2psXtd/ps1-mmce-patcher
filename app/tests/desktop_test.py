@@ -10,6 +10,7 @@ import sys
 import tempfile
 import urllib.parse
 import zipfile
+from unittest.mock import patch
 
 from app_test import (Client, PAGE, check_background, check_cover_and_title, check_discs_on_computer,
                       check_patcher_on_computer, mmce_disc, pack_items, preparing, samples, work)
@@ -138,13 +139,61 @@ def blob(image, tag):
 
 def incomplete_lists(client, sd):
     """Games that need more than PEXE: the page offers to renew those lists that this app can complete."""
-    for boot, old in ('SLUS_012.34', True), ('SCUS_944.91', False), ('SLES_900.60', False):
+    for boot, old in ('SLUS_012.34', True), ('SCUS_944.91', True), ('SLES_900.60', False):
         folder = work / boot
         folder.mkdir()
         cue = samples.disc(folder, boot, boot)
         same_as_python(client, sd, cue, cue)
         game, = [g for g in client.call('card', path=str(sd))['games'] if g['id'] == boot]
         assert game['old'] == old and game['runs'] == (boot == 'SLES_900.60'), game
+
+
+def bpe_programs(client, sd):
+    """A synthetic BPE loader with literal and pair-coded blocks, also on an older MMCD."""
+    to = 0x80010000
+    plain = unpack_samples.exe(to, to, unpack_samples.real(to))[:4096] + bytes([1]) * 2048
+    literal = struct.pack('<I', 2048) + b'\xff\x80\xfe' + plain[2048:4096] + b'\0'
+    pairs = struct.pack('<I', 2048) + b'\x00\x01\x01\xff\x81\xfd' + bytes(1024)
+    pairs += bytes(-len(pairs) % 4)
+
+    def wrap(packed):
+        body = plain[:512] + struct.pack('<I', 4096) + b'BPE\x1a' + packed
+        body = body.ljust(6144, b'\0') + struct.pack('<4I', *range(0x1f801800, 0x1f801804))
+        return unpack_samples.exe(0x80101800, 0x80100000, struct.unpack('<%dI' % (len(body) // 4), body))
+
+    outer = wrap(literal + pairs + bytes(4))
+    boot = 'SCUS_945.84'
+    cnf = ('BOOT = cdrom:\\' + boot + ';1\r\n').encode()
+    cue = write_disc(work / 'bpe', 'Packed boot', {'SYSTEM.CNF': (20, cnf), boot: (22, outer)})
+    _, image, _ = same_as_python(client, sd, cue, cue)
+    assert blob(image, 'PEXE') == struct.pack('<3I', 1, 22, len(outer))
+    assert blob(image, 'UEXE')[2048:] == plain
+
+    old = sd / 'Earlier import.mmcd'
+    with patch.object(mmce_disc, 'put_programs', lambda f: mmce_disc.put_blob(
+            f, 'PEXE', struct.pack('<5I', 2, 22, len(outer), 23, len(plain)))):
+        mmce_disc.pack(cue, old)
+
+    def entry():
+        return next(g for g in client.call('card', path=str(sd))['games']
+                    if g['discs'][0]['path'] == str(old))
+
+    assert entry()['old'] and not entry()['runs']
+    client.call('programs', paths=[str(old)])
+    job, = client.finish()
+    assert job['state'] == 'done', job
+    assert not entry()['old'] and entry()['runs']
+    assert blob(old, 'PEXE') == blob(image, 'PEXE')
+    assert blob(old, 'UEXE') == blob(image, 'UEXE')
+    client.call('clear')
+
+    # A cycle in the dictionary prevents validation. Keep the candidate header on disc.
+    cycle = struct.pack('<I', 2048) + b'\x01\x01\x01\x00\x00\xff\x82\xfc'
+    broken = wrap(literal + cycle)
+    cue = write_disc(work / 'bpe-broken', 'Broken packed boot', {boot: (22, broken)})
+    _, image, _ = same_as_python(client, sd, cue, cue)
+    assert blob(image, 'UEXE') is None
+    assert struct.unpack_from('<I', blob(image, 'PEXE'))[0] == 2
 
 
 def packed_and_raw_programs(client, sd):
@@ -320,6 +369,7 @@ def check(binary, sd):
             archives(client, sd)
             audio_and_chd(client, sd)
             packed_and_raw_programs(client, sd)
+            bpe_programs(client, sd)
             incomplete_lists(client, sd)
             subchannel_files(client, sd)
             old_encodings(client, sd)

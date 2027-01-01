@@ -49,9 +49,6 @@ python3 ps1-mmce/tools/mmce_disc.py pack "Game (USA).cue" "Game (USA).mmcd"
 For a few games making an image takes longer: some programs unpack themselves on the console, and the app runs them on a model of
 the console to get at the program inside. That is a few seconds with the desktop app and up to five minutes with the Python tools.
 
-**The Legend of Dragoon** needs the Python tools (`mmce-companion.pyz` or `mmce_disc.py`): the desktop app makes an image of it
-that does not start. It leaves images from the Python tools as they are, see [what it leaves out](MODCHIP_CHECK.md#what-the-rust-app-leaves-out).
-
 The app says so if a game is known not to work, or not fully (see [Compatibility](COMPATIBILITY.md)). Inside archives and CHD
 images it only sees that when the image is made.
 
@@ -61,7 +58,7 @@ app takes it along. It warns if a disc looks as if it needs one. Without it such
 time after the start.
 
 **Images of an older version** may lack the list of programs, or a part of it. The app finds them and adds it: *Library* → *Bring older
-images up to date*.
+images up to date*. Use this for earlier imports of *The Legend of Dragoon*.
 
 **Prepare them for the console** (beside the import button, and *Prepare N games for your console* on the *Library* page) lets the app do
 what the console otherwise does at a game's first start; see [Starting a game](#starting-a-game). It takes about a second for most games. The app has to

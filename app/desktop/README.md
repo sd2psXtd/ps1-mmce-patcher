@@ -61,9 +61,6 @@ mmce-companion --pack GAME.cue OUT.mmcd   # import one disc
 
 ## What it does not do
 
-- The Legend of Dragoon: use the Python tool, see
-  [what the Rust app leaves out](../../docs/MODCHIP_CHECK.md#what-the-rust-app-leaves-out).
-  An index that the Python tool made is not replaced by a smaller one.
 - Unpacking an image back to CUE/BIN, verifying and compacting: `mmce_disc.py`.
 - An image it makes differs from the Python tool's in the blob directory only: it is written
   once, not once per blob. In an image from a ZIP, CHD or a file without CUE sheet, `NAME` is

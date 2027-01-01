@@ -24,10 +24,6 @@ fn listed(key: &str, serial: &str) -> bool {
 
 /// Whether a game that needs more than `PEXE` has an image without it.
 pub fn missing(serial: &str, has: impl Fn(&str) -> bool) -> bool {
-    listed("bpe", serial) && !has("UEXE") || outdated(serial, has)
-}
-
-/// As `missing`, but only where "Bring older images up to date" of this app adds what is missing.
-pub fn outdated(serial: &str, has: impl Fn(&str) -> bool) -> bool {
-    listed("exec", serial) && !["UEXE", "EEXE", "REXE"].into_iter().any(has)
+    (listed("bpe", serial) && !has("UEXE"))
+        || (listed("exec", serial) && !["UEXE", "EEXE", "REXE"].into_iter().any(has))
 }

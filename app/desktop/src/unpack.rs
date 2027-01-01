@@ -1,5 +1,4 @@
 //! Programs that unpack themselves or that a loader unpacks: `psx_unpack.py` of ps1-mmce.
-//! The Legend of Dragoon's packing (`bpe_program`) is not here.
 
 use crate::cpu::{self, word, Bus, Cpu, Halt, Regs, Why, RAM, STOP};
 use std::rc::Rc;
@@ -240,8 +239,90 @@ pub fn program(pc: u32, r: &Regs, now: &[u8], before: &[u8]) -> Option<Vec<u8>> 
     Some(exe)
 }
 
+/// A PS-X EXE with a compact inner header followed by byte-pair encoded text.
+pub fn bpe_program(exe: &[u8]) -> Option<Vec<u8>> {
+    const HEADER: usize = 2048;
+    const INNER_HEADER: usize = 512;
+    if !exe.starts_with(b"PS-X EXE") {
+        return None;
+    }
+    let body = exe.get(HEADER..)?.get(..word(exe, 0x1c) as usize)?;
+    if !body.starts_with(b"PS-X EXE") || body.get(INNER_HEADER + 4..INNER_HEADER + 8)? != b"BPE\x1a"
+    {
+        return None;
+    }
+    let (entry, base, length) = (word(exe, 0x10), word(exe, 0x18), word(exe, 0x1c));
+    let (pc, to, size) = (word(body, 0x10), word(body, 0x18), word(body, 0x1c));
+    let load_end = to.checked_add(size)?;
+    if !(base..base.checked_add(length)?).contains(&entry)
+        || !(0x8001_0000..0x8020_0000).contains(&base)
+        || to < 0x8001_0000
+        || !(to..load_end).contains(&pc)
+        || load_end > base
+        || (pc | to | size) & 3 != 0
+        || size != word(body, INNER_HEADER)
+    {
+        return None;
+    }
+
+    let mut inner = Vec::with_capacity(HEADER + size as usize);
+    inner.extend_from_slice(&body[..INNER_HEADER]);
+    inner.resize(HEADER, 0);
+    let mut pos = INNER_HEADER + 8;
+    let end = HEADER + size as usize;
+    loop {
+        let count = u32::from_le_bytes(body.get(pos..pos + 4)?.try_into().ok()?) as usize;
+        pos += 4;
+        if count == 0 {
+            return (inner.len() == end && cd_words(&inner)).then_some(inner);
+        }
+        if count > 2048 || count > end - inner.len() {
+            return None;
+        }
+        let mut bytes = body.get(pos..)?.iter().copied();
+        bpe_block(&mut bytes, count, &mut inner)?;
+        pos = (body.len() - bytes.len()).next_multiple_of(4);
+    }
+}
+
+fn bpe_block(bytes: &mut impl Iterator<Item = u8>, count: usize, out: &mut Vec<u8>) -> Option<()> {
+    let mut pairs = [None; 256];
+    let mut index = 0;
+    while index < pairs.len() {
+        let mut length = usize::from(bytes.next()?) + 1;
+        if length > 128 {
+            // A high control byte skips literals, then defines one symbol if the table continues.
+            index += length - 128;
+            length = usize::from(index < pairs.len());
+        }
+        for (symbol, entry) in pairs.get_mut(index..index + length)?.iter_mut().enumerate() {
+            let left = bytes.next()?;
+            if usize::from(left) != index + symbol {
+                *entry = Some((left, bytes.next()?));
+            }
+        }
+        index += length;
+    }
+    let mut stack = Vec::new();
+    for _ in 0..count {
+        let mut symbol = stack.pop().or_else(|| bytes.next())?;
+        while let Some((left, right)) = pairs[usize::from(symbol)] {
+            if stack.len() == pairs.len() {
+                return None; // A cyclic dictionary cannot finish producing a symbol.
+            }
+            stack.push(right);
+            symbol = left;
+        }
+        out.push(symbol);
+    }
+    stack.is_empty().then_some(())
+}
+
 /// The programs inside the PS-X EXE `exe`, in the order they run.
 fn programs(exe: &[u8], limit: u64, cancel: &dyn Fn() -> bool) -> Vec<Vec<u8>> {
+    if let Some(inner) = bpe_program(exe) {
+        return vec![inner];
+    }
     let mut found: Vec<Vec<u8>> = Vec::new();
     if cd_words(exe) {
         return found;
