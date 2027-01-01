@@ -13,6 +13,7 @@
     "category": "Utility",
     "license": "MIT",
     "resources": { "../../LICENSE": "LICENSE", "../freepsxboot-LICENSE.txt": "FreePSXBoot-LICENSE.txt" },
+    "macOS": { "signingIdentity": "-" },
     "shortDescription": "Manage PlayStation games on an MMCE SD card"
   }
 }
