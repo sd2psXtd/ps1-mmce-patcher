@@ -84,6 +84,31 @@ All four discs in each of the German, Japanese and North American sets produced 
 decompressor for their region. Each regional program has 28 recognised CD call sites. Gameplay and disc changes
 still need runtime testing. For existing images use *Games → Bring older images up to date*.
 
+### What the Rust app leaves out
+
+The image tool in Python (`ps1-mmce/tools/`) and the app built on it support this game. The desktop app in Rust (`app/desktop`) has
+the rest of the program search, but not this part. It was left out on purpose: the only use of this step is to start the
+game without the loader that holds the check, and the author of the port (Claude) does not write code for that.
+
+| Python | What it does | In the Rust app |
+|---|---|---|
+| `bpe_program()` in `psx_unpack.py`, called first by `programs()` | recognises the loader and decodes the game's text | missing |
+| `nested` in `put_programs()`, `mmce_disc.py` | keeps the embedded header, at the sector after the loader, out of `PEXE` | missing: that header is listed as a program of its own |
+| the same `nested`, handed to `unpacked_programs()` | stores the game in `UEXE` under the LBA of the loader | missing: no such entry |
+| `test_bpe()` in `tests/psx_unpack_test.py` | the decoder, with a made-up program | no counterpart |
+
+What that means:
+
+- An image **made by the Rust app** has no `UEXE` entry for the loader. The launcher finds only the loader, and the game does not run
+  (all 12 discs). No other game is known to need this step.
+- An image **made by the Python tool** keeps working. *Bring older images up to date* in the Rust app leaves the index of an image
+  alone if it lists a program that the app cannot find itself.
+- **To add the index** to an image: `python3 ps1-mmce/tools/mmce_disc.py programs GAME.mmcd`, or *Bring older images up to date* in the
+  Python app. Nothing else in the image changes.
+
+To close the gap, port the two functions above; `UEXE` and the launcher need no change. The format of the blobs is in
+`ps1-mmce/doc/ps1-mmce-image.md`.
+
 ## Verification and limits
 
 A host scan of 7,681 distinct executables found 49 region-first and seven direct-start matches, including secondary
