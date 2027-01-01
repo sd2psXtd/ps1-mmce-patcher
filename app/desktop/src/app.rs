@@ -194,6 +194,7 @@ impl App {
 
     fn pack(&self, args: &Value) -> Result<Value> {
         let root = card::folder(string(args, "card_path")?)?;
+        let real_root = root.canonicalize()?; // on Windows in another form than `root`
         let mut base = root.clone();
         for part in args["folder"]
             .as_str()
@@ -224,7 +225,7 @@ impl App {
             for parent in output.ancestors().skip(1).take_while(|p| *p != root) {
                 if parent.exists() {
                     ensure!(
-                        parent.canonicalize()?.starts_with(&root),
+                        parent.canonicalize()?.starts_with(&real_root),
                         "Game folder is outside the card"
                     );
                 }
