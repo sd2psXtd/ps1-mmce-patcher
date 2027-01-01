@@ -9,7 +9,10 @@ env:
   # Tags of the projects it is built with (public repositories, checked out without credentials).
   PS1_MMCE_REF: v1.1.0
   PS1_EXE_LOADER_REF: v1.0.0
-  PS1_MMCE_BOOT_REF: v1.0.0       # the boot cards for the companion app are built from it
+  # The boot cards for the companion app, and the SDK and loader of that release: the same input gives the same
+  # cards, and these are the ones that were tried on consoles.
+  PS1_MMCE_BOOT_REF: v1.0.0
+  PS1_MMCE_BOOT_DEPENDENCIES_REF: v1.0.0
 
 permissions:
   contents: read
@@ -35,16 +38,26 @@ jobs:
         with:
           repository: sd2psXtd/ps1-mmce-boot
           ref: ${{ env.PS1_MMCE_BOOT_REF }}
-          path: ps1-mmce-boot
+          path: boot/ps1-mmce-boot
+      - uses: actions/checkout@v4
+        with:
+          repository: sd2psXtd/ps1-mmce
+          ref: ${{ env.PS1_MMCE_BOOT_DEPENDENCIES_REF }}
+          path: boot/ps1-mmce
+      - uses: actions/checkout@v4
+        with:
+          repository: sd2psXtd/ps1-exe-loader
+          ref: ${{ env.PS1_MMCE_BOOT_DEPENDENCIES_REF }}
+          path: boot/ps1-exe-loader
       - name: Boot cards for the companion app
         run: |
-          docker build -q -t ps1-mmce-boot-builder ps1-mmce-boot
-          docker run --rm -v "$GITHUB_WORKSPACE:/work" ps1-mmce-boot-builder
+          docker build -q -t ps1-mmce-boot-builder boot/ps1-mmce-boot
+          docker run --rm -v "$GITHUB_WORKSPACE/boot:/work" ps1-mmce-boot-builder
       - name: A tag must fit the version
         if: startsWith(github.ref, 'refs/tags/v')
         run: test "$GITHUB_REF_NAME" = "v$(cat ps1-mmce-patcher/VERSION)"
       - name: Build and test in the container
-        run: ps1-mmce-patcher/build.sh all test check dist
+        run: BOOT_CARDS="$GITHUB_WORKSPACE/boot/ps1-mmce-boot/build/images" ps1-mmce-patcher/build.sh all test check dist
       - uses: actions/upload-artifact@v4
         with:
           name: dist
@@ -52,7 +65,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: boot-cards
-          path: ps1-mmce-boot/build/images
+          path: boot/ps1-mmce-boot/build/images
       - uses: actions/upload-artifact@v4
         with:
           name: preparing       # what the app prepares games with
