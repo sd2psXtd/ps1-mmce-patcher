@@ -18,6 +18,7 @@ First release with the game menu and the companion app.
   of text and of covers.
 - Measures how fast the link to the card may be, and reads back what it writes.
 - *Prepare*: does the long first start of a game beforehand, for one game or for all.
+- Carries a checksum, so that a boot card (ps1-mmce-boot 1.1.0) loads it in four seconds instead of 24 and notices a damaged copy.
 - *Link test* and a *Careful* link speed, for all games or for one, if a wireless receiver does not cope with the fast speeds.
 
 ### sd2psXtd Companion (new)

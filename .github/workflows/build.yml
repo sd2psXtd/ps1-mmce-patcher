@@ -11,8 +11,8 @@ env:
   PS1_EXE_LOADER_REF: v1.0.0
   # The boot cards for the companion app, and the SDK and loader of that release: the same input gives the same
   # cards, and these are the ones that were tried on consoles.
-  PS1_MMCE_BOOT_REF: v1.0.0
-  PS1_MMCE_BOOT_DEPENDENCIES_REF: v1.0.0
+  PS1_MMCE_BOOT_REF: v1.1.0
+  PS1_MMCE_BOOT_DEPENDENCIES_REF: v1.1.0
 
 permissions:
   contents: read

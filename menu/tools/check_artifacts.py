@@ -65,6 +65,11 @@ def main():
     begin, end = symbols['app_loader_begin'], symbols['app_loader_end']
     assert raw[begin - entry:end - entry] == (loader / 'mmce-loader.bin').read_bytes()
     size = executable(build / 'mmce-launcher.exe', build / 'mmce-launcher.bin', entry, entry, 0x801bb000)
+    data, a, b = (build / 'mmce-launcher.exe').read_bytes(), 0, 0
+    for word in struct.unpack_from('<%dI' % (size // 4 - 512), data, 2048):
+        a = (a + word) & 0xffffffff
+        b = (b + a) & 0xffffffff
+    assert data[0x7f0:0x800] == b'EXE-SUM1' + struct.pack('<2I', a, b), 'checksum for the boot card'
     executable(loader / 'mmce-loader.exe', loader / 'mmce-loader.bin', loader_entry, loader_entry, 0x801f8000)
     print(f'Artifacts passed: MIPS-I code, embedded EXE loader, RAM reservations, PS-X headers; launcher EXE {size} bytes, '
           f'RAM up to {symbols["__bss_end"]:#x}')

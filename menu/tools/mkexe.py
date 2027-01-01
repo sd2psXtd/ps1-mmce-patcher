@@ -13,5 +13,12 @@ struct.pack_into('<II', header, 0x30, 0x801fff00, 0)
 version = Path(sys.argv[3]).read_text().strip().encode('ascii')
 header[0x4c:0x59] = b'MMCE LAUNCHER'
 header[0x60:0x60 + len(version)] = version
-Path(sys.argv[2]).write_bytes(header + raw + bytes(size - len(raw)))
+# With this checksum the boot card needs to read the launcher only once (ps1-exe-loader, src/psx_exe.h).
+body = raw + bytes(size - len(raw))
+a = b = 0
+for word in struct.unpack('<%dI' % (size // 4), body):
+    a = (a + word) & 0xffffffff
+    b = (b + a) & 0xffffffff
+struct.pack_into('<8s2I', header, 0x7f0, b'EXE-SUM1', a, b)
+Path(sys.argv[2]).write_bytes(header + body)
 print(f'MMCE Launcher {version.decode()}: {len(raw)} bytes, {size + 2048} byte PS-X EXE')

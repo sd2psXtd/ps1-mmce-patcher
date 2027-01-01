@@ -26,6 +26,8 @@ The card can be in either slot. The other slot is free for an ordinary memory ca
    image with [FreePSXBoot](https://github.com/brad-lin/FreePSXBoot) that starts `BOOT.EXE`; it becomes a new channel of the
    device's boot card, and boot cards that are there stay. Then put the device into slot 1, turn on *Autoboot* in its PS1
    settings, choose the channel, start the console with the lid open and open the memory card manager.
+   A boot card from before 2027 loads the launcher slowly (24 seconds). Install it again for the same console: it takes the
+   place of the old one, which stays as `BootCard-…-OLD.mcd`.
 
 Instead of installing it you can put `mmce-launcher.exe` anywhere on the card and start it from the MMCE Suite. The Suite
 can also start a `.mmcd` or `.m3u` file by itself.
