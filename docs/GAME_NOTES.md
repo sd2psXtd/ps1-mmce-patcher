@@ -13,6 +13,7 @@ Card and controllers share the lines of SIO0. Code: `payload/mmce_pipe.c`.
 | Seen | Rule |
 |---|---|
 | A controller that has just seen a card transaction may not answer: a BlueRetro on a console missed 25 % of the polls 0.2 to 2 ms after a transfer, none after more than 2 ms (sd2psx statistics, 2026-11-25) | `PAD_QUIET_LINES`: nothing in the last 3 ms before a VBlank |
+| The controller in the card's port sees the address byte of every selection too. At the speed of our transfers a wireless receiver may read it wrong, and lose its way (suspected: Retro Fighters Defender Pro; fine in the menu and the link test, which always sent it at 250 kHz, not in games, at no speed) | `0x81` goes at the rate of controllers, the rest of the selection fast (`begin_transaction`, `starter.c`). 32 us a request |
 | The card ACKs the last byte of a block up to 1 ms late if its SD card is slow. With a fixed pause 0xFF was read for "available", and the retry dropped what the card had read ahead | that byte waits for its own ACK (`receive_payload`) |
 | The MiSTer core waits 60,000 cycles (1.8 ms, 28 lines) for the ACK of a byte that never gets one. That was three quarters of every transaction | the terminator is not clocked (`finish_transaction`) |
 | Silent Hill's card check failed when a step ran between its parts, or an interrupt of the card driver came during a step. It tried again for 40 s and wrote the card's test frame 63 each time | `card_quiet`, and interrupts are off during a step |

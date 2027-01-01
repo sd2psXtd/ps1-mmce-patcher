@@ -227,8 +227,11 @@ static int begin_transaction(unsigned slot, uint8_t command) {
     int selected = select_slot(slot);
     if (selected) return selected == MMCE_FS_BUSY ? selected : MMCE_FS_TRANSPORT;
     active = 1;
-    BAUD = baud;   /* nothing clocked yet in this selection */
-    if (xfer(0x81, &response, 1) || xfer(0x28, &response, 1) || xfer(command, &response, 1) || response != 0x5a) goto transport;
+    /* The address byte at the rate of controllers (select_slot): the one in this port reads it too, and must see that it
+     * is not for it. A receiver of a wireless one may take it for its own 0x01 at ours. */
+    if (xfer(0x81, &response, 1)) goto transport;
+    BAUD = baud;
+    if (xfer(0x28, &response, 1) || xfer(command, &response, 1) || response != 0x5a) goto transport;
     /* Reserved header byte: 0xA5 asks an sd2psx for its short ACK delay (0.8 us instead of 3.2 us) in this selection.
      * Only at reloads <= 0x20: there the ACK still comes after the end of the byte. Older firmware ignores it. */
     int e = xfer(baud <= 0x20u ? PV2_ACK_REQUEST : 0, &response, 1);

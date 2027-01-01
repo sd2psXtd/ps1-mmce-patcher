@@ -63,9 +63,9 @@ NOINLINE void deselect(void) {
  * byte of a word first, each answered with 0; the answer, 0 if anything else came. */
 NOINLINE uint32_t request(struct link *link, uint32_t command, const uint32_t *w, uint32_t from, uint32_t to) {
     struct sio *sio = OPAQUE(struct sio, 0xbf801040u);
-    sio->ctrl = 0x40; sio->mode = 0x0d; sio->baud = (uint16_t)link->baud; sio->ctrl = 0;
-    wait_us(100); sio->ctrl = (uint16_t)link->p->select; wait_us(30);
-    xfer(link, 0x81); xfer(link, 0x28);
+    sio->ctrl = 0x40; sio->mode = 0x0d; deselect();
+    sio->ctrl = (uint16_t)link->p->select; wait_us(30);
+    xfer(link, 0x81); sio->baud = (uint16_t)link->baud; xfer(link, 0x28);   /* the first one as controllers understand it */
     uint32_t bad = xfer(link, command) ^ 0x5au;
     for (; from < to; ++from) bad |= xfer(link, ((const uint8_t *)w)[from ^ 3u]);
     command = xfer(link, 0);
