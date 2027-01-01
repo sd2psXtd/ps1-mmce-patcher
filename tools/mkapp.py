@@ -47,7 +47,7 @@ def main():
     with tempfile.TemporaryDirectory() as work:
         work = pathlib.Path(work)
         app = work / 'app'
-        shutil.copytree(ROOT / 'app', app, ignore=shutil.ignore_patterns('__pycache__', '.DS_Store', 'tests'))
+        shutil.copytree(ROOT / 'app', app, ignore=shutil.ignore_patterns('__pycache__', '.DS_Store', 'tests', 'desktop'))
         for name in 'mmce_disc', 'psx_unpack', 'psx_raw', 'psx_boot':      # the image tool and what it finds programs with
             shutil.copy(a.sdk / 'tools' / (name + '.py'), app)
         for p in (a.launcher, ROOT / 'menu/assets/Barlow-Medium.ttf', ROOT / 'menu/assets/Barlow-SemiBold.ttf', ROOT / 'menu/assets/OFL.txt', ROOT / 'menu/assets/spleen-LICENSE.txt', ROOT / 'LICENSE', ROOT / 'VERSION'):

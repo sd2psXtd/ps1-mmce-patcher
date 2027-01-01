@@ -12,10 +12,10 @@ export async function call(name, args = {}) {
   try {
     reply = await fetch(name, {method: 'POST', headers: {'X-Token': token}, body: JSON.stringify(args)});
   } catch {
-    throw new Error('MMCE Companion is not running any more. Start it again.');
+    throw new Error('sd2psXtd Companion is not running any more. Start it again.');
   }
   if (reply.status === 403) {
-    throw new Error('This page is from an earlier start. Use the address MMCE Companion opened last.');
+    throw new Error('This page is from an earlier start. Use the address sd2psXtd Companion opened last.');
   }
   const data = await reply.json();
   if (!reply.ok) throw new Error(data.error);
@@ -51,6 +51,12 @@ export function make(tag, props = {}, ...inside) {
   return element;
 }
 
+export function base64(bytes) {
+  let text = '';
+  for (let at = 0; at < bytes.length; at += 0x8000) text += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
+  return btoa(text);
+}
+
 export function formatSize(bytes) {
   if (bytes >= 1e9) return (bytes / 1e9).toFixed(1) + ' GB';
   return Math.max(1, Math.round(bytes / 1e6)) + ' MB';
@@ -64,6 +70,7 @@ export function showTab(name) {
   for (const button of all('[data-tab]')) {
     const on = button.dataset.tab === name;
     button.setAttribute('aria-selected', on);
+    button.tabIndex = on ? 0 : -1;
     $('#' + button.dataset.tab).hidden = !on;
   }
 }

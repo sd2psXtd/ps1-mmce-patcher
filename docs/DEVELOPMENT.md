@@ -5,7 +5,8 @@
 | Path | Content |
 |---|---|
 | `menu/` | the game menu, *MMCE Launcher*: a PS-X EXE in C with the patcher inside |
-| `app/` | the companion app: Python, standard library only; `companion/page/` is its page, `companion/page/prepare/` a model of the console that runs `loader-pc.bin` |
+| `app/desktop/` | the native Tauri companion and Rust MMCD backend |
+| `app/companion/` | the legacy Python companion and shared UI. `page/prepare/` runs `loader-pc.bin` in a JavaScript model of the console |
 | `launcher/` | the patcher's start program (`loader.bin`, linked at 0x801c0000): mounts the image, analyses, places, patches, starts. Not the menu, in spite of its name. `launcher/build.py` links the same sources once more, without what is hardware, as `loader-pc.bin` for the companion app |
 | `payload/` | the resident, the code that stays in RAM beside the game: replacement of libcd (`payload/libcd/`), transport to the card, streams, VBlank interrupt. Each replacement declares the libcd name it serves with `PV2_STUB(Name, symbol)`; `payload/build.py` makes the hook table from that |
 | `payload/shared_config.h` | every structure that the launcher writes into the resident |
@@ -59,6 +60,22 @@ Python 3.9 or newer. `tools/toolchain.py` looks for LLVM; `LLVM_BIN` and `LLD` n
 patcher fits into its place with little more than 1 KB to spare, LLVM 19 makes it too large. Version 23 gives the same bytes in the container and on macOS.
 
 `SDK_ROOT` and `LOADER_ROOT` name other places of the two projects.
+
+## Native companion
+
+Build the launcher and patcher with `make menu` or `./build.sh menu`, then run `make desktop` on the target system.
+It uses Rust 1.95 or newer, Node.js and the Tauri system dependencies. The bundles appear under
+`app/desktop/target/release/bundle/`. Use the platform setup in the official documentation. [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/)
+
+For a development window, run `cargo run --locked --manifest-path app/desktop/Cargo.toml`. The app embeds the shared UI,
+the generated launcher and patcher, and the boot card assets if built. The asset paths can be set with `MMCE_LAUNCHER` and
+`MMCE_BOOT_CARDS`. The latter points to the directory containing `BootCard.ini`.
+
+The webview loads a local session on a random loopback port. A per-process token authorizes file operations.
+The preparation worker reads binary sectors from that session while the Rust backend streams image imports and commits MMCD metadata.
+
+`make test-desktop` checks the HTTP interface with synthetic discs, verifies newly written MMCDs using the SDK and checks
+that the native backend can open an SDK-produced image.
 
 ## Tests
 

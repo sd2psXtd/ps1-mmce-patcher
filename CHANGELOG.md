@@ -20,12 +20,14 @@ First release with the game menu and the companion app.
 - *Prepare*: does the long first start of a game beforehand, for one game or for all.
 - *Link test* and a *Careful* link speed, for all games or for one, if a wireless receiver does not cope with the fast speeds.
 
-### MMCE Companion (new)
+### sd2psXtd Companion (new)
 
+- A desktop app for macOS, Windows and Linux that needs no Python. The Python app stays for The Legend of Dragoon and other systems.
+- Sends a program to a PlayStation over DevLink.
 - Makes `.mmcd` images from CUE/BIN, BIN, ISO, zip and CHD, with the `.sbi` or `.lsd` file beside them; warns if a disc looks as if
   that file is missing.
 - Tells which games are known not to work.
-- On Windows it reaches all drives, shows a card by its name, and waits for virus scanners. Runs with or without Python.
+- On Windows it reaches all drives, shows a card by its name, and waits for virus scanners.
 - Names with accents and umlauts, also in CUE sheets of any encoding.
 - Covers, titles, playlists, background pictures for the launcher; brings images of older versions up to date.
 - Prepares games for the console: their first start is as short as every other.
@@ -34,6 +36,9 @@ First release with the game menu and the companion app.
 
 ### Patcher
 
+- Programs with little room: the patcher's code is spread over the free places before parts of it are left out.
+- Every change to a program's own code is checked in one plan before the first one is written.
+- A disc whose table of changed sectors would contradict itself gets a complete copy of its programs instead.
 - **Speed:** reads in bursts without an acknowledge for each byte, up to 1270 KiB/s on a console with a wireless controller and 750 with a
   wired one (137 before). The rate is measured at each start and follows the bus during the game.
 - **Loading** in the background of a waiting program loses no time any more: Need for Speed III, Rayman 2 and others were at half the drive's speed.

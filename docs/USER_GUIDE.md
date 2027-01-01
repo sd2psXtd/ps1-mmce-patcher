@@ -15,19 +15,14 @@ The card can be in either slot. The other slot is free for an ordinary memory ca
 
 ## Setting up
 
-1. Start the companion app.
-   - The program for your system (`mmce-companion-macos` for Apple silicon, `-windows.exe`, `-linux`) needs nothing else. It is
-     not signed, so macOS and Windows ask before they start it the first time. Windows 10 or newer: *More info*, *Run anyway*. If a
-     virus scanner does not let it through, use the next one.
-   - `python3 mmce-companion.pyz` does the same with Python 3.9 or newer (on Windows: `py mmce-companion.pyz`).
+1. Open **sd2psXtd Companion**. The Tauri desktop app uses your operating system’s webview and runs without Python.
+   The legacy `mmce-companion.pyz` opens in a browser and needs Python 3.9 or newer.
 
-   It opens a page in your browser. The page comes from your own computer, and nothing is sent anywhere (one
-   exception: covers, see below).
 2. Choose the SD card. An SD card that stays in the memory card device can be used through the device's USB mass storage mode.
-3. *Card* → *Install the launcher* writes `BOOT.EXE` into the top folder. Boot discs and boot cartridges for these cards
+3. *SD card* → *Install the launcher* writes `BOOT.EXE` into the top folder. Boot discs and boot cartridges for these cards
    start that file. A program that was there stays as `BOOT-OLD.EXE`. The app sees which version of the launcher is on the
    card and offers an update when it comes with a newer one.
-4. Without a boot disc or cartridge: *Card* → *Boot card*, choose your console, *Install the boot card*. This is a memory card
+4. Without a boot disc or cartridge: *SD card* → *Boot card*, choose your console, *Install the boot card*. This is a memory card
    image with [FreePSXBoot](https://github.com/brad-lin/FreePSXBoot) that starts `BOOT.EXE`; it becomes a new channel of the
    device's boot card, and boot cards that are there stay. Then put the device into slot 1, turn on *Autoboot* in its PS1
    settings, choose the channel, start the console with the lid open and open the memory card manager.
@@ -37,7 +32,7 @@ can also start a `.mmcd` or `.m3u` file by itself.
 
 ## Making images
 
-*Add games* → choose a folder → select → *Make images*. The app takes:
+*Add games* → *Choose source folder* → select discs → *Import to SD card*. The app takes:
 
 - CUE sheets with their BIN files, single BIN files, ISO,
 - zip archives with one of these,
@@ -49,8 +44,11 @@ The files on the computer stay as they are. Discs of one game get a playlist. Wi
 python3 ps1-mmce/tools/mmce_disc.py pack "Game (USA).cue" "Game (USA).mmcd"
 ```
 
-**Making an image can take minutes** for a few games: some programs unpack themselves on the console, and the tool runs them
-on a model of the console to get at the program inside.
+For a few games making an image takes longer: some programs unpack themselves on the console, and the app runs them on a model of
+the console to get at the program inside. That is a few seconds with the desktop app and up to five minutes with the Python tools.
+
+**The Legend of Dragoon** needs the Python tools (`mmce-companion.pyz` or `mmce_disc.py`): the desktop app makes an image of it
+that does not start. It leaves images from the Python tools as they are, see [what it leaves out](MODCHIP_CHECK.md#what-the-rust-app-leaves-out).
 
 The app says so if a game is known not to work, or not fully (see [Compatibility](COMPATIBILITY.md)). Inside archives and CHD
 images it only sees that when the image is made.
@@ -60,16 +58,22 @@ image does not have that data. Put the `.sbi` or `.lsd` file with the same name 
 app takes it along. It warns if a disc looks as if it needs one. Without it such a game stops or behaves oddly, mostly some
 time after the start.
 
-**Images of an older version** may lack the list of programs. The app finds them and adds it: *Games* → *Bring older images up
-to date*. For **The Legend of Dragoon**, refresh all four discs even if an earlier app already listed their programs. The updated app recognises images missing the unpacked game.
+**Images of an older version** may lack the list of programs, or a part of it. The app finds them and adds it: *Library* → *Bring older
+images up to date*.
 
-**Prepare them for the console** (beside *Make images*, and *Prepare N games for your console* on the *Games* page) lets the app do
+**Prepare them for the console** (beside the import button, and *Prepare N games for your console* on the *Library* page) lets the app do
 what the console otherwise does at a game's first start; see [Starting a game](#starting-a-game). It takes about a second for most games. The app has to
 know your console for that: start the launcher on it once with this card, it leaves a note there. The launcher on the card and the app
 must be of the same version.
 
 **Covers** are optional: *Get missing covers*, or drop a picture on a game. For this the serial number of a game
-(`SLUS-00594`) goes to the address in *Card* → *Covers from the internet*, and only when you ask for it.
+(`SLUS-00594`) goes to the address in *SD card* → *Cover downloads*, and only when you ask for it.
+
+## Run a PS-X EXE over DevLink
+
+1. Set the adapter to USB DevLink mode for PS1, connect it to the computer, and start the PS1 DevLink loader on the console.
+2. Open **DevLink** in the desktop companion. Choose the adapter, using **Refresh** if you just connected it.
+3. Choose a PS-X EXE and click **Send and run**. The tab reports when the console loader accepts the launch.
 
 ## The menu
 
@@ -114,7 +118,7 @@ wired controller, 2800 kHz and more without. Files that the menu writes are read
 
 ### Your own background
 
-In the companion app: *Card*, *Add a picture* under *Backgrounds for the launcher*. It fits the picture to the screen and puts it into
+In the companion app: *SD card*, *Add a picture* under *Backgrounds for the launcher*. It fits the picture to the screen and puts it into
 `MMCE-LAUNCHER/BACKGROUNDS` on the card, as many as you like. Then choose it in the launcher under *Settings*, *Background*.
 
 ### Memory cards

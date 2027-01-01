@@ -19,7 +19,7 @@ HTML = 'text/html; charset=utf-8'
 SCRIPT = 'text/javascript; charset=utf-8'
 TEXT = 'text/plain; charset=utf-8'
 MODULES = ('main', 'state', 'dom', 'card', 'covers', 'backgrounds', 'boot', 'game', 'folders',
-           'add', 'work', 'preparing', 'prepare/worker', 'prepare/image', 'prepare/prepare', 'prepare/card',
+           'add', 'work', 'preparing', 'devlink', 'prepare/worker', 'prepare/image', 'prepare/prepare', 'prepare/card',
            'prepare/console', 'prepare/r3000')
 
 # The only files that are served: address -> (file, content type). The page is in the folder page/; the fonts
@@ -27,6 +27,7 @@ MODULES = ('main', 'state', 'dom', 'card', 'covers', 'backgrounds', 'boot', 'gam
 FILES = {
     '/': ('page/page.html', HTML),
     '/page.css': ('page/page.css', 'text/css; charset=utf-8'),
+    '/sd2psxtd-logo.png': ('page/sd2psxtd-logo.png', 'image/png'),
     **{'/%s.js' % name: ('page/%s.js' % name, SCRIPT) for name in MODULES},
     '/Barlow-Medium.ttf': ('Barlow-Medium.ttf', 'font/ttf'),
     '/Barlow-SemiBold.ttf': ('Barlow-SemiBold.ttf', 'font/ttf'),
@@ -161,7 +162,7 @@ def arguments():
 def main():
     a = arguments()
     server, address = serve(a.port)
-    print('MMCE Companion %s\n%s\nCtrl+C ends it.' % (VERSION, address), flush=True)
+    print('sd2psXtd Companion %s\n%s\nCtrl+C ends it.' % (VERSION, address), flush=True)
     if not a.no_browser:
         threading.Timer(0.3, webbrowser.open, (address,)).start()
         # Without a browser of ours, somebody else decides how long this runs.

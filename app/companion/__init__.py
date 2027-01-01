@@ -1,4 +1,4 @@
-"""MMCE Companion: prepares an SD card for the MMCE Launcher."""
+"""sd2psXtd Companion: prepares an SD card for the MMCE Launcher."""
 import importlib.resources
 import pathlib
 import sys

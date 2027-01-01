@@ -3,107 +3,139 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>MMCE Companion</title>
+  <title>sd2psXtd Companion</title>
   <link rel="stylesheet" href="page.css">
 </head>
 <body>
-<header>
+<header class="workspace-bar">
   <div>
-    <h1>MMCE Companion</h1>
-    <nav role="tablist">
-      <button role="tab" data-tab="games" aria-selected="true">Games</button>
-      <button role="tab" data-tab="add" aria-selected="false">Add games</button>
-      <button role="tab" data-tab="setup" aria-selected="false">Card</button>
+    <div class="brand"><img src="sd2psxtd-logo.png" alt="sd2psXtd" width="104" height="23"> Companion</div>
+    <nav role="tablist" aria-label="Workspace">
+      <button role="tab" id="tab-games" data-tab="games" aria-controls="games" aria-selected="true">Library</button>
+      <button role="tab" id="tab-add" data-tab="add" aria-controls="add" aria-selected="false" tabindex="-1">Add games</button>
+      <button role="tab" id="tab-setup" data-tab="setup" aria-controls="setup" aria-selected="false" tabindex="-1">SD card</button>
+      <button role="tab" id="tab-devlink" data-tab="devlink" aria-controls="devlink" aria-selected="false" tabindex="-1" hidden>DevLink</button>
     </nav>
-    <button id="card"><span>Choose the SD card</span><small></small></button>
+    <button id="card" title="Choose the SD card"><i aria-hidden="true"></i><span>Choose the SD card</span><small></small></button>
   </div>
 </header>
 
 <main>
   <!-- the games on the card -->
-  <section id="games">
+  <section id="games" role="tabpanel" aria-labelledby="tab-games">
     <div class="tools" hidden>
-      <input type="search" id="filter" placeholder="Search" aria-label="Search the games">
+      <input type="search" id="filter" placeholder="Search library" aria-label="Search the games">
       <span class="dim" id="total"></span>
       <button id="update" hidden></button>
       <button id="old" hidden></button>
       <button id="prepare" hidden title="Otherwise the console does it at each game's first start"></button>
       <button id="missing" hidden>Get missing covers</button>
-      <button id="again">Read again</button>
+      <button id="again">Refresh</button>
     </div>
-    <div class="grid" id="grid"></div>
+    <table class="library" aria-label="Games on the SD card" hidden>
+      <thead>
+        <tr><th scope="col">Title</th><th scope="col">Serial</th><th scope="col">Region</th><th scope="col">Size</th></tr>
+      </thead>
+      <tbody id="games-list"></tbody>
+    </table>
     <div class="empty" id="nothing"></div>
   </section>
 
   <!-- discs on the computer -->
-  <section id="add" hidden>
+  <section id="add" role="tabpanel" aria-labelledby="tab-add" hidden>
     <div class="tools">
-      <button id="from">Choose a folder with disc images</button>
+      <button id="from" class="main">Choose source folder</button>
       <span class="dim" id="fromwhere"></span>
     </div>
     <div id="found" hidden>
       <div class="tools">
-        <label style="display:flex;gap:9px;align-items:center">
+        <label class="select-all">
           <input type="checkbox" id="all"> <span id="allof">All new ones</span>
         </label>
-        <input type="search" id="sift" placeholder="Search" aria-label="Search the disc images">
+        <input type="search" id="sift" placeholder="Filter disc images" aria-label="Search the disc images">
         <span class="dim push" id="count"></span>
       </div>
-      <div class="rows" id="sources"
-        style="max-height:max(300px,calc(100vh - 330px));overflow:auto"></div>
+      <div class="rows" id="sources"></div>
       <div class="options">
-        <label>Folder on the card <input type="text" id="folder" value="PS1-Games"></label>
-        <label><input type="checkbox" id="own" checked> A folder for every game</label>
-        <label><input type="checkbox" id="covers"> Get covers from the internet</label>
-        <label><input type="checkbox" id="ready" checked> Prepare them for the console</label>
-        <button class="main push" id="make" disabled>Make images</button>
+        <label>SD card folder <input type="text" id="folder" value="PS1-Games"></label>
+        <div class="import-options">
+          <label><input type="checkbox" id="own" checked> One folder per game</label>
+          <label><input type="checkbox" id="covers"> Download covers</label>
+          <label><input type="checkbox" id="ready" checked> Prepare for the console</label>
+        </div>
+        <button class="main" id="make" disabled>Import to SD card</button>
       </div>
-      <p class="dim">The images on the computer stay as they are. Discs of one game get a playlist, so that
-        the console can change discs.</p>
     </div>
     <div class="empty" id="addhelp">
-      <h2>Make images for the card</h2>
-      <p>CUE with BIN files, ISO, single BIN files, zip archives with one of these and CHD (if chdman is
-        installed) become .mmcd images. SBI and LSD files beside them are taken along.</p>
+      <h2>No source folder selected</h2>
+      <p>CUE/BIN, ISO, BIN, IMG and ZIP are supported. CHD requires <code>chdman</code>.</p>
     </div>
   </section>
 
   <!-- the card itself -->
-  <section id="setup" hidden>
-    <div class="panel">
-      <h2>Launcher</h2>
-      <p id="launcher"></p>
-      <button class="main" id="install">Install the launcher</button>
-    </div>
-    <div class="panel">
-      <h2>Boot card</h2>
-      <p>Starts the launcher without a boot disc or cartridge: the memory card device shows the console a
-        memory card with a small program on it. Choose your console; the model is on its underside. If there
-        is an early and a late one, install both and try.</p>
-      <div class="field">
-        <select id="console" aria-label="Your console"></select>
-        <button id="boot-add" disabled>Install the boot card</button>
+  <section id="setup" role="tabpanel" aria-labelledby="tab-setup" hidden>
+    <section class="setting" aria-labelledby="launcher-heading">
+      <h2 id="launcher-heading">Launcher</h2>
+      <div>
+        <p id="launcher"></p>
+        <button class="main" id="install">Install the launcher</button>
       </div>
-      <ul id="bootcards"></ul>
-      <small>Then: device in memory card slot 1, turn on <em>Autoboot</em> in its PS1 settings and choose the
-        channel. Start the console with the lid open and open the memory card manager.</small>
-    </div>
-    <div class="panel" id="scenes">
-      <h2>Backgrounds for the launcher</h2>
-      <p>A picture fills the screen behind the lists. Choose it in the launcher: Settings, Background.</p>
-      <div class="scenes"></div>
-      <button id="scene-add">Add a picture</button><input type="file" accept="image/*" multiple hidden>
-      <small>Or drop pictures here.</small>
-    </div>
-    <div class="panel">
-      <h2>Covers from the internet</h2>
-      <p>Only the serial number of a game goes to this address, and only when you ask for covers. {serial}
-        stands for it, such as SLUS-00594.</p>
-      <div class="field">
-        <input type="text" id="address" aria-label="Address of the covers">
-        <button id="address-save">Save</button>
+    </section>
+    <section class="setting" aria-labelledby="boot-heading">
+      <h2 id="boot-heading">Boot card</h2>
+      <div>
+        <p>Choose the model printed on the underside of your console.</p>
+        <div class="field">
+          <select id="console" aria-label="Your console"></select>
+          <button id="boot-add" disabled>Install the boot card</button>
+        </div>
+        <ul id="bootcards"></ul>
+        <small>Enable <em>Autoboot</em> in the device’s PS1 settings and select the installed channel. With the
+          device in slot 1, start the console with the lid open and open the memory card manager.</small>
       </div>
-    </div>
+    </section>
+    <section class="setting" id="scenes" aria-labelledby="scenes-heading">
+      <h2 id="scenes-heading">Launcher backgrounds</h2>
+      <div>
+        <p>Select an added picture under Settings → Background on the console.</p>
+        <div class="scenes"></div>
+        <button id="scene-add">Add a picture</button><input type="file" accept="image/*" multiple hidden>
+        <small>Or drop pictures here.</small>
+      </div>
+    </section>
+    <section class="setting" aria-labelledby="covers-heading">
+      <h2 id="covers-heading">Cover downloads</h2>
+      <div>
+        <p>Cover requests send the disc serial to this address. Use <code>{serial}</code> in place of a number like
+          <code>SLUS-00594</code>.</p>
+        <div class="field">
+          <input type="text" id="address" aria-label="Address of the covers">
+          <button id="address-save">Save</button>
+        </div>
+      </div>
+    </section>
+  </section>
+  <section id="devlink" role="tabpanel" aria-labelledby="tab-devlink" hidden>
+    <p class="devlink-help">Connect the adapter in USB DevLink mode and start the PS1 DevLink loader on the console.</p>
+    <form id="devlink-form">
+      <div class="setting">
+        <label for="devlink-port">Adapter</label>
+        <div class="field">
+          <select id="devlink-port" disabled><option value="">Looking for adapters…</option></select>
+          <button type="button" id="devlink-refresh">Refresh</button>
+        </div>
+      </div>
+      <div class="setting">
+        <label for="devlink-exe">PS-X EXE</label>
+        <div>
+          <input type="file" id="devlink-exe" accept=".exe,.psx">
+          <div class="devlink-action">
+            <button type="submit" class="main" id="devlink-send" disabled>Send and run</button>
+            <p id="devlink-status" role="status"></p>
+          </div>
+        </div>
+      </div>
+    </form>
   </section>
 </main>
 

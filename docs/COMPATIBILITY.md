@@ -72,7 +72,7 @@ Episode II, PlayStation Picks, Ridge Racer (USA), Ridge Racer Revolution (Europe
 
 ## Programs that start others in their own way
 
-- **The Legend of Dragoon** needs images made or refreshed with the updated companion. All 12 discs passed image preparation. Disc 1 (USA) was played on a
+- **The Legend of Dragoon** needs images made or refreshed with the Python app (`mmce-companion.pyz`), not the desktop app. All 12 discs passed image preparation. Disc 1 (USA) was played on a
   console up to its first scenes; the other discs and disc changes are not tried yet.
 - **Packed boot programs** (Gran Turismo, Lunar, Rollcage, NBA Live 96 and others) work if the image was made, or brought up to date, by
   the current app or `mmce_disc.py`: it unpacks them on the computer.

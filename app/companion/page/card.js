@@ -47,12 +47,13 @@ const chooseCard = doing(async () => {
   if (state.sources) await lookForDiscs(state.sources.path);     // which of them the new card has
 });
 
-// The cover of a game, or its title on a colour for its region.
+// The cover of a game, or a disc symbol.
 export function drawArt(box, game) {
   box.replaceChildren();
-  box.dataset.region = game.region;
   if (!game.cover) {
-    box.append(game.title);
+    const disc = make('span', {className: 'disc-symbol'});
+    disc.setAttribute('aria-hidden', 'true');
+    box.append(disc);
     return;
   }
   const src = pictureAddress('picture', {path: game.discs[0].path, v: state.version});
@@ -73,36 +74,39 @@ function showCardButton() {
   let name = 'Choose the SD card';
   if (card) name = card.path.split(/[\\/]/).filter(Boolean).pop() || card.path;
   $('span', button).textContent = name;
-  button.title = card ? card.path : '';
+  button.title = card ? card.path : 'Choose the SD card';
+  button.toggleAttribute('data-connected', !!card);
   $('small', button).textContent = card ? formatSize(card.free) + ' free' : '';
 }
 
 function showGames() {
   const games = state.card ? state.card.games : [];
   $('#games .tools').hidden = !games.length;
-  const words = $('#filter').value.toLowerCase();
-  const some = games.filter(g => (g.title + ' ' + g.id + ' ' + g.where).toLowerCase().includes(words));
+  const words = $('#filter').value.trim().toLowerCase();
+  const some = games.filter(g => [g.title, g.serial, g.id, g.where].join(' ').toLowerCase().includes(words));
   $('#total').textContent = words ? `${some.length} of ${games.length}` : plural(games.length, 'game');
-  $('#grid').replaceChildren(...some.map(gameTile));
+  $('.library').hidden = !some.length;
+  $('#games-list').replaceChildren(...some.map(gameRow));
   showToDo(games);
   showPreparing(games);
   showNothing(games.length, some.length);
 }
 
-function gameRemark(game) {
-  if (game.error) return game.error;
-  if (!game.runs) return 'Does not run';
-  const discs = game.several && plural(game.discs.length, 'disc');
-  return [game.region, discs, formatSize(game.bytes)].filter(Boolean).join(', ');
-}
-
-function gameTile(game) {
-  const box = make('div', {className: 'art'});
+function gameRow(game) {
+  const box = make('span', {className: 'art'});
   drawArt(box, game);
-  const remark = make('small', {className: game.error || !game.runs ? 'warn' : ''}, gameRemark(game));
-  const about = make('div', {className: 'about'}, make('b', {}, game.title), remark);
-  const props = {className: 'game', title: game.discs[0].file, onclick: () => showGame(game)};
-  return make('button', props, box, about);
+  const warning = game.error || (!game.runs && (game.known || 'Does not run'));
+  const detail = warning || (game.several ? plural(game.discs.length, 'disc') : '');
+  const title = make('span', {className: 'game-title'}, game.title);
+  if (detail) title.append(make('small', {className: warning ? 'warn' : ''}, detail));
+  const open = make('button', {
+    className: 'game', title: game.discs[0].file, onclick: () => showGame(game),
+  }, box, title);
+  return make('tr', {},
+    make('td', {}, open),
+    make('td', {className: 'serial'}, game.serial || '—'),
+    make('td', {}, game.region || '—'),
+    make('td', {className: 'size'}, formatSize(game.bytes)));
 }
 
 // The buttons for what the games still lack.
@@ -122,13 +126,13 @@ function showNothing(total, shown) {
     const how = 'Put the SD card of the memory card device into this computer, ' +
       'or connect the device in its USB drive mode.';
     none.replaceChildren(make('h2', {}, 'Choose the SD card'), make('p', {}, how),
-      make('button', {className: 'main', onclick: chooseCard}, 'Choose the card'));
+      make('button', {className: 'main', onclick: chooseCard}, 'Choose SD card'));
   } else if (!total) {
     none.replaceChildren(make('h2', {}, 'No games on this card yet'),
       make('p', {}, 'Make images of your discs for it.'),
       make('button', {className: 'main', onclick: () => showTab('add')}, 'Add games'));
   } else {
-    none.replaceChildren(make('p', {}, 'No game has that in its name.'));
+    none.replaceChildren(make('p', {}, 'No games match this search.'));
   }
 }
 
@@ -141,7 +145,7 @@ async function updateImages() {
 
 export function initCard() {
   $('#card').onclick = chooseCard;
-  $('#filter').oninput = showCard;
+  $('#filter').oninput = showGames;
   $('#again').onclick = doing(() => readCard(state.card.path));
   $('#old').onclick = doing(updateImages);
 }

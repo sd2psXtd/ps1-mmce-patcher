@@ -67,7 +67,7 @@ jobs:
             ps1-mmce-patcher/launcher/build/loader.map
             ps1-mmce-patcher/build/menu/*.map
 
-  # The companion app as a program that needs no Python.
+  # Legacy companion for games that need the full image metadata tool.
   app:
     needs: build
     strategy:
@@ -117,10 +117,77 @@ jobs:
           name: ${{ matrix.name }}
           path: ps1-mmce-patcher/out/${{ matrix.name }}
 
+  desktop:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, platform: macos, bundle: dmg }
+          - { os: ubuntu-24.04, platform: linux, bundle: deb }
+          - { os: windows-2022, platform: windows, bundle: nsis }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: ps1-mmce-patcher
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ps1-mmce-patcher
+      - uses: actions/checkout@v4
+        with:
+          repository: sd2psXtd/ps1-mmce
+          ref: ${{ env.PS1_MMCE_REF }}
+          path: ps1-mmce
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: ps1-mmce-patcher/build/menu
+      - uses: actions/download-artifact@v4
+        with:
+          name: boot-cards
+          path: ps1-mmce-boot/build/images
+      - uses: actions/download-artifact@v4
+        with:
+          name: preparing
+          path: ps1-mmce-patcher/launcher/build
+      - name: Install Linux webview dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+      - name: Select Rust
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          rustup override set 1.95.0
+      - name: Verify the native backend
+        run: |
+          cargo test --locked --no-default-features --manifest-path app/desktop/Cargo.toml
+          cargo build --locked --no-default-features --manifest-path app/desktop/Cargo.toml
+          python app/tests/desktop_test.py app/desktop/target/debug/mmce-companion${{ runner.os == 'Windows' && '.exe' || '' }}
+      - name: Bundle the native companion
+        working-directory: ps1-mmce-patcher/app/desktop
+        run: npm exec --yes --package=@tauri-apps/cli@2.13.1 -- tauri build --ci --bundles ${{ matrix.bundle }} -- --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mmce-companion-desktop-${{ matrix.platform }}
+          if-no-files-found: error
+          path: |
+            ps1-mmce-patcher/app/desktop/target/release/bundle/dmg/*.dmg
+            ps1-mmce-patcher/app/desktop/target/release/bundle/deb/*.deb
+            ps1-mmce-patcher/app/desktop/target/release/bundle/nsis/*.exe
+
   # A tag vVERSION: a draft release with all files.
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build, app]
+    needs: [build, app, desktop]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

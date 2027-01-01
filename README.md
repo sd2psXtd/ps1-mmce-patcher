@@ -8,7 +8,7 @@ It consists of three programs:
 | | What it is | File in a release |
 |---|---|---|
 | **MMCE Launcher** | the game menu on the console, with the patcher inside | `mmce-launcher.exe` |
-| **MMCE Companion** | an app for macOS, Windows and Linux: makes the disc images, finds covers, prepares the card | `mmce-companion.pyz`, or one program without Python for each system |
+| **sd2psXtd Companion** | an app for macOS, Windows and Linux: makes the disc images, finds covers, prepares the card | Tauri desktop installer or legacy `mmce-companion.pyz` |
 | **The patcher** | finds Sony's CD library in a game and replaces it, in RAM only, with code that reads from the card | part of the launcher; also in the [MMCE Suite](https://github.com/sd2psXtd/ps1-mmce-suite) |
 
 Games are single files (`.mmcd`), made from your own discs' images (CUE/BIN, ISO, zip or CHD). Films, the sound of the
@@ -16,10 +16,6 @@ disc, audio tracks, saving, and games on several discs work. Controllers may be 
 what the bus takes at every start and uses the fastest rate that is reliable.
 
 ![The launcher's list of games](docs/images/launcher.png)
-
-*The launcher, and the app on the computer, with made-up games:*
-
-![The companion app](docs/images/companion.png)
 
 ## What you need
 
@@ -30,9 +26,9 @@ what the bus takes at every start and uses the fastest rate that is reliable.
 
 ## Quick start
 
-1. Start `mmce-companion`. It opens a page in your browser.
-2. Choose the SD card, then *Card* → *Install the launcher*.
-3. *Add games* → choose the folder with your disc images → *Make images*.
+1. Open sd2psXtd Companion.
+2. Choose the SD card, then select *SD card* → *Install the launcher*.
+3. Open *Add games*, choose the folder with your disc images, and select *Import to SD card*.
 4. Put the card into the console and start `BOOT.EXE`.
 
 The first start of a game takes longer than the later ones: the patcher looks through every program on the disc and keeps

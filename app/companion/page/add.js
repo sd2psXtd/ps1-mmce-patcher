@@ -51,6 +51,8 @@ export async function lookForDiscs(path) {
   const {found} = state.sources;
   $('#fromwhere').textContent = `${state.sources.path}: ${plural(found.length, 'disc')}`;
   $('#found').hidden = !found.length;
+  $('#addhelp').hidden = !!found.length;
+  if (!found.length) $('h2', $('#addhelp')).textContent = 'No disc images found';
   const few = found.filter(fresh).length <= 30;       // a whole collection is not meant to go on the card
   $('#sift').value = '';
   $('#sources').replaceChildren(...found.map((source, i) => sourceRow(source, i, few)));
@@ -59,8 +61,8 @@ export async function lookForDiscs(path) {
 
 function makeLabel(count) {
   if (!state.card) return 'Choose the card first';
-  if (count) return `Make ${plural(count, 'image')}`;
-  return 'Make images';
+  if (count) return `Import ${plural(count, 'disc')}`;
+  return 'Import to SD card';
 }
 
 function choiceText(list) {
@@ -108,7 +110,7 @@ async function makeImages() {
 
 async function chooseSource() {
   const begin = state.sources ? state.sources.path : state.settings.source;
-  const path = await pickFolder('Where are the disc images?', begin, 'Look here');
+  const path = await pickFolder('Choose source folder', begin, 'Scan this folder');
   if (path) await lookForDiscs(path);
 }
 

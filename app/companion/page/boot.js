@@ -14,7 +14,7 @@ const LAUNCHER = {
   same: ({version}) => `${named(version)} of the launcher is on the card, as BOOT.EXE. It is up to date.`,
   older: ({version, ours}) => `${named(version)} of the launcher is on the card. Version ${ours} is here.`,
   newer: ({version, ours}) => `${named(version)} of the launcher is on the card. It is newer than the one ` +
-    `here (${ours}): look for a newer MMCE Companion too.`,
+    `here (${ours}): look for a newer sd2psXtd Companion too.`,
   build: ({version}) => `Another build of version ${version} of the launcher is on the card.`,
   other: () => 'BOOT.EXE on this card is another program. It is kept as BOOT-OLD.EXE if you install the launcher.',
 };
@@ -27,7 +27,7 @@ const BUTTON = {
 function launcherText() {
   if (!state.card) return 'Choose the SD card first.';
   const {now, here} = state.card.launcher;
-  if (!here) return 'This copy of MMCE Companion comes without the launcher.';
+  if (!here) return 'This copy of sd2psXtd Companion comes without the launcher.';
   return LAUNCHER[now](state.card.launcher);
 }
 

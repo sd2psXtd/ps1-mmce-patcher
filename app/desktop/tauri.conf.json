@@ -1,0 +1,18 @@
+{
+  "productName": "sd2psXtd Companion",
+  "identifier": "org.mmce.companion",
+  "build": {},
+  "app": {
+    "windows": [],
+    "security": { "capabilities": [] }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": ["icons/icon.png", "icons/icon.ico", "icons/icon.icns"],
+    "category": "Utility",
+    "license": "MIT",
+    "resources": { "../../LICENSE": "LICENSE", "../freepsxboot-LICENSE.txt": "FreePSXBoot-LICENSE.txt" },
+    "shortDescription": "Manage PlayStation games on an MMCE SD card"
+  }
+}

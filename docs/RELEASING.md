@@ -12,7 +12,7 @@ Each needs the one before:
 
 ## Checklist
 
-1. `VERSION`, and a heading with the date in `CHANGELOG.md`. The form is `1.2.3`, or `1.2.3-beta.4` for test versions. The version
+1. Update `VERSION` and the package version in `app/desktop/Cargo.toml`, refresh `app/desktop/Cargo.lock`, and add a dated heading in `CHANGELOG.md`. The form is `1.2.3`, or `1.2.3-beta.4` for test versions. The version
    is in the header of `mmce-launcher.exe` (at 0x60, after `MMCE LAUNCHER` at 0x4c); the companion app compares it with the one on
    a card and offers the update. So give every file that leaves this computer its own version.
 2. `./build.sh all test check dist`.
@@ -20,7 +20,7 @@ Each needs the one before:
 4. After changes of `launcher/` or `payload/`: a survey of many games in the emulator against the version before, then on a console at
    least a game with films, one with audio tracks, one with several programs, one with a large boot program (Syphon Filter 2), and one that saves;
    with a wired and with a wireless controller. Start one of them from the menu, with a `PV2PAYLD.BIN` of the version before on the card.
-5. [Compatibility](COMPATIBILITY.md): version, figures, games; the serial numbers in `app/companion/known.py` belong to it.
+5. [Compatibility](COMPATIBILITY.md): version, figures, games; the serial numbers in `app/companion/compatibility.json` belong to it.
 6. Look through `git status` and the changes for game data, names, paths and addresses of your own machine.
 7. Tag `vVERSION` and push it. The workflow builds everything again, makes the app for macOS, Windows and Linux, and creates a **draft** release with all
    files.
@@ -33,7 +33,8 @@ Each needs the one before:
 | `mmce-game-patcher-VERSION.zip` | launcher, app for Python, short instructions, licences |
 | `mmce-launcher.exe` | the game menu; becomes `BOOT.EXE` on the card |
 | `mmce-companion.pyz` | the app, for Python 3.9 or newer |
-| `mmce-companion-macos`, `-linux`, `-windows.exe` | the app without Python. Not signed. The one for macOS is for Apple silicon only |
+| `sd2psXtd Companion` desktop packages | Tauri app as a macOS DMG, Windows installer, or Linux Debian package |
+| `mmce-companion-macos`, `-linux`, `-windows.exe` | legacy standalone companion builds |
 | `mmce-game-patcher-core-VERSION.zip` | `loader.bin`, `PV2PAYLD.BIN`, `pv2_request.h`, for programs that embed the patcher |
 | `SHA256SUMS` | |
 

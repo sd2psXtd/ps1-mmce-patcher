@@ -29,7 +29,7 @@ from companion import (VERSION, bootcards, cover, files, images, jobs, known, la
 
 W, H = cover.WIDTH, cover.HEIGHT
 PAGE = ('/', '/page.css', '/main.js', '/state.js', '/dom.js', '/card.js', '/covers.js', '/backgrounds.js',
-        '/boot.js', '/game.js', '/folders.js', '/add.js', '/work.js', '/preparing.js', '/prepare/worker.js',
+        '/boot.js', '/devlink.js', '/game.js', '/folders.js', '/add.js', '/work.js', '/preparing.js', '/prepare/worker.js',
         '/prepare/prepare.js', '/prepare/image.js', '/prepare/card.js', '/prepare/console.js', '/prepare/r3000.js')
 
 
@@ -611,7 +611,7 @@ def check_packed(program, sd):
 
 
 def check_packed_page(client):
-    wanted = [('/', b'MMCE Companion'), ('/Barlow-Medium.ttf', b'\0\1\0\0'), ('/page.css', b'@font-face')]
+    wanted = [('/', b'sd2psXtd Companion'), ('/Barlow-Medium.ttf', b'\0\1\0\0'), ('/sd2psxtd-logo.png', b'\x89PNG'), ('/page.css', b'.workspace-bar')]
     wanted += [(path, b'export const' if path == '/dom.js' else b'') for path in PAGE[2:]]
     for path, want in wanted:
         status, data = client.ask('GET', path, token='')

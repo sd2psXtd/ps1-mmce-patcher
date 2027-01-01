@@ -1,5 +1,5 @@
 // Preparing games for the console: a queue that the page works off, with the patcher in a worker (prepare/).
-import {$, call, doing, plural, token} from './dom.js';
+import {$, base64, call, doing, plural, token} from './dom.js';
 import {state} from './state.js';
 import {readCard} from './card.js';
 import {drawJobs} from './work.js';
@@ -88,12 +88,6 @@ export function stopPreparing(id) {
   job.state = 'stopped';
   if (job.stopRun) job.stopRun();
   drawJobs();
-}
-
-function base64(bytes) {
-  let text = '';
-  for (let at = 0; at < bytes.length; at += 0x8000) text += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
-  return btoa(text);
 }
 
 // The button on the Games page, and the box beside "Make images".
