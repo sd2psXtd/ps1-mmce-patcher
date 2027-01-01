@@ -242,6 +242,11 @@ int main(void) {
         pieces = slow_pieces = 0;
         many(2000);
         if (slow_pieces * 50 > pieces) die("too slow with 5% bad pieces");
+        bad_every = 0; busy_every = 1; pieces = slow_pieces = 0;                 /* the SD card stalls: not the link's fault */
+        { uint8_t to[2048] __attribute__((aligned(4)));
+          for (unsigned r = 0; r < 1500; ++r) (void)pv2_burst_step(0, 9, 100u * mmce_config.stride + mmce_config.user_offset, to, 2048, 0); }
+        if (pv2_session.burst >> 14) die("slower after busy answers");
+        busy_every = 3;
         bad_every = 1; base_reads = pieces = 0;                                  /* every piece bad: base path */
         many(300);
         if (pieces > base_reads) die("hopeless link still used");

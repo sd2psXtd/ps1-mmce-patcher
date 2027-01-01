@@ -184,10 +184,16 @@ mode 8; a wired controller reload 5 in mode E. From reload 10 on the pair withou
 still holds if a controller is plugged in during the game.
 
 In the game (`burst_count`) a rate stays in use while fewer than a fifth of its pieces fail: that is about what the
-next slower one would cost. After every 256 good pieces (100 KB) the faster rate gets one try. Behind the slowest rate
+next slower one would cost. After every 256 good pieces (100 KB) the faster rate gets one try. `BUSY` answers do not count: the SD card
+is slow then, not the link (half a second of them used to cost four rates). Behind the slowest rate
 comes the acknowledged path (if it is there), from which a burst is tried again every four reads. Its own rate was measured by the
 launcher too, and `read_result` lowers it if the link fails. A failed read is repeated up to 48 times before the game
 hears of it.
+
+**How much a request asks for.** A program that stands still in `CdReadSync(0)` gets two sectors with each request if the first rate of its
+ladder is reload 8 or faster, else one. That saves the card's answer and the selection of every second request: loads of 3.70 and 4.97 s in
+Vanishing Point take 3.45 and 4.57 s (emulator at the real rate), those of Quake II on the console stay the same. Four sectors would
+hold interrupts for about 11 ms. Reads in the background take what fits into their time.
 
 **The receive loop** (`payload/burst_rx.S`). SIO0 must get each byte while the one before it is shifted out: if the clock pauses for just
 one bit, the receiver takes a bit that nobody sent. At reload 3 that window is 24 CPU cycles, and waiting for "room for a byte"

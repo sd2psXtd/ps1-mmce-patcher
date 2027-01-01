@@ -599,16 +599,16 @@ int pv2_sector_step(unsigned slot, uint8_t fd, uint32_t offset, void *destinatio
  * What is not made of whole pieces, and what the device refuses, goes through pv2_burst_base (READ_SECTORS or
  * READ_AT, every byte acknowledged; pv2_burst_last if there is no room for that).
  *
- * The rate: the launcher lists those that work here (burst_rate.h). A bad piece counts 128, a busy answer 4, a good
- * piece takes back 32; at 1024 the next slower rate is used. So a rate stays while fewer than a fifth of its pieces
- * fail, about what the slower one would cost. After BURST_TRY good pieces (100 KB) the faster rate gets one try, from
- * the base path every four reads.
+ * The rate: the launcher lists those that work here (burst_rate.h). A bad piece counts 128, a good piece takes back
+ * 32; at 1024 the next slower rate is used. So a rate stays while fewer than a fifth of its pieces fail, about what the
+ * slower one would cost. After BURST_TRY good pieces (100 KB) the faster rate gets one try, from the base path every
+ * four reads. A busy answer does not count: an SD card may stall for half a second, and that is not the link's fault.
  *
  * STREAM_ZEROS: the rest of the sector is zero and is not sent. Never the first answer, as it has no sums. DMA stands
  * still during a piece: it holds up the CPU, SCK pauses, and the console takes a bit nobody sent. */
 enum { FS_READ_SECTORS_BURST = 0x18, BURST_PIECE = 256, BURST_RAW_PIECE = 412, BURST_SEED = 0x31425344, BURST_REFUSED = 1 };
 enum { BURST_ZEROS = 4 };              /* in the format: the card may tell that the rest of a sector is zero, instead of sending it */
-enum { BURST_BAD = 128 << 4, BURST_BUSY = 4 << 4, BURST_GOOD = 32 << 4, BURST_TROUBLE = 1023 << 4, BURST_RATE = 14,
+enum { BURST_BAD = 128 << 4, BURST_GOOD = 32 << 4, BURST_TROUBLE = 1023 << 4, BURST_RATE = 14,
        BURST_TRY = 256 };
 int burst_rx(uint32_t *data, uint32_t bytes, uint32_t seed, unsigned speed);
 #define DPCR R32(0xbf8010f0)          /* which DMA channels may run */
@@ -692,9 +692,12 @@ static __attribute__((noinline)) int burst_pieces(unsigned slot, uint32_t what, 
     }
     DPCR = channels;
     close_transaction();
-    if (status > STREAM_COMPLETE) {
-        if (status != STATUS_BUSY) { BURST_STAT(1); burst_asked = BURST_NONE; }
-        burst_count(status == STATUS_BUSY ? BURST_BUSY : BURST_BAD);
+    uint32_t end = status;
+    KEEP(end);                          /* one way out for all of them */
+    if (end > STREAM_COMPLETE && end != STATUS_BUSY) {
+        BURST_STAT(1);
+        burst_asked = BURST_NONE;
+        burst_count(BURST_BAD);
     }
     if (to != start) return (int)(to - start);
     return status == STREAM_COMPLETE ? BURST_REFUSED : CRASH_MMCE_PENDING;

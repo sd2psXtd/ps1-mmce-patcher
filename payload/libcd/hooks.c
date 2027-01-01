@@ -4,6 +4,7 @@
 #include "hooks.h"
 #include "sdk_services.h"
 #include "mmce_transport.h"
+#include "shared_config.h"
 
 #include "packet_worker.h"
 #ifdef MMCE_STREAM
@@ -249,7 +250,11 @@ int cd_read_sync(int mode,uint8_t *p) {
         while(cd->remaining&&(!mode||budget)) {
             /* a budget above a sector (only with bursts): several in one step */
             unsigned length=(budget>2048?cd->remaining:1)*2048-cd->read_offset;
+#ifdef MMCE_STREAM
+            if(length>budget)length=budget;
+#else
             if(mode&&length>budget)length=budget;
+#endif
             int received=crash_mmce_read_step(mmce_config.slot,(uint8_t)mmce_config.fd,
                                  cd->read_lba*mmce_config.stride+mmce_config.user_offset+cd->read_offset,
                                  cd->read_destination+cd->read_offset,length,!mode);
@@ -294,7 +299,10 @@ int cd_read_sync(int mode,uint8_t *p) {
 #ifdef MMCE_STREAM
 int cd_read_sync(int mode,uint8_t *p){
  CD;
- int result=cd_worker_pump(!mode,MMCE_READ_POLL_BYTES);
+ extern volatile struct pv2_session pv2_session;   /* mmce_pipe.c */
+ /* A program that stands still until the last sector gets two in one request: 7 % less time. Not at slow rates and no
+  * more, as interrupts wait for the end (6 to 9 ms). */
+ int result=cd_worker_pump(!mode,mode?MMCE_READ_POLL_BYTES:2048u<<(((pv2_session.ladder[0]-1u)&0xfffu)<8u));
  /* libcd: CdReady(1, p), what the drive said with the last sector, so it is still reading. Streak Hoverboard Racing
   * reads again for anything but 0x22. */
  status(p,cd->read_error|0x20);

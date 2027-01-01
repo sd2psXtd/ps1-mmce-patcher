@@ -37,6 +37,8 @@ First release with the game menu and the companion app.
 - **Speed:** reads in bursts without an acknowledge for each byte, up to 1270 KiB/s on a console with a wireless controller and 750 with a
   wired one (137 before). The rate is measured at each start and follows the bus during the game.
 - **Loading** in the background of a waiting program loses no time any more: Need for Speed III, Rayman 2 and others were at half the drive's speed.
+- A slow moment of the SD card does not make the link slower any more.
+- Games that stand still while they load get two sectors with each request: 7 to 8 % shorter loads in Vanishing Point, little or nothing in others.
 - **Sound of the disc:** films, XA music and audio tracks are played by the console's CD controller.
 - **Films** keep their sound if the console is too slow for all pictures, and the pictures come evenly: the intro of Need for Speed III shows
   15 a second (8 in earlier builds).
@@ -45,6 +47,8 @@ First release with the game menu and the companion app.
 - Consoles with both video clocks: the sound of films ran by the wrong one in 60 Hz games, and in some starts of 50 Hz games.
 - Films are not torn any more: the game sees its vertical blank before the patcher reads. Wipeout's intro also shows more pictures, 21 a second instead of 18.
 - Wipeout's menu music has no holes any more.
+- Music and speech that depend on the drive's error bit play again (Spyro 2).
+- Each transfer to the card begins at the rate controllers use, for wireless receivers that lost their controller during games. Not confirmed yet.
 - Music from the disc does not delay the picture any more: parts of the character screen of Street Fighter EX2 Plus flickered.
 - The picture of some films does not stand still any more (Breath of Fire III, Wipeout).
 - **Games on several discs:** playlists (`.m3u`); opening and closing the lid puts in the next disc.
